@@ -668,6 +668,15 @@ def get_slot_extractor_llm(timeout_sec: float = 2.5, max_tokens: int = 360) -> O
     )
 
 
+def get_hyde_llm(timeout_sec: float = 2.5, max_tokens: int = 220) -> Optional[BaseChatModel]:
+    """Returns a fast, non-thinking, non-streaming LLM client for internal HyDE generation."""
+    return _build_lightweight_non_thinking_llm(
+        timeout_sec=timeout_sec,
+        max_tokens=max_tokens,
+        purpose="hyde",
+    )
+
+
 def get_llm_info() -> Dict[str, Any]:
     """Returns diagnostics and configuration telemetry for the LLM subsystem."""
     from backend.core.runtime_config import get_runtime_config, resolve_active_engine_name

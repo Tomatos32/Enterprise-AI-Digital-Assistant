@@ -51,7 +51,7 @@ CLOSED_TICKET_STATUSES = {"RESOLVED", "CLOSED", "DONE", "COMPLETED"}
 
 
 def _collect_prometheus_snapshot(audit_limit: int) -> Dict[str, Any]:
-    """Collects non-cumulative TTFT buckets, token usage, cache rates, WS, Celery, and tool metrics."""
+    """Collects non-cumulative TTFT buckets, token usage, cache rates, WS, Celery, tool, and cognitive (including HyDE) metrics."""
     active_ws = 0
     celery_depth = 0
     cache_hits = 0

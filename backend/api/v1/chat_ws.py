@@ -348,6 +348,7 @@ async def process_ws_chat_stream(
                     or "internal_router" in event_tags
                     or "internal_rewriter" in event_tags
                     or "internal_slot_extractor" in event_tags
+                    or "internal_hyde" in event_tags
                 ):
                     continue
                 # Deduplicate nested ChatOpenAI / EnterpriseChatOpenAI / NativeOllamaChatModel stream events when wrapped in ResilientChatModel

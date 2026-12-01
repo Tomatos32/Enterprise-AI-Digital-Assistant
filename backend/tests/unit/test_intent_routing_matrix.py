@@ -122,6 +122,11 @@ def isolated_sqlite_db(monkeypatch: pytest.MonkeyPatch):
         ("帮我查一下研发部李娜的邮箱和电话", "tool", "query_employee"),
         ("查一下仓库里 MacBook Pro 还有多少库存", "tool", "query_inventory"),
         ("我电脑一直蓝屏无法开机，帮我创建IT报修工单", "tool", "create_ticket"),
+        ("我的网络很卡，帮我报备", "tool", "create_ticket"),
+        ("wifi一直掉线帮我反馈一下", "tool", "create_ticket"),
+        ("公司电脑老是闪退找IT登记下", "tool", "create_ticket"),
+        ("帮我报备", "tool", "create_ticket"),
+        ("如果我成为UX工程师，公司会给我配备什么设备", "retrieve", None),
         ("请发邮件给张伟提醒今晚发布窗口", "tool", "send_email"),
         ("帮我申请采购 2 台显示器，单价 1800 元", "tool", "create_purchase"),
         ("帮我申请采购 3 台显示器，单价 2000 元", "approval", None),
@@ -470,6 +475,21 @@ async def test_tier2_safety_guard_timeout_fallback_and_telemetry(monkeypatch: py
     assert by_tier["tier_2_llm"] == 1
     assert by_tier["tier_3_fallback"] == 1
     assert snap["recent_decisions"][0]["fallback_triggered"] is True
+
+    # 4. Tier 2 null tool_hint on intent="tool" MUST backfill deterministically
+    null_hint_llm = _FakeRouterLLM(
+        '{"intent": "tool", "secondary_intent": null, "tool_hint": null, "confidence": 0.92, "reason": "incident"}'
+    )
+    with monkeypatch.context() as mp:
+        mp.setattr(router_module, "get_router_llm", lambda timeout_sec=2.5: null_hint_llm)
+        backfilled = await router_module._classify_with_llm(
+            query="我的网络很卡，帮我报备",
+            q_lower="我的网络很卡，帮我报备",
+            history=[],
+        )
+    assert backfilled is not None
+    assert backfilled["intent"] == "tool"
+    assert backfilled["tool_hint"] == "create_ticket"
 
 
 @pytest.mark.asyncio

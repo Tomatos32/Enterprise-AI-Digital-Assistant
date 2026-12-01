@@ -76,7 +76,21 @@ DOMAIN_KEYWORD_WEIGHTS: Dict[str, Dict[str, float]] = {
         "trufflehog": 2.2,
         "入职设备": 2.0,
         "标准配置电脑": 2.0,
+        "标准配置": 2.2,
+        "办公设备": 2.2,
+        "设备清单": 2.0,
         "设备配置": 1.8,
+        "领用设备": 2.0,
+        "电脑配置": 2.0,
+        "新员工入职设备": 2.2,
+        "配备": 2.0,
+        "配发": 2.0,
+        "标配": 2.0,
+        "ux工程师": 2.2,
+        "ui/ux": 2.2,
+        "ux设计师": 2.2,
+        "研发工程师": 1.8,
+        "开发机": 2.0,
         "换新周期": 1.8,
         "运维": 1.8,
         "服务器": 1.4,
@@ -126,6 +140,13 @@ DOMAIN_KEYWORD_WEIGHTS: Dict[str, Dict[str, float]] = {
         "回扣": 2.0,
         "领用": 1.0,
         "合同审查": 2.0,
+        "买一批": 2.2,
+        "购买": 1.8,
+        "谁批": 2.0,
+        "找谁批": 2.2,
+        "领导批": 2.2,
+        "批准": 1.6,
+        "预算": 1.5,
     },
     "HR": {
         "行政与人事": 2.4,
@@ -406,6 +427,10 @@ KNOWN_ENTITIES: List[str] = sorted(
         "备用机",
         "临时设备",
         "办公电脑",
+        "办公设备",
+        "标准配置",
+        "UX工程师",
+        "新员工入职设备",
         "研发部",
         "市场部",
         "运营部",
@@ -573,14 +598,14 @@ DOMAIN_FACET_EXPANSIONS: List[Tuple[str, Tuple[str, ...], str]] = [
     ("HR", ("体检", "医疗险", "福利", "团建", "夜宵"), "补充商业医疗保险 年度健康体检 餐补 晚间打车 团队建设费"),
     ("HR", ("试用期", "转正", "社保", "公积金", "离职"), "行政与人事规章 试用期 正式员工 社保 离职 劳动合同"),
     # PROCUREMENT
-    ("PROCUREMENT", ("审批", "额度", "上限", "矩阵", "cfo", "vp", "大额"), "采购申请 多级审批权限矩阵 5000 50000 200000 主管 财务总监 CFO VP"),
+    ("PROCUREMENT", ("审批", "额度", "上限", "矩阵", "cfo", "vp", "大额", "批准", "领导", "买一批", "万块"), "采购申请 多级审批权限矩阵 5000 50000 200000 主管 财务总监 CFO VP"),
     ("PROCUREMENT", ("供应商", "准入", "资质"), "供应商准入资质审查 营业执照 ISO9001 ISO27001 审计报告"),
     ("PROCUREMENT", ("比价", "询价", "招标", "招投标", "rfp"), "三方比价 询价原则 综合评标法 招投标 RFP 报价单"),
     ("PROCUREMENT", ("合同", "违约金", "首付款", "账期", "法务"), "采购合同审查 法务合规 违约金 20% 首付款 30% 尾款 知识产权"),
     ("PROCUREMENT", ("验收", "到货", "固定资产", "对账", "划款"), "到货验收 固定资产标签 财务三方对账 3-Way Matching Net 30 划款"),
     ("PROCUREMENT", ("紧急采购", "绿色通道", "回扣", "反腐败"), "紧急采购 绿色通道 24小时补签 廉洁审查 反腐败 黑名单"),
     # IT (non-borrowing facets; borrowing facets handled with specialized precision)
-    ("IT", ("入职设备", "标准配置", "换新周期", "新员工"), "新员工入职设备 标准配置矩阵 MacBook ThinkPad 显示器 换新周期"),
+    ("IT", ("入职设备", "标准配置", "换新周期", "新员工", "配备", "配发", "标配", "办公设备", "设备清单", "ux", "开发机", "电脑配置"), "新员工入职设备 标准配置矩阵 MacBook ThinkPad 显示器 换新周期"),
     ("IT", ("故障", "sla", "p0", "p1", "p2", "p3", "p4", "响应"), "IT故障分级 服务响应SLA矩阵 P0 P1 P2 P3 P4 响应时间 恢复时间"),
     ("IT", ("vpn", "ztna", "零信任", "远程"), "远程VPN ZTNA 访问规章 申请门槛 12小时 DLP IDS 审计"),
     ("IT", ("密码", "域账号", "mfa", "多因素"), "域账号 密码复杂度 12位 90天更换 MFA 动态令牌"),
@@ -1025,6 +1050,15 @@ class QueryRewriter:
         by_punct = [c.strip() for c in re.split(r"[，,。；;？?！!]+", cleaned) if len(c.strip()) >= 2]
         clauses: List[str] = []
         conj_re = re.compile(r"(?:并且|同时|以及|另外|还有|顺便问下|并按|以及按|并)")
+        if (
+            len(by_punct) >= 2
+            and not conj_re.search(cleaned)
+            and not re.search(r"[。；;？?！!]", cleaned[:-1])
+            and re.match(r"^(?:如果|假如|假设|要是|若|当|成为|入职|作为)", by_punct[0])
+        ):
+            # Single conditional inquiry (e.g. "如果我成为UX工程师，公司会给我配备什么设备"):
+            # keep conditional premise attached to the main inquiry rather than emitting an isolated clause.
+            return [cleaned]
         for segment in by_punct:
             parts = [p.strip() for p in conj_re.split(segment) if len(p.strip()) >= 3]
             if len(parts) > 1:
@@ -1112,6 +1146,8 @@ class QueryRewriter:
                 for clause in clauses[:2]:
                     if len(clause) >= 4:
                         sub_queries.append(clause)
+            elif len(clauses) == 1 and not is_temp_borrow and len(clauses[0]) >= 4:
+                sub_queries.append(clauses[0])
 
         deduped = _dedupe_preserve_order(sub_queries)
         return deduped[:MAX_SUB_QUERIES] if deduped else [cleaned]

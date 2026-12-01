@@ -55,6 +55,8 @@ class Settings(BaseSettings):
     QUERY_REWRITER_LLM_TIMEOUT: float = 2.5
     SLOT_EXTRACTOR_LLM_ENABLED: bool = True
     SLOT_EXTRACTOR_LLM_TIMEOUT: float = 2.5
+    HYDE_ENABLED: bool = True
+    HYDE_LLM_TIMEOUT: float = 2.5
 
     # JWT Security Config
     SECRET_KEY: str = "super_secret_jwt_key_enterprise_ai_2026_harness"

@@ -29,7 +29,40 @@ def _resolve_target_tool(query: str, tool_hint: str) -> str:
         return tool_hint
 
     q_lower = query.lower()
-    if any(k in q_lower for k in ("工单", "ticket", "报修")):
+    if any(
+        k in q_lower
+        for k in (
+            "工单",
+            "ticket",
+            "报修",
+            "报障",
+            "报备",
+            "故障",
+            "反馈",
+            "上报",
+            "很卡",
+            "卡顿",
+            "网络卡",
+            "网速慢",
+            "网络慢",
+            "掉线",
+            "丢包",
+            "延迟",
+            "wifi",
+            "wi-fi",
+            "无线网",
+            "断网",
+            "连不上",
+            "上不了网",
+            "蓝屏",
+            "黑屏",
+            "死机",
+            "闪退",
+            "打不开",
+            "报错",
+            "无信号",
+        )
+    ):
         return "create_ticket"
     if any(k in q_lower for k in ("采购", "purchase", "申购", "下单")):
         return "create_purchase"
@@ -37,9 +70,26 @@ def _resolve_target_tool(query: str, tool_hint: str) -> str:
         return "send_email"
     if any(k in q_lower for k in ("员工", "employee", "同事", "工号")):
         return "query_employee"
+    if any(
+        k in q_lower
+        for k in (
+            "库存",
+            "inventory",
+            "余量",
+            "现货",
+            "备货",
+            "有货吗",
+            "有没有货",
+            "还有几台",
+            "剩几台",
+            "还有多少",
+            "剩多少",
+        )
+    ):
+        return "query_inventory"
     if any(k in q_lower for k in ("检索", "制度", "规章", "搜索知识", "查文档", "search_knowledge")):
         return "search_knowledge_base"
-    return "query_inventory"
+    return "search_knowledge_base"
 
 
 async def tool_node(state: AgentState) -> Dict[str, Any]:

@@ -193,6 +193,13 @@
   - [x] Checkpoint 4 [Track A]: 新建 `test_intent_routing_matrix.py` 黄金评测与对抗矩阵，并扩充 `test_contextual_query_rewriter.py`、`test_admin_config_rbac.py`、`test_admin_monitoring_api.py`
   - [x] Checkpoint 5 [Track A]: 修复 `test_mock_systems.py`、`test_thought_persistence.py` 与 `test_graph_unittest.py` 历史 2 项遗留失败，实现全仓 `pytest` 100% PASS (389 passed, 0 failed; ruff 0 errors; mypy 14 modified files 0 errors; vite build 7923 modules; ReviewScore: 95/100 `APPROVED`; Sprint R-06 closed)
 
+- [x] **Sprint R-07 / Issue-0064: HyDE 架构设计与工程落地、Markdown 切分结构修复、模糊报障意图路由加固及全知识库自动化回归评估 - [100% COMPLETED]**
+  - [x] Checkpoint 1 [Track A]: 编写 `docs/HYDE_DESIGN.md` 架构规范，并在 `config.py`、`runtime_config.py`、`llm.py`、`metrics.py`、`admin_config.py`、`monitoring.py` 落地 `HYDE_ENABLED`、`HYDE_LLM_TIMEOUT`、`get_hyde_llm()` 与 `telemetry.cognitive.hyde` 指标聚合
+  - [x] Checkpoint 2 [Track A]: 新建 `backend/rag/hyde.py`（LRU 缓存、非思考 LLM 隔离调用与 6 域离线兜底合成），修复 `splitter.py` Markdown 标题保留与表格面包屑传播及 `query_rewriter.py` IT 配备词库与条件句逗号切分守卫，打通 `vector_store.py` 向量融合、`retriever.py` RRF/Reranker、`retrieve_node.py` 零泄露检索与 `chat_ws.py` `internal_hyde` 流隔离
+  - [x] Checkpoint 3 [Track A]: 加固 `router_node.py`、`tool_node.py` 与 `slot_extractor.py`，完善口语化 IT/网络卡顿与「报备」工单识别、非 `query_inventory` 安全默认回退及工单模板词剥离与优先级推断
+  - [x] Checkpoint 4 [Track B]: 改造 `AdminSettingsView.vue` 与 `AdminMonitoringView.vue`，接入 `hyde_enabled` / `hyde_llm_timeout` 运行态控制与 `telemetry.cognitive.hyde` 中性单色诊断卡片
+  - [x] Checkpoint 5 [Track A]: 新建 `test_hyde_and_policy_coverage.py`（覆盖全 6 域改写与 UX 配机/网络卡顿报备端到端场景）并扩充 `test_intent_routing_matrix.py`、`test_admin_config_rbac.py`、`test_admin_monitoring_api.py` 与 `benchmark/test-dataset.json`，通过 `ruff` (0 errors)、`mypy` (20 modified/new files 0 errors)、定向 `pytest` (183 passed, 0 failed)、全仓 `pytest` (431 passed, 0 failed)、`vite build` (7923 modules, 0 errors)、`verify_frontend_dejargon.py` (0 violations across 50 files)、`eval_ragas.py --strict-gate` (Faithfulness=0.9858, Context Recall=0.9953) 与 Reviewer 11 维审查 (`100/100 APPROVED`)
+
 ---
 
 ## Historical Achievements (已交付稳态资产):

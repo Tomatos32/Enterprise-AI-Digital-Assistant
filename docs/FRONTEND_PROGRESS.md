@@ -1,10 +1,10 @@
 # Enterprise AI Digital Assistant - 前端现代化与 ChatGPT/Gemini 范式重构全景背书白皮书
 
 > **项目名称**：企业级 AI 数字员工平台 - 现代化终端体验重塑与 Copilot 架构升级  
-> **当前运行模式**：**PRAGMATIC REALIZATION & COGNITIVE ROUTING MODE (Sprint F-01~F-09、R-01~R-05 与 Sprint R-06 认知意图路由专项已 100% 全量闭环)**  
+> **当前运行模式**：**PRAGMATIC REALIZATION & COGNITIVE ROUTING MODE (Sprint F-01~F-09、R-01~R-05、R-06 与 Sprint R-07 / Issue-0064 已 100% 全量闭环)**  
 > **设计范式标准**：**ChatGPT / Gemini 极简沉浸式 Web 范式 + UI/UX Pro Max 企业级生产力标准**  
 > **基准规范**：[Summary.md](file:///g:/LLM_Learning/product/Summary.md) · [docs/PROJECT_PROGRESS.md](file:///g:/LLM_Learning/product/docs/PROJECT_PROGRESS.md) · [docs/SPEC.MD](file:///g:/LLM_Learning/product/docs/SPEC.MD) · [AGENTS.md](file:///g:/LLM_Learning/product/AGENTS.md) · `ui-ux-pro-max`  
-> **系统最后更新**：2026-11-28  
+> **系统最后更新**：2026-12-01  
 
 ---
 
@@ -19,6 +19,7 @@
 [PHASE 5: 原生体验与组件升维]   ████████████████████████████████ 100% (Sprint F-09: Vuebits 旗舰集成全量闭环)
 [PHASE 6: RBAC与管理员控制面]   ████████████████████████████████ 100% (Sprint R-05: Issue-0056~0059 全部闭环)
 [PHASE 7: 认知路由与槽位净化]   ████████████████████████████████ 100% (Sprint R-06: Issue-0060~0063 全部闭环)
+[PHASE 8: HyDE与可观测加固]   ████████████████████████████████ 100% (Sprint R-07: Issue-0064 全部闭环)
 ====================================================================================================
 ```
 
@@ -724,15 +725,15 @@ npx shadcn@latest add @vue-bits/PromptBar @vue-bits/ThoughtLine @vue-bits/CallCh
 
 ---
 
-### 三、当前运行验证与健康度状态 (2026-11-28 实测基线 · Sprint R-06 Issue-0063 收尾闭环)
+### 三、当前运行验证与健康度状态 (2026-12-01 实测基线 · Sprint R-07 / Issue-0064 收尾闭环)
 
-- 单元测试套件：`backend/.venv/Scripts/python.exe -m pytest backend/tests/ -q --tb=line --no-header` -> 实测 `389 passed, 0 failed`（100% PASS，历史 2 项遗留失败已清零；Issue-0063 定向 7 套件联测 `87 passed`；ReviewScore `95/100 APPROVED`）
-- 代码静态质量：`backend/.venv/Scripts/python.exe -m ruff check backend/ benchmark/` -> `0` errors (`All checks passed!`)；`Issue-0063` 改动/新增 14 个后端与单测文件 `mypy` (`--follow-imports=skip`) 检查 `0` errors
-- 前端生产构建与规范扫描：`frontend/` `npm run build` (`vite build`) -> `7923 modules transformed`，`0` errors（`AdminSettingsView.vue` 新增认知策略配置卡，`AdminMonitoringView.vue` 新增认知路由与改写诊断区，严格 Admin RBAC 与中性单色设计）；`scripts/verify_frontend_dejargon.py` 扫描 50 源文件 `0` violations、`0` 系统 Emoji
-- 契约与向量库：`docs/generated/openapi-spec.json` 已同步 38 条 API 路径 (`IN_SYNC=True`)；Qdrant `local_storage` 集合 `enterprise_knowledge` 已验证 `7403` 个向量点位 (`dim=1024`)
-- 当前工程态：`PRAGMATIC REALIZATION & COGNITIVE ROUTING MODE`（Sprint R-06 P0 `Issue-0060` ~ P3 `Issue-0063` 已 100% 闭环，Sprint R-06 正式收官）
+- 单元测试套件：`backend/.venv/Scripts/python.exe -m pytest backend/tests/ -q --tb=short --no-header` -> 实测 `431 passed, 0 failed`（100% PASS；`Issue-0064` 定向 11 套件联测 `183 passed, 0 failed`；RAGAS 严格门禁 `Faithfulness=0.9858`, `Context Recall=0.9953`；ReviewScore `100/100 APPROVED`，Critical=0, Warning=0, Info=1）
+- 代码静态质量：`backend/.venv/Scripts/python.exe -m ruff check backend/ benchmark/` -> `0` errors (`All checks passed!`)；`Issue-0064` 改动/新增 20 个后端与单测文件 `mypy` (`--follow-imports=skip`) 检查 `0` errors（全仓无新增历史错误）
+- 前端生产构建与规范扫描：`frontend/` `npm run build` (`vite build`) -> `7923 modules transformed`，`0` errors（`AdminSettingsView.vue` 新增 `hyde_enabled` / `hyde_llm_timeout` 控制项，`AdminMonitoringView.vue` 新增第 4 张 `HyDE` 中性单色 KPI 卡与领域/近期脱敏样本表）；`scripts/verify_frontend_dejargon.py` 扫描 50 源文件 `0` violations、`0` 系统 Emoji
+- 契约与向量库：`docs/generated/openapi-spec.json` 已同步 38 条 API 路径 (`85,917` bytes, `IN_SYNC=True`, SHA-256: `04713B076B760E6C832E4A1340E45F3A4EDCFCF32BE1F289D14611603DFF6F87`)；Qdrant 持久化路径 `backend/data/qdrant_storage` 在 8000 端口服务运行时处于文件锁占用状态（进程内探针回退 `in_memory`: `points_count=0`, `vector_size=1024`, `local-semantic-ngram-v1`，需重启线上服务或调用 `POST /api/v1/knowledge/sync` 以重建新切分表头切片）
+- 当前工程态：`PRAGMATIC REALIZATION & COGNITIVE ROUTING MODE`（Sprint R-06 `Issue-0060` ~ `Issue-0063` 与 Sprint R-07 `Issue-0064` 已 100% 闭环）
 
 ---
-*全景背书白皮书已于 2026-11-28 升级对齐，全面完成 Sprint R-06 全量闭环与实测基线归档。*
+*全景背书白皮书已于 2026-12-01 升级对齐，全面完成 Sprint R-07 / Issue-0064 全量闭环与实测基线归档。*
 
 

@@ -6,6 +6,7 @@ Integrates dual-path retrieval with hybrid multi-turn query rewriting and dynami
 3. Enterprise Knowledge Graph (Graph RAG) topological multi-hop reasoning consuming standalone rewritten query.
 """
 
+import inspect
 import logging
 from pathlib import Path
 from typing import Any, Dict, List
@@ -14,6 +15,7 @@ from langchain_core.messages import BaseMessage
 
 from backend.core.graph_rag import default_enterprise_kg
 from backend.graph.state import AgentState
+from backend.rag.hyde import get_hyde_generator
 from backend.rag.query_rewriter import get_query_rewriter
 from backend.rag.retriever import get_hybrid_retriever
 
@@ -47,6 +49,14 @@ async def retrieve_node(state: AgentState) -> Dict[str, Any]:
         data_source=str(data_source) if data_source else None,
     )
 
+    # 0.5 Ephemeral HyDE Hypothesis Generation (Retrieval-only; NEVER injected into state["context"])
+    hyde_res = await get_hyde_generator().agenerate(
+        query=rewritten.standalone_query or query,
+        primary_domain=rewritten.primary_domain,
+        domains=rewritten.domains,
+        sub_queries=rewritten.sub_queries,
+    )
+
     # 1. Path to sample_kb for Vector / Hybrid Retriever
     product_root = Path(__file__).resolve().parent.parent.parent.parent
     sample_kb_dir = product_root / "docs" / "sample_kb"
@@ -55,18 +65,27 @@ async def retrieve_node(state: AgentState) -> Dict[str, Any]:
 
     runtime_cfg = get_runtime_config()
     retriever = get_hybrid_retriever(sample_kb_dir=sample_kb_dir)
-    docs = retriever.retrieve(
-        query=rewritten.standalone_query,
-        top_k=runtime_cfg.rag_top_k,
-        min_score=runtime_cfg.rag_min_score,
-        tenant_id=tenant_id,
-        user_department=user_department,
-        clearance_level=clearance_level,
-        sub_queries=rewritten.sub_queries,
-        primary_domain=rewritten.primary_domain,
-        domains=rewritten.domains,
-        domain_weights=rewritten.domain_weights,
-    )
+    retrieve_kwargs: Dict[str, Any] = {
+        "query": rewritten.standalone_query,
+        "top_k": runtime_cfg.rag_top_k,
+        "min_score": runtime_cfg.rag_min_score,
+        "tenant_id": tenant_id,
+        "user_department": user_department,
+        "clearance_level": clearance_level,
+        "sub_queries": rewritten.sub_queries,
+        "primary_domain": rewritten.primary_domain,
+        "domains": rewritten.domains,
+        "domain_weights": rewritten.domain_weights,
+    }
+    try:
+        ret_params = inspect.signature(retriever.retrieve).parameters
+        accepts_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in ret_params.values())
+        if hyde_res.hyde_document and (accepts_var_kw or "hyde_document" in ret_params):
+            retrieve_kwargs["hyde_document"] = hyde_res.hyde_document
+    except (TypeError, ValueError):
+        pass
+
+    docs = retriever.retrieve(**retrieve_kwargs)
 
     formatted_context: List[Dict[str, Any]] = [
         {
@@ -109,7 +128,7 @@ async def retrieve_node(state: AgentState) -> Dict[str, Any]:
     except Exception as e:
         logger.warning("[RetrieveNode] Graph RAG reasoning query failed: %s", e)
 
-    # Record server-side rewrite diagnostics without clobbering existing metadata keys
+    # Record server-side rewrite and sanitized HyDE diagnostics without clobbering existing metadata keys
     updated_metadata = {
         **metadata,
         "rewritten_query": rewritten.standalone_query,
@@ -119,6 +138,11 @@ async def retrieve_node(state: AgentState) -> Dict[str, Any]:
         "rewrite_method": rewritten.rewrite_method,
         "coreference_resolved": rewritten.coreference_resolved,
         "anchor_topic": rewritten.anchor_topic,
+        "hyde_enabled": bool(runtime_cfg.hyde_enabled),
+        "hyde_method": hyde_res.method,
+        "hyde_domain": hyde_res.domain,
+        "hyde_cache_hit": hyde_res.cache_hit,
+        "hyde_latency_ms": hyde_res.latency_ms,
     }
 
     return {

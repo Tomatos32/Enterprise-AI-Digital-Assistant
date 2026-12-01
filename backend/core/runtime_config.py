@@ -35,6 +35,8 @@ WHITELIST_KEYS = (
     "query_rewriter_llm_timeout",
     "slot_extractor_llm_enabled",
     "slot_extractor_llm_timeout",
+    "hyde_enabled",
+    "hyde_llm_timeout",
 )
 
 # Persisted under gitignored <repo_root>/logs/ directory regardless of working directory
@@ -61,6 +63,8 @@ _BASELINE: Dict[str, Any] = {
     "query_rewriter_llm_timeout": float(getattr(settings, "QUERY_REWRITER_LLM_TIMEOUT", 2.5)),
     "slot_extractor_llm_enabled": bool(getattr(settings, "SLOT_EXTRACTOR_LLM_ENABLED", True)),
     "slot_extractor_llm_timeout": float(getattr(settings, "SLOT_EXTRACTOR_LLM_TIMEOUT", 2.5)),
+    "hyde_enabled": bool(getattr(settings, "HYDE_ENABLED", True)),
+    "hyde_llm_timeout": float(getattr(settings, "HYDE_LLM_TIMEOUT", 2.5)),
 }
 _BASELINE_API_KEY: Optional[str] = settings.LLM_API_KEY
 
@@ -83,6 +87,8 @@ class RuntimeConfigValues(BaseModel):
     query_rewriter_llm_timeout: float = Field(default=2.5, ge=0.2, le=15.0, allow_inf_nan=False)
     slot_extractor_llm_enabled: bool = True
     slot_extractor_llm_timeout: float = Field(default=2.5, ge=0.2, le=15.0, allow_inf_nan=False)
+    hyde_enabled: bool = True
+    hyde_llm_timeout: float = Field(default=2.5, ge=0.2, le=15.0, allow_inf_nan=False)
 
     @field_validator("llm_api_base")
     @classmethod
@@ -145,6 +151,8 @@ def _sync_to_settings(cfg: RuntimeConfigValues) -> None:
     settings.QUERY_REWRITER_LLM_TIMEOUT = cfg.query_rewriter_llm_timeout
     settings.SLOT_EXTRACTOR_LLM_ENABLED = cfg.slot_extractor_llm_enabled
     settings.SLOT_EXTRACTOR_LLM_TIMEOUT = cfg.slot_extractor_llm_timeout
+    settings.HYDE_ENABLED = cfg.hyde_enabled
+    settings.HYDE_LLM_TIMEOUT = cfg.hyde_llm_timeout
 
     _META.rag_top_k = cfg.rag_top_k
     _META.rag_min_score = cfg.rag_min_score
@@ -214,6 +222,8 @@ def get_runtime_config() -> RuntimeConfigValues:
             query_rewriter_llm_timeout=float(getattr(settings, "QUERY_REWRITER_LLM_TIMEOUT", 2.5)),
             slot_extractor_llm_enabled=bool(getattr(settings, "SLOT_EXTRACTOR_LLM_ENABLED", True)),
             slot_extractor_llm_timeout=float(getattr(settings, "SLOT_EXTRACTOR_LLM_TIMEOUT", 2.5)),
+            hyde_enabled=bool(getattr(settings, "HYDE_ENABLED", True)),
+            hyde_llm_timeout=float(getattr(settings, "HYDE_LLM_TIMEOUT", 2.5)),
         )
 
 

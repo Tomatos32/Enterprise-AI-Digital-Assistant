@@ -421,7 +421,7 @@
                   <GitBranch class="w-4 h-4" />
                 </div>
                 <div>
-                  <h2 class="text-sm font-semibold text-text-main">认知路由与改写策略</h2>
+                  <h2 class="text-sm font-semibold text-text-main">认知路由、改写与 HyDE 策略</h2>
                   <p class="text-[11px] text-text-muted">独立控制内部非思考链路开关与超时回退阈值 (0.2s ~ 15.0s)</p>
                 </div>
               </div>
@@ -455,7 +455,9 @@
                     "
                   >
                     <Check v-if="form[item.enabledKey]" class="w-3 h-3" />
-                    <span>{{ form[item.enabledKey] ? '已启用 LLM' : '仅规则回退' }}</span>
+                    <span>
+                      {{ form[item.enabledKey] ? (item.enabledLabel || '已启用 LLM') : (item.disabledLabel || '仅规则回退') }}
+                    </span>
                   </button>
                 </div>
 
@@ -746,6 +748,8 @@ const form = reactive({
   query_rewriter_llm_timeout: 2.5,
   slot_extractor_llm_enabled: true,
   slot_extractor_llm_timeout: 2.5,
+  hyde_enabled: true,
+  hyde_llm_timeout: 2.5,
 });
 
 const cognitiveTimeoutPresets = [1.5, 2.5, 5.0];
@@ -771,6 +775,15 @@ const cognitiveStrategies = [
     description: '业务工具与审批参数混合抽取，缺失必填参数时通过自然语言澄清。',
     enabledKey: 'slot_extractor_llm_enabled',
     timeoutKey: 'slot_extractor_llm_timeout',
+  },
+  {
+    key: 'hyde',
+    title: '假设文档增强 (HyDE)',
+    description: '检索前生成领域对齐的假设制度片段用于向量融合与重排，不注入生成上下文，超时自动回退确定性模板。',
+    enabledKey: 'hyde_enabled',
+    timeoutKey: 'hyde_llm_timeout',
+    enabledLabel: '已启用 HyDE',
+    disabledLabel: '已停用',
   },
 ];
 
@@ -864,6 +877,8 @@ const applyServerPayload = (data) => {
   form.query_rewriter_llm_timeout = clampTimeout(data.query_rewriter_llm_timeout ?? 2.5, 2.5);
   form.slot_extractor_llm_enabled = data.slot_extractor_llm_enabled !== undefined ? Boolean(data.slot_extractor_llm_enabled) : true;
   form.slot_extractor_llm_timeout = clampTimeout(data.slot_extractor_llm_timeout ?? 2.5, 2.5);
+  form.hyde_enabled = data.hyde_enabled !== undefined ? Boolean(data.hyde_enabled) : true;
+  form.hyde_llm_timeout = clampTimeout(data.hyde_llm_timeout ?? 2.5, 2.5);
 
   metaInfo.api_key_configured = Boolean(data.api_key_configured);
   metaInfo.api_key_masked = data.api_key_masked || '未配置';
@@ -967,6 +982,8 @@ const handleSave = async () => {
       query_rewriter_llm_timeout: clampTimeout(form.query_rewriter_llm_timeout, 2.5),
       slot_extractor_llm_enabled: Boolean(form.slot_extractor_llm_enabled),
       slot_extractor_llm_timeout: clampTimeout(form.slot_extractor_llm_timeout, 2.5),
+      hyde_enabled: Boolean(form.hyde_enabled),
+      hyde_llm_timeout: clampTimeout(form.hyde_llm_timeout, 2.5),
       clear_api_key: clearApiKey.value,
     };
 

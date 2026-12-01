@@ -113,9 +113,9 @@ graph TD
   - `route_to_workflow`: 跳转至规划节点。
 
 #### 2. 检索节点 (Retrieve Node - Action Node)
-- **输入**：用户提问及意图。
-- **动作**：提取关键词并向量化，并发调用 BM25 与 Qdrant 检索。将检索到的 Top-5 文本块序列化后，写入 `retrieved_context`。
-- **输出**：更新状态机中的检索上下文。
+- **输入**：用户提问、多轮对话历史及路由意图。
+- **动作**：先经 `QueryRewriter` 执行指代消解与跨领域子查询扩展，再通过 `HyDEGenerator`（详见 [docs/HYDE_DESIGN.md](file:///g:/LLM_Learning/product/docs/HYDE_DESIGN.md)）在内存态生成瞬态假设文档（非思考路径 + `tags=["internal_hyde"]` 流隔离 + 6 域离线兜底），驱动 `HybridRetriever` 执行向量融合、加权 BM25/RRF 融合与重排（并发检索 Qdrant 与图谱）。仅将检索到的真实知识库 Top-K 文本块写入 `context`，`hyde_document` 严禁进入生成上下文，仅记录脱敏诊断元数据。
+- **输出**：更新状态机中的检索上下文与可观测元数据。
 
 #### 3. 规划节点 (Planner Node - Action Node)
 - **输入**：消息历史、当前意图、ERP 系统 Mock 配置。

@@ -463,7 +463,7 @@ def test_admin_config_cognitive_fields_hot_update_bounds_and_rbac(
     client,
     isolated_runtime_config,
 ):
-    """Validates RBAC, hot-update, out-of-range timeout rejection, and reset for 6 cognitive fields."""
+    """Validates RBAC, hot-update, out-of-range timeout rejection, and reset for 8 cognitive & HyDE fields."""
     cognitive_fields = {
         "router_llm_enabled": False,
         "router_llm_timeout": 4.2,
@@ -471,6 +471,8 @@ def test_admin_config_cognitive_fields_hot_update_bounds_and_rbac(
         "query_rewriter_llm_timeout": 1.5,
         "slot_extractor_llm_enabled": False,
         "slot_extractor_llm_timeout": 6.0,
+        "hyde_enabled": False,
+        "hyde_llm_timeout": 3.5,
     }
 
     # 1. Unauthenticated -> 401; employee & manager -> 403
@@ -489,8 +491,10 @@ def test_admin_config_cognitive_fields_hot_update_bounds_and_rbac(
         assert key in initial_data
     assert initial_data["router_llm_enabled"] is True
     assert initial_data["router_llm_timeout"] == 2.5
+    assert initial_data["hyde_enabled"] is True
+    assert initial_data["hyde_llm_timeout"] == 2.5
 
-    # 3. Hot-update all 6 cognitive fields and verify live Settings propagation + JSON persistence
+    # 3. Hot-update all 8 cognitive & HyDE fields and verify live Settings propagation + JSON persistence
     put_resp = client.put("/api/v1/admin/config", json=cognitive_fields, headers=admin_headers)
     assert put_resp.status_code == 200
     put_data = put_resp.json()["data"]
@@ -503,6 +507,8 @@ def test_admin_config_cognitive_fields_hot_update_bounds_and_rbac(
     assert settings.QUERY_REWRITER_LLM_TIMEOUT == 1.5
     assert settings.SLOT_EXTRACTOR_LLM_ENABLED is False
     assert settings.SLOT_EXTRACTOR_LLM_TIMEOUT == 6.0
+    assert settings.HYDE_ENABLED is False
+    assert settings.HYDE_LLM_TIMEOUT == 3.5
 
     persisted = json.loads(isolated_runtime_config.read_text(encoding="utf-8"))
     for key, val in cognitive_fields.items():
@@ -515,6 +521,7 @@ def test_admin_config_cognitive_fields_hot_update_bounds_and_rbac(
             "router_llm_timeout": 0.2,
             "query_rewriter_llm_timeout": 15.0,
             "slot_extractor_llm_timeout": 0.2,
+            "hyde_llm_timeout": 15.0,
         },
         headers=admin_headers,
     )
@@ -530,12 +537,14 @@ def test_admin_config_cognitive_fields_hot_update_bounds_and_rbac(
         {"query_rewriter_llm_timeout": 20.0},
         {"slot_extractor_llm_timeout": 0.15},
         {"slot_extractor_llm_timeout": 99.0},
+        {"hyde_llm_timeout": 0.1},
+        {"hyde_llm_timeout": 15.1},
     ]
     for bad_payload in invalid_timeout_payloads:
         bad_resp = client.put("/api/v1/admin/config", json=bad_payload, headers=admin_headers)
         assert bad_resp.status_code in (400, 422), f"Expected rejection for {bad_payload}"
 
-    # 6. Reset restores all 6 cognitive defaults
+    # 6. Reset restores all 8 cognitive & HyDE defaults
     reset_resp = client.post("/api/v1/admin/config/reset", headers=admin_headers)
     assert reset_resp.status_code == 200
     reset_data = reset_resp.json()["data"]
@@ -545,4 +554,6 @@ def test_admin_config_cognitive_fields_hot_update_bounds_and_rbac(
     assert reset_data["query_rewriter_llm_timeout"] == 2.5
     assert reset_data["slot_extractor_llm_enabled"] is True
     assert reset_data["slot_extractor_llm_timeout"] == 2.5
+    assert reset_data["hyde_enabled"] is True
+    assert reset_data["hyde_llm_timeout"] == 2.5
 

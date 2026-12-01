@@ -2,10 +2,10 @@
 # Project Progress, RBAC & Admin Control Plane Roadmap
 
 > **项目名称**：基于 LangGraph + RAG + 混合检索的企业级 AI 数字员工平台  
-> **当前运行模式**：**PRAGMATIC REALIZATION & COGNITIVE ROUTING MODE (Sprint R-05 管理员控制面与 Sprint R-06 认知意图路由专项已 100% 全量闭环)**  
-> **模式说明**：已完成底层数据库持久化、真实向量底座、Ollama/OpenAI 流式推理、Vuebits 原生交互、RBAC 三大管理员控制面，以及 Sprint R-06「多轮认知路由、语境改写、语义槽位提取、黄金评测与全链路可观测」全量闭环  
+> **当前运行模式**：**PRAGMATIC REALIZATION & COGNITIVE ROUTING MODE (Sprint R-05 管理员控制面、Sprint R-06 认知意图路由专项与 Sprint R-07 / Issue-0064 HyDE 检索与模糊报障加固已 100% 全量闭环)**  
+> **模式说明**：已完成底层数据库持久化、真实向量底座、Ollama/OpenAI 流式推理、Vuebits 原生交互、RBAC 三大管理员控制面、Sprint R-06「多轮认知路由、语境改写、语义槽位提取、黄金评测与全链路可观测」全量闭环，以及 Sprint R-07 / Issue-0064「HyDE 架构落地、Markdown 标题/表格面包屑切分修复、模糊 IT 报障路由加固与全 6 域自动化回归评估」闭环  
 > **基准规范**：[AGENTS.md](file:///g:/LLM_Learning/product/AGENTS.md) · [docs/FRONTEND_PROGRESS.md](file:///g:/LLM_Learning/product/docs/FRONTEND_PROGRESS.md) · [docs/MOCK_INVENTORY.md](file:///g:/LLM_Learning/product/docs/MOCK_INVENTORY.md) · [Runtime.md](file:///g:/LLM_Learning/product/docs/harness/Runtime.md)  
-> **系统最后更新**：2026-11-28
+> **系统最后更新**：2026-12-01
 
 ---
 
@@ -18,17 +18,18 @@
 【真实化链路 R-01~R-04】   ████████████████████████████████ 100% (Issue-0038~0055 会话/向量/RAG/CoT全闭环)
 【RBAC 基座与管理员后台】  ████████████████████████████████ 100% (Issue-0056~0059 全部闭环)
 【认知路由与改写 R-06】    ████████████████████████████████ 100% (Issue-0060~0063 全部闭环 · Sprint R-06 Closed)
+【HyDE与检索加固 R-07】   ████████████████████████████████ 100% (Issue-0064 全部闭环 · Sprint R-07 Closed)
 ====================================================================================================
 ```
 
-| 治理维度 | 当前物理基线状态 (2026-11-28 实测核验) | 现存业务差距与下阶段决策 |
+| 治理维度 | 当前物理基线状态 (2026-12-01 实测核验) | 现存业务差距与下阶段决策 |
 | :--- | :--- | :--- |
 | **数据库与会话持久化** | **[DONE] 已全量闭环 (`Issue-0038`, `Issue-0054`, `Issue-0056`)**：`chat_sessions` 与 `chat_messages`（含 `thought`、`duration_seconds`、`thought_steps`）已持久化，且已按 JWT Bearer Token / WS Token 实现 `employee`/`manager`/`admin` 会话归属隔离 | `[READY]` `chatStore.js` 与 WebSocket 已彻底移除 `u_vue3_user`，按当前认证用户名严格隔离 |
-| **认知路由与语境改写** | **[DONE] Sprint R-06 全量闭环 (`Issue-0060` ~ `Issue-0063`)**：三层混合认知意图路由 + 三段式多轮语境改写/跨领域软加权检索 + 双层混合语义槽位提取引擎（`slot_extractor.py`、策略 5.1A/5.2A、缺参零写库多轮补槽与无环 `tool -> approval` 升级）+ 黄金评测与对抗矩阵 (`test_intent_routing_matrix.py`) + `runtime_config` / `monitoring` 认知策略热配置与 `telemetry.cognitive` 诊断联动已全部交付 (`Issue-0063` ReviewScore `95/100 APPROVED`) | `[READY]` 仅管理员可配置/观测认知策略与脱敏样本，普通员工视图保持零黑话与零泄露 |
-| **向量库与真实 RAG** | **[DONE] 已全量闭环 (`Issue-0039`, `Issue-0040`, `Issue-0048~0051`, `Issue-0058`, `Issue-0061`)**：`fastembed` / BGE / LocalSemantic + Qdrant UUID5 幂等入库（`enterprise_knowledge` `7403` 点，dim=1024）+ 混合多轮 `QueryRewriter` + 跨领域软加权 `Reranker` + 启动自动同步 `backend/data/` 上传文档至内存 BM25 + 6 个 `ToolRegistry` 函数全量注册；已上线管理员知识库运维与异步任务中心 (`/admin/tasks`) | `[READY]` `knowledge.py` 与 `tasks.py` 已收紧写操作与任务控制面至 `admin`，服务重启后上传文档同时保留于 Qdrant 向量与内存 BM25，全量同步杜绝重复切片 |
-| **大模型推理与思考流** | **[DONE] 已全量闭环 (`Issue-0043~0053`, `Issue-0057`, `Issue-0059`, `Issue-0063`)**：`NativeOllamaChatModel` + `EnterpriseChatOpenAI` + `LLM_THINKING` 思考开关，支持 Vue Bits `<ThoughtLine />` 真实推理流，并已落地 `/api/v1/admin/config` 热调配台（含 6 项认知路由/改写/抽槽开关与 `[0.2, 15.0]` 秒超时控制）与全链路 TTFT/Token/Cache/Tool/`telemetry.cognitive` 遥测采集 | `[READY]` 管理员可通过 `/admin/settings` 动态调配推理与认知链路参数，并通过 `/admin/monitoring` 实时观测首字响应分桶、Token 拆分、缓存命中率与认知路由/改写诊断 |
-| **前端工作台与双主题** | **[DONE] Sprint R-05 & R-06 控制面全量就绪 (`Issue-0056~0063`)**：已上线 `authStore`、`/login`、角色切换器、`router.beforeEach` 守卫、`/admin/settings`（含认知策略配置）、`/admin/tasks`、`/admin/monitoring`（含认知诊断看板），全站中性单色重塑与 `verify_frontend_dejargon.py` 50 文件 0 违规 | `[READY]` 侧边栏与移动端抽屉按 `employee`/`manager`/`admin` 严格隔离展示，零系统 Emoji |
-| **工程质量与测试基线** | **[DONE] 全仓测试与静态门禁 100% 全绿**：`ruff check backend/ benchmark/` 0 错误；`Issue-0063` 涉及的 14 个后端与单测文件 `mypy` (`--follow-imports=skip`) 0 错误；`vite build` `7,923` 模块 0 错误；`verify_frontend_dejargon.py` 50 文件 0 违规；定向套件 87/87 全通，**全仓 `pytest backend/tests/` 实测 `389 passed, 0 failed`（历史 2 项遗留失败已清零）**；OpenAPI 38 paths `IN_SYNC=True`；Mock 台账 `docs/MOCK_INVENTORY.md` (V2.4) | `[DONE]` Sprint R-06 已正式闭环；全仓 `mypy` 其余 12 个未改历史模块存留 29 项既有静态类型待后续按需治理 |
+| **认知路由与语境改写** | **[DONE] Sprint R-06 & R-07 全量闭环 (`Issue-0060` ~ `Issue-0064`)**：三层混合认知意图路由（含口语化网络卡顿/`报备` 工单识别与非 `query_inventory` 安全默认回退）+ 三段式多轮语境改写（IT 设备配备词库与条件句逗号切分守卫）+ 双层混合语义槽位提取（`slot_extractor.py`、工单模板词剥离与 P1/P2 优先级推断）+ 全 6 域自动化覆盖 (`test_hyde_and_policy_coverage.py`) + `runtime_config` / `monitoring` 认知策略热配置与 `telemetry.cognitive` 诊断联动已全部交付 (`Issue-0064` ReviewScore `100/100 APPROVED`) | `[READY]` 仅管理员可配置/观测认知策略与脱敏样本，普通员工视图保持零黑话与零泄露 |
+| **向量库与真实 RAG** | **[DONE] 已全量闭环 (`Issue-0039`, `Issue-0040`, `Issue-0048~0051`, `Issue-0058`, `Issue-0061`, `Issue-0064`)**：`fastembed` / BGE / LocalSemantic + Qdrant UUID5 幂等入库 + `HyDEGenerator` 瞬态假设文档增强（[docs/HYDE_DESIGN.md](file:///g:/LLM_Learning/product/docs/HYDE_DESIGN.md)，`L2(alpha*v_q + (1-alpha)*v_hyde)` 向量融合 + `0.5` 权重 BM25 RRF + 零上下文泄露）+ Markdown 标题保留与 `[章节路径: ...]` 表格面包屑切分修复 + 跨领域软加权 `Reranker` | `[READY]` 持久化路径 `backend/data/qdrant_storage` 在后端进程存活时由单机锁独占（进程内只读探针回退 `:memory:`：`points_count=0, vector_size=1024, local-semantic-ngram-v1`）；线上服务重启或调用 `POST /api/v1/knowledge/sync` 后可刷新新切分表头切片 |
+| **大模型推理与思考流** | **[DONE] 已全量闭环 (`Issue-0043~0053`, `Issue-0057`, `Issue-0059`, `Issue-0063`, `Issue-0064`)**：`NativeOllamaChatModel` + `EnterpriseChatOpenAI` + `LLM_THINKING` 思考开关，支持 Vue Bits `<ThoughtLine />` 真实推理流，已落地 `/api/v1/admin/config` 热调配台（含 8 项认知路由/改写/抽槽/HyDE 开关与 `[0.2, 15.0]` 秒超时控制、`internal_hyde` 流隔离）与全链路 TTFT/Token/Cache/Tool/`telemetry.cognitive`（含 `hyde`）遥测采集 | `[READY]` 管理员可通过 `/admin/settings` 动态调配推理与认知/HyDE 参数，并通过 `/admin/monitoring` 实时观测首字响应分桶、Token 拆分、缓存命中率与 HyDE 诊断样本 |
+| **前端工作台与双主题** | **[DONE] Sprint R-05 ~ R-07 控制面全量就绪 (`Issue-0056~0064`)**：已上线 `authStore`、`/login`、角色切换器、`router.beforeEach` 守卫、`/admin/settings`（含认知策略与 HyDE 配置）、`/admin/tasks`、`/admin/monitoring`（含 4 项认知诊断卡片与 HyDE 领域/样本表），全站中性单色重塑与 `verify_frontend_dejargon.py` 50 文件 0 违规 | `[READY]` 侧边栏与移动端抽屉按 `employee`/`manager`/`admin` 严格隔离展示，零系统 Emoji |
+| **工程质量与测试基线** | **[DONE] 全仓测试与静态门禁 100% 全绿**：`ruff check backend/ benchmark/` 0 错误；`Issue-0064` 涉及的 20 个后端修改/新增 `.py` 文件 `mypy` (`--follow-imports=skip`) 0 错误（全仓保留 12 文件 29 项既有历史告警，0 新增）；`vite build` `7,923` 模块 0 错误；`verify_frontend_dejargon.py` 50 文件 0 违规；定向 11 套件 `183 passed, 0 failed`；**全仓 `pytest backend/tests/` 实测 `431 passed, 0 failed`**；`eval_ragas.py --strict-gate` PASS (`Faithfulness=0.9858`, `Context Recall=0.9953`)；OpenAPI 38 paths (`85,917` bytes) `IN_SYNC=True`；Mock 台账 `docs/MOCK_INVENTORY.md` (V2.4) | `[DONE]` Sprint R-07 / Issue-0064 已以 ReviewScore `100/100 APPROVED`（Critical=0, Warning=0, Info=1）正式闭环 |
 
 ---
 

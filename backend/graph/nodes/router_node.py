@@ -108,6 +108,21 @@ TICKET_EXPLICIT_PHRASES = (
 INCIDENT_SYMPTOM_WORDS = (
     "蓝屏", "宕机", "打满", "断网", "连不上", "崩溃", "挂了", "坏了",
     "开不了机", "无法登录", "卡死", "cpu打满", "故障排查", "网络中断", "黑屏",
+    "很卡", "卡顿", "网络卡", "网速慢", "网络慢", "掉线", "丢包", "延迟",
+    "wifi", "wi-fi", "无线网", "上不了网", "连不上网", "打不开", "死机",
+    "闪退", "报错", "无信号", "网络异常", "内网异常",
+)
+
+INCIDENT_ACTION_CUES = (
+    "帮我", "处理", "排查", "修", "报备", "报修", "报障", "反馈",
+    "上报", "登记", "工单", "加急", "赶紧", "联系运维", "解决",
+    "看下", "找it", "联系it", "检查一下", "帮忙处理",
+)
+
+_EXPLICIT_REPORT_CUES = (
+    "报备", "报修", "报障", "上报", "登记", "反馈", "工单",
+    "找it", "联系it", "联系运维", "检查一下", "帮忙处理",
+    "帮我", "排查", "解决", "修",
 )
 
 EMAIL_ACTION_PHRASES = (
@@ -351,8 +366,18 @@ def _detect_tool_intent(q_lower: str, query: str) -> Tuple[bool, Optional[str], 
             return True, "create_ticket", True
 
     if not is_policy and any(sym in q_lower for sym in INCIDENT_SYMPTOM_WORDS):
-        if any(act in q_lower for act in ("帮我", "处理", "排查", "修", "报", "工单", "加急", "赶紧", "联系运维", "解决")):
-            return True, "create_ticket", False
+        if any(act in q_lower for act in INCIDENT_ACTION_CUES):
+            high_conf = any(cue in q_lower for cue in _EXPLICIT_REPORT_CUES)
+            return True, "create_ticket", high_conf
+
+    if not is_policy and not any(
+        pol_w in q_lower for pol_w in ("出差", "请假", "年假", "病假", "婚假", "产假", "离职", "加班", "报销", "采购")
+    ):
+        if re.match(
+            r"^(?:请|麻烦|帮我|我要|我想)?(?:报备|报修|报障|反馈|上报)(?:一下|下|问题|情况|故障)?[。！？!?]*$",
+            q_lower.strip(),
+        ):
+            return True, "create_ticket", True
 
     # 3. Email sending
     if any(kw in q_lower for kw in EMAIL_ACTION_PHRASES):
@@ -612,12 +637,15 @@ _ROUTER_SYSTEM_PROMPT = """你是企业级 AI 助手的意图路由器。请根�
 
 可选主意图 (intent):
 - "retrieve": 查询企业规章制度、SOP流程、审批权限规定、报销/差旅/休假/考勤/借用/安全/SLA标准、制度追问（如"采购超过5万需要谁审批？"、"P1工单SLA多久？"、"如果超过这个天数呢？"）。
-- "tool": 执行实时业务查询或操作——查员工电话/邮箱/部门/职级(query_employee)、查设备库存/余量(query_inventory)、创建报修/运维工单(create_ticket)、发送邮件(send_email)、提交<=5000元小额采购(create_purchase)。
+- "tool": 执行实时业务查询或操作——查员工电话/邮箱/部门/职级(query_employee)、查设备库存/余量(query_inventory)、创建报修/运维/网络卡顿或故障报备工单(create_ticket，如"我的网络很卡，帮我报备"、"Wi-Fi掉线帮我反馈")、发送邮件(send_email)、提交<=5000元小额采购(create_purchase)。
 - "approval": 发起或提交大额采购审批（总金额>5000元）或明确要求发起人机协同审批申请（如"帮我买2台3500元显示器"、"那帮我提交一个吧"承接前文采购）。注意：仅询问审批规定/流程属于 "retrieve"，不是 "approval"。
 - "chat": 寒暄问候、闲聊、翻译、文本润色/摘要、编程问答等与企业制度和业务操作无关的通用对话。
 
 可选次级意图 (secondary_intent):
 - 仅当用户在同一句话明确要求"先查制度/核对标准，再执行工具或提交审批"时，设 intent="retrieve"，secondary_intent="tool" 或 "approval"；否则为 null。
+
+tool_hint 约束:
+- 当 intent 为 "tool" 时，必须输出具体的 tool_hint（仅限 query_employee / query_inventory / create_ticket / send_email / create_purchase / search_knowledge_base），禁止返回 null；仅当 intent 不为 "tool" 且无工具关联时设 tool_hint 为 null。
 
 输出严格 JSON 格式:
 {"intent":"retrieve|tool|approval|chat","secondary_intent":null,"tool_hint":null,"confidence":0.9,"reason":"简短理由"}"""
@@ -773,6 +801,16 @@ async def _classify_with_llm(
         parsed["intent"] = "retrieve"
         parsed["secondary_intent"] = ""
         parsed["reason"] = "safety_guard_policy_over_approval"
+
+    # Deterministic tool_hint backfill if Tier 2 LLM emitted intent="tool" with null tool_hint
+    if parsed["intent"] == "tool" and not parsed.get("tool_hint"):
+        matched, inferred_hint, _ = _detect_tool_intent(q_lower, query)
+        if matched and inferred_hint:
+            parsed["tool_hint"] = inferred_hint
+        elif any(sym in q_lower for sym in INCIDENT_SYMPTOM_WORDS) or any(
+            k in q_lower for k in ("报备", "报修", "报障", "工单", "故障", "反馈", "上报")
+        ):
+            parsed["tool_hint"] = "create_ticket"
 
     return parsed
 
@@ -1100,7 +1138,7 @@ async def router_node(state: AgentState) -> Dict[str, Any]:
         if not detected_hint:
             if any(w in q_lower for w in ("员工", "同事", "部门", "职级", "电话", "邮箱", "联系方式")):
                 detected_hint = "query_employee"
-            elif any(w in q_lower for w in ("工单", "故障", "报修")):
+            elif any(w in q_lower for w in ("工单", "故障", "报修", "报备", "反馈", "掉线", "卡顿", "很卡")):
                 detected_hint = "create_ticket"
             else:
                 detected_hint = "query_inventory"

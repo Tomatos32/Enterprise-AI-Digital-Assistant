@@ -112,6 +112,17 @@ class AdminConfigUpdateRequest(BaseModel):
         allow_inf_nan=False,
         description="混合语义槽位补全超时上限（秒）[0.2, 15.0]",
     )
+    hyde_enabled: Optional[bool] = Field(
+        default=None,
+        description="是否启用假设文档嵌入增强检索 (HyDE)",
+    )
+    hyde_llm_timeout: Optional[float] = Field(
+        default=None,
+        ge=0.2,
+        le=15.0,
+        allow_inf_nan=False,
+        description="HyDE 假设文档生成超时上限（秒）[0.2, 15.0]",
+    )
     # Write-only secret update channel; NEVER returned in plaintext
     llm_api_key: Optional[str] = Field(
         default=None,

@@ -2,8 +2,8 @@
 
 > **文档用途**：面向新对话窗口的一键式上下文承接与工程交接档案  
 > **基准分支**：`feat/frontend-modernization-copilot`  
-> **当前日期**：2026-11-28  
-> **当前工程模式**：**PRAGMATIC REALIZATION & COGNITIVE ROUTING MODE**（`Sprint R-05` 全量闭环，`Sprint R-06` 已 100% 闭环 P0 `Issue-0060` ~ P3 `Issue-0063`，Sprint R-06 正式收官）  
+> **当前日期**：2026-12-01  
+> **当前工程模式**：**PRAGMATIC REALIZATION & COGNITIVE ROUTING MODE**（`Sprint R-05`、`Sprint R-06` 与 `Sprint R-07 / Issue-0064` 已 100% 闭环）  
 > **关联权威文档**：[AGENTS.md](file:///g:/LLM_Learning/product/AGENTS.md) · [docs/PROJECT_PROGRESS.md](file:///g:/LLM_Learning/product/docs/PROJECT_PROGRESS.md) · [docs/FRONTEND_PROGRESS.md](file:///g:/LLM_Learning/product/docs/FRONTEND_PROGRESS.md) · [docs/MOCK_INVENTORY.md](file:///g:/LLM_Learning/product/docs/MOCK_INVENTORY.md) · [docs/plans/sprint-active.md](file:///g:/LLM_Learning/product/docs/plans/sprint-active.md)
 
 ---
@@ -17,6 +17,7 @@
 | **务实真实化攻坚 (Sprint R-01~R-04)** | `Issue-0038` ~ `Issue-0055` 全量闭环：MySQL/SQLite 会话与 CoT 持久化、FastEmbed/OpenAI/LocalSemantic 向量底座、NativeOllama 极速推理与 `LLM_THINKING` 开关、QueryRewriter v1 与 Rerank 截断、WS 心跳隔离与发送解锁 | `[DONE] 100%` |
 | **RBAC 基座与管理员控制面 (Sprint R-05)** | `Issue-0056` ~ `Issue-0059` 全量闭环：JWT 三角色隔离 (`employee`/`manager`/`admin`)、`/admin/settings` 模型与 RAG 热配置台、`/admin/tasks` 知识库上传与异步解析中心、`/admin/monitoring` 遥测/工具审计/SLA 看板（`AdminSlotPlaceholderView` 已退役） | `[DONE] 100%` |
 | **认知意图路由与语境改写 (Sprint R-06)** | `Issue-0060` ~ `Issue-0063` 全量闭环：三层混合认知路由、三段式多轮改写与跨领域软加权检索、双层混合语义槽位提取与全站中性单色重塑、黄金评测与对抗矩阵、认知策略热配置与 `telemetry.cognitive` 诊断联动、历史遗留测试清零 (`Issue-0063` Score: 95/100 `APPROVED`) | `[DONE] 100%` |
+| **HyDE 检索增强与报障路由加固 (Sprint R-07)** | `Issue-0064` `[DONE]`：完成 `docs/HYDE_DESIGN.md`、`backend/rag/hyde.py` 瞬态 HyDE 向量/BM25/Rerank 融合与 `"internal_hyde"` 流隔离（零上下文泄露）、`splitter.py` Markdown 标题保留与 `[章节路径: ...]` 表格面包屑修复、`query_rewriter.py` IT 配备词库与条件句守卫、口语化网络卡顿/`报备` 路由及工单槽位加固、Admin 配置与监控看板 HyDE 联动及全 6 域自动化覆盖测试 (`Score: 100/100 APPROVED`) | `[DONE] 100%` |
 | **Day-2 SRE 运维任务** | `Ops-0001`、`Ops-0002` 已归档；`Ops-0003` ~ `Ops-0005`（指标告警调优、影子流量切流、脱敏红蓝审计）保留待排期 | `[PENDING]` |
 | **明确剔除与暂缓搁置范围** | `[EXCLUDED]` 4 级安全密级前端切换与密级权限过滤开发；`[DEFERRED]` `/workflows`（Dify/N8N 编排页）与 `/eval`（DPO 标注导出台），对应后端路由继续保留可用 | `[SCOPE LOCKED]` |
 
@@ -24,18 +25,19 @@
 
 ## 二、当前实测技术基线与工作区状态 (Verified Baseline)
 
-### 2.1 运行环境与核心验收数据（2026-11-28 实测）
+### 2.1 运行环境与核心验收数据（2026-12-01 实测）
 - **Python 虚拟环境**：`backend/.venv/Scripts/python.exe`（严禁使用全局 Python）。
 - **静态检查与类型**：
   - `backend/.venv/Scripts/python.exe -m ruff check backend/ benchmark/`：`All checks passed!`（`0` 错误）。
-  - `mypy`：`Issue-0060` (10 文件)、`Issue-0061` (9 文件)、`Issue-0062` (10 文件) 与 `Issue-0063` (14 文件) 涉及的后端与单测文件在 `--follow-imports=skip` 下均为 `0` 错误；全仓保留 12 个未改动历史文件共 29 项既有静态类型待治理。
-- **前端生产构建**：`frontend/` 下 `npm run build`（`vite build`）转换 `7,923` 个模块，`0` 错误；`verify_frontend_dejargon.py` 扫描 50 源文件 0 术语/0 Emoji 违规。
-- **自动化测试基线**：
-  - `Issue-0063` 定向 7 套件（含 `test_intent_routing_matrix.py` 黄金与对抗矩阵）：`87/87 PASS`。
-  - 全仓 `backend/.venv/Scripts/python.exe -m pytest backend/tests/ -q --tb=line --no-header`：**`389 passed, 0 failed`**（100% PASS，历史 2 项遗留失败用例已彻底清零）。
+  - `mypy`：`Issue-0064` 涉及的 20 个后端修改/新增 `.py` 文件在 `--follow-imports=skip` 下为 `0` 错误；全仓保留 12 个未改动历史文件共 29 项既有静态类型待治理（0 新增）。
+- **前端生产构建**：`frontend/` 下 `npm run build`（`vite build`）转换 `7,923` 个模块，`0` 错误；`verify_frontend_dejargon.py` 扫描 50 源文件 `0` 术语/`0` Emoji 违规。
+- **自动化测试与评测基线**：
+  - `Issue-0064` 定向 11 套件（含 `test_hyde_and_policy_coverage.py`、`test_intent_routing_matrix.py`、`test_admin_config_rbac.py`、`test_admin_monitoring_api.py`、`test_eval_pipeline.py` 等）：`183 passed, 0 failed`。
+  - 全仓 `backend/.venv/Scripts/python.exe -m pytest backend/tests/ -q --tb=short --no-header`：**`431 passed, 0 failed`**（100% PASS，无回归）。
+  - `benchmark/eval_ragas.py --strict-gate`：`Faithfulness = 0.9858`（>= 0.90）、`Context Recall = 0.9953`（>= 0.88），`[GATE PASSED]`。
 - **API 契约与向量库状态**：
-  - `docs/generated/openapi-spec.json`：`38` 条路径，`IN_SYNC=True`（SHA-256: `7513B386F05F714A137E6FC5D58C5BF9C339D3D8028FF7AB6E686543FED37456`），与 `backend.main:app` 100% 同步。
-  - Qdrant（`local_storage` @ `backend/data/qdrant_storage`）：`enterprise_knowledge` 集合共 `7,403` 个向量点位，维度 `1024`，当前引擎 `local-semantic-ngram-v1`。
+  - `docs/generated/openapi-spec.json`：`38` 条路径，`85,917` bytes，`IN_SYNC=True`（SHA-256: `04713B076B760E6C832E4A1340E45F3A4EDCFCF32BE1F289D14611603DFF6F87`），与 `backend.main:app` 100% 同步。
+  - Qdrant：持久化路径 `backend/data/qdrant_storage` 当前被 8000 端口运行中后端实例文件锁占用（进程内只读探针回退至 `in_memory`：`points_count=0`, `vector_size=1024`, `local-semantic-ngram-v1`）；线上服务重启或调用 `POST /api/v1/knowledge/sync` 后可重刷最新切分表头切片。
 - **RBAC 演示账号（`backend/core/rbac.py`）**：
   - `employee` / `emp123`（普通员工 · 人力资源部）-> `/`、`/knowledge`、外观偏好弹窗。
   - `manager` / `manager123`（部门主管 · 采购管理部）-> 增加 `/approvals` 审批工作台。

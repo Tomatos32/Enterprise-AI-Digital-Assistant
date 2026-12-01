@@ -2,8 +2,9 @@
 
 import hashlib
 import logging
+import math
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 import uuid
 
 from langchain_core.documents import Document
@@ -290,6 +291,40 @@ def upsert_documents(
     return len(points)
 
 
+def blend_embeddings(
+    query_vector: Sequence[float],
+    hyde_vector: Sequence[float],
+    alpha: float = 0.55,
+) -> List[float]:
+    """Computes L2(alpha * v_q + (1 - alpha) * v_hyde) with zero-norm fallback to v_q."""
+    vq = [float(x) for x in query_vector]
+    vh = [float(x) for x in hyde_vector]
+    if not vq:
+        return vh
+    if not vh or len(vq) != len(vh):
+        norm_q = math.sqrt(sum(x * x for x in vq))
+        return [x / norm_q for x in vq] if norm_q > 1e-12 else vq
+
+    clamped_alpha = max(0.0, min(1.0, float(alpha)))
+    norm_q = math.sqrt(sum(x * x for x in vq))
+    norm_h = math.sqrt(sum(x * x for x in vh))
+    if norm_q <= 1e-12:
+        return [x / norm_h for x in vh] if norm_h > 1e-12 else vq
+    vq_unit = [x / norm_q for x in vq]
+    if norm_h <= 1e-12:
+        return vq_unit
+    vh_unit = [x / norm_h for x in vh]
+
+    blended = [
+        clamped_alpha * qv + (1.0 - clamped_alpha) * hv
+        for qv, hv in zip(vq_unit, vh_unit)
+    ]
+    norm_b = math.sqrt(sum(x * x for x in blended))
+    if norm_b <= 1e-12:
+        return vq_unit
+    return [x / norm_b for x in blended]
+
+
 def search_similar_documents(
     query: str,
     top_k: int = 5,
@@ -299,13 +334,22 @@ def search_similar_documents(
     tenant_id: Optional[str] = None,
     user_department: Optional[str] = None,
     clearance_level: Optional[int] = None,
+    hyde_query: Optional[str] = None,
+    hyde_alpha: float = 0.55,
+    query_vector_override: Optional[List[float]] = None,
 ) -> List[Document]:
-    """Performs similarity search in Qdrant with optional RBAC payload filtering."""
+    """Performs similarity search in Qdrant with optional HyDE blending and RBAC filtering."""
     if client is None:
         client = get_qdrant_client()
 
     dim = settings.EMBEDDING_DIMENSION
-    query_vector = get_embedding(query, dim=dim)
+    if query_vector_override is not None:
+        query_vector = list(query_vector_override)
+    else:
+        query_vector = get_embedding(query, dim=dim)
+        if hyde_query and hyde_query.strip():
+            hyde_vector = get_embedding(hyde_query.strip(), dim=dim)
+            query_vector = blend_embeddings(query_vector, hyde_vector, alpha=hyde_alpha)
 
     # Resolve filter
     effective_filter = query_filter

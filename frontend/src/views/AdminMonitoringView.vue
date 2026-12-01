@@ -662,7 +662,7 @@
           </div>
         </section>
 
-        <!-- Section 3.5: Cognitive Routing, Query Rewriting & Slot Diagnostics -->
+        <!-- Section 3.5: Cognitive Routing, Query Rewriting, Slot & HyDE Diagnostics -->
         <section class="rounded-xl bg-bg-card border border-border-card p-5 sm:p-6 space-y-5">
           <div class="flex flex-col md:flex-row md:items-center justify-between gap-3">
             <div class="flex items-center gap-2.5">
@@ -670,9 +670,9 @@
                 <GitBranch class="w-4 h-4" />
               </div>
               <div>
-                <h2 class="text-sm font-semibold text-text-main">认知路由与改写诊断</h2>
+                <h2 class="text-sm font-semibold text-text-main">认知路由、改写与 HyDE 诊断</h2>
                 <p class="text-[11px] text-text-muted">
-                  意图路由分布、多轮语境改写降级统计、语义槽位提取完整率与近期脱敏样本
+                  意图路由分布、多轮语境改写降级统计、语义槽位提取完整率、假设文档增强与近期脱敏样本
                 </p>
               </div>
             </div>
@@ -687,11 +687,14 @@
               <span class="px-2.5 py-1 rounded-md bg-bg-surface border border-border-subtle text-text-secondary tabular-nums">
                 路由降级 <strong class="text-text-main">{{ formatInteger(cognitiveRouting.llm_fallback_count) }}</strong>
               </span>
+              <span class="px-2.5 py-1 rounded-md bg-bg-surface border border-border-subtle text-text-secondary tabular-nums">
+                HyDE 增强 <strong class="text-text-main">{{ formatInteger(cognitiveHyde.total_generations) }}</strong>
+              </span>
             </div>
           </div>
 
           <!-- KPI Summary Row -->
-          <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
             <!-- Rewriting Summary -->
             <div class="rounded-lg bg-bg-surface border border-border-subtle p-4 space-y-2">
               <div class="flex items-center justify-between text-[11px] text-text-secondary">
@@ -760,6 +763,33 @@
               </div>
               <div v-else class="text-xs text-text-muted pt-1">
                 暂无跨领域改写记录
+              </div>
+            </div>
+
+            <!-- HyDE Enhancement Summary -->
+            <div class="rounded-lg bg-bg-surface border border-border-subtle p-4 space-y-2">
+              <div class="flex items-center justify-between text-[11px] text-text-secondary">
+                <span class="font-medium">假设文档增强 (HyDE)</span>
+                <span class="tabular-nums text-text-muted">
+                  均值 {{ Number(cognitiveHyde.avg_latency_ms || 0).toFixed(1) }} ms
+                </span>
+              </div>
+              <div class="flex items-baseline gap-2">
+                <span class="text-xl font-semibold tabular-nums text-text-main">
+                  {{ formatInteger(cognitiveHyde.total_generations) }}
+                </span>
+                <span class="text-[11px] text-text-muted tabular-nums">
+                  缓存命中率 {{ hydeCacheHitRate }}%
+                </span>
+              </div>
+              <div class="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-text-secondary tabular-nums">
+                <span>LLM {{ formatInteger(cognitiveHyde.llm_count) }}</span>
+                <span>规则 {{ formatInteger(cognitiveHyde.deterministic_count) }}</span>
+                <span>缓存命中 {{ formatInteger(cognitiveHyde.cache_hit_count) }}</span>
+                <span>回退 {{ formatInteger(cognitiveHyde.fallback_count) }}</span>
+                <span v-if="Number(cognitiveHyde.disabled_count || 0) > 0">
+                  停用 {{ formatInteger(cognitiveHyde.disabled_count) }}
+                </span>
               </div>
             </div>
           </div>
@@ -890,6 +920,93 @@
                           class="px-1.5 py-0.5 rounded-md text-[10px] border bg-bg-surface border-border-subtle text-text-secondary"
                         >
                           指代消解
+                        </span>
+                        <span
+                          v-if="sample.fallback_triggered"
+                          class="px-1.5 py-0.5 rounded-md text-[10px] border bg-bg-surface border-status-approval/40 text-status-approval"
+                        >
+                          超时降级
+                        </span>
+                      </div>
+                    </td>
+                    <td class="py-2.5 px-3 text-right tabular-nums text-text-main whitespace-nowrap">
+                      {{ Number(sample.latency_ms || 0).toFixed(1) }}
+                    </td>
+                    <td class="py-2.5 px-3 text-right tabular-nums text-text-muted whitespace-nowrap">
+                      {{ formatIsoTime(sample.timestamp) }}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- HyDE Domain Coverage & Recent Redacted Samples -->
+          <div class="space-y-2.5">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <h3 class="text-xs font-semibold text-text-main">HyDE 领域触发与近期脱敏样本</h3>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span
+                  v-for="dom in hydeActiveDomains"
+                  :key="`hyde-dom-${dom.domain}`"
+                  class="px-2 py-0.5 rounded-md bg-bg-surface border border-border-subtle text-[11px] text-text-secondary tabular-nums"
+                >
+                  {{ dom.domain }} · {{ formatInteger(dom.count) }}
+                </span>
+                <span class="text-[11px] text-text-muted tabular-nums">
+                  最近 {{ (cognitiveHyde.recent_samples || []).length }} 条
+                </span>
+              </div>
+            </div>
+
+            <div class="overflow-x-auto rounded-lg border border-border-subtle">
+              <table class="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr class="bg-bg-surface text-[11px] text-text-secondary border-b border-border-subtle">
+                    <th class="py-2.5 px-3.5 font-semibold">样本编号</th>
+                    <th class="py-2.5 px-3 font-semibold">原始问句（脱敏）</th>
+                    <th class="py-2.5 px-3 font-semibold">假设文档摘要（仅检索）</th>
+                    <th class="py-2.5 px-3 font-semibold">领域</th>
+                    <th class="py-2.5 px-3 font-semibold">生成方式</th>
+                    <th class="py-2.5 px-3 font-semibold text-right">耗时 (ms)</th>
+                    <th class="py-2.5 px-3 font-semibold text-right">记录时间</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-border-subtle">
+                  <tr v-if="!cognitiveHyde.recent_samples || cognitiveHyde.recent_samples.length === 0">
+                    <td colspan="7" class="py-6 text-center text-text-muted">
+                      暂无近期 HyDE 假设文档增强样本记录
+                    </td>
+                  </tr>
+                  <tr
+                    v-for="sample in cognitiveHyde.recent_samples"
+                    :key="sample.hyde_id"
+                    class="hover:bg-bg-hover/60 transition-colors duration-150"
+                  >
+                    <td class="py-2.5 px-3.5 font-mono text-[11px] text-text-secondary tabular-nums whitespace-nowrap">
+                      {{ sample.hyde_id }}
+                    </td>
+                    <td class="py-2.5 px-3 text-text-secondary max-w-[200px] truncate" :title="sample.query">
+                      {{ sample.query }}
+                    </td>
+                    <td class="py-2.5 px-3 font-medium text-text-main max-w-[260px] truncate" :title="sample.hyde_excerpt">
+                      {{ sample.hyde_excerpt || '—' }}
+                    </td>
+                    <td class="py-2.5 px-3 whitespace-nowrap">
+                      <span class="px-2 py-0.5 rounded-md text-[10px] font-medium border bg-bg-surface border-border-subtle text-text-secondary">
+                        {{ sample.domain || 'GENERAL' }}
+                      </span>
+                    </td>
+                    <td class="py-2.5 px-3 whitespace-nowrap">
+                      <div class="inline-flex items-center gap-1.5">
+                        <span class="px-2 py-0.5 rounded-md text-[10px] font-medium border bg-bg-surface border-border-subtle text-text-main">
+                          {{ hydeMethodLabel(sample.method) }}
+                        </span>
+                        <span
+                          v-if="sample.cache_hit"
+                          class="px-1.5 py-0.5 rounded-md text-[10px] border bg-bg-surface border-border-subtle text-text-secondary"
+                        >
+                          缓存命中
                         </span>
                         <span
                           v-if="sample.fallback_triggered"
@@ -1325,6 +1442,18 @@ const overview = reactive({
         hybrid_llm_count: 0,
         multi_turn_merge_count: 0,
       },
+      hyde: {
+        total_generations: 0,
+        llm_count: 0,
+        deterministic_count: 0,
+        disabled_count: 0,
+        cache_hit_count: 0,
+        cache_hit_rate_percent: 0,
+        fallback_count: 0,
+        avg_latency_ms: 0,
+        by_domain: [],
+        recent_samples: [],
+      },
     },
   },
   business: {
@@ -1384,6 +1513,33 @@ const cognitiveSlots = computed(() => telemetry.value.cognitive?.slots || {
   hybrid_llm_count: 0,
   multi_turn_merge_count: 0,
 });
+const cognitiveHyde = computed(() => telemetry.value.cognitive?.hyde || {
+  total_generations: 0,
+  llm_count: 0,
+  deterministic_count: 0,
+  disabled_count: 0,
+  cache_hit_count: 0,
+  cache_hit_rate_percent: 0,
+  fallback_count: 0,
+  avg_latency_ms: 0,
+  by_domain: [],
+  recent_samples: [],
+});
+const hydeCacheHitRate = computed(() => {
+  const total = Number(cognitiveHyde.value.total_generations || 0);
+  if (total <= 0) return '0.0';
+  if (
+    cognitiveHyde.value.cache_hit_rate_percent !== undefined
+    && cognitiveHyde.value.cache_hit_rate_percent !== null
+  ) {
+    return Number(cognitiveHyde.value.cache_hit_rate_percent).toFixed(1);
+  }
+  const hits = Number(cognitiveHyde.value.cache_hit_count || 0);
+  return ((hits / total) * 100).toFixed(1);
+});
+const hydeActiveDomains = computed(() => {
+  return (cognitiveHyde.value.by_domain || []).filter((d) => Number(d?.count || 0) > 0);
+});
 const rewriteFallbackRate = computed(() => {
   const total = Number(cognitiveRewriting.value.total_rewrites || 0);
   const fb = Number(cognitiveRewriting.value.fallback_count || 0);
@@ -1401,6 +1557,12 @@ const rewriteMethodLabel = (method) => {
   if (method === 'deterministic') return '规则改写';
   if (method === 'passthrough') return '直通';
   return method || '规则改写';
+};
+const hydeMethodLabel = (method) => {
+  if (method === 'llm') return 'LLM 生成';
+  if (method === 'deterministic') return '规则模板';
+  if (method === 'disabled') return '已停用';
+  return method || '规则模板';
 };
 const componentHealthList = computed(() => systemHealth.value.components || []);
 const llmEngineMeta = computed(() => systemHealth.value.llm_engine || {});
@@ -1745,6 +1907,9 @@ const loadOverview = async (silent = false) => {
           }
           if (incomingCognitive.slots) {
             Object.assign(overview.telemetry.cognitive.slots, incomingCognitive.slots);
+          }
+          if (incomingCognitive.hyde) {
+            Object.assign(overview.telemetry.cognitive.hyde, incomingCognitive.hyde);
           }
         }
       }

@@ -126,8 +126,8 @@
 
 1. **结构化提取**：使用 Docling 引擎解析 PDF/Word/Excel，保留标题层级、段落关系。
 2. **表格与图像 OCR**：表格转化为 Markdown 格式，图像通过 PaddleOCR 提取文本。
-3. **自适应分块 (Chunking)**：采用递归字符文本分块器（RecursiveCharacterTextSplitter），以 Markdown 的标题（`#`, `##`, `###`）为自然分界符，单块大小限制在 512 Tokens，重叠区间为 512 字符的 15%（约 75 字符），以保留段落上下文。
-4. **元数据丰富**：为每个 Chunk 贴上 `doc_id`、`department`、`doc_type`、`security_level` 以及 `created_at` 等元数据。
+3. **自适应分块 (Chunking)**：采用结构感知文本分块器（`backend/rag/splitter.py`），以 Markdown 标题（`##`、`###`、`####`）为自然分界符并将标题保留于其所属章节切片首部，同时追踪章节层级与表格表头上下文，为拆分的子切片与 Markdown 表格补充 `[章节路径: ...]` 面包屑及表头行，单块大小限制在 512 Tokens，重叠区间为约 15%（75 字符），以防止跨块表格与章节标题割裂。
+4. **元数据丰富**：为每个 Chunk 贴上 `doc_id`、`department`、`doc_type`、`security_level`、`section_header`、`section_path` 以及 `created_at` 等元数据。
 
 #### 4.1.2 混合检索与重排 (Hybrid Retrieval & Reranker)
 采用“稠密向量检索 (Dense Retrieval) + 传统文本检索 (Sparse BM25) + 元数据过滤 (Metadata Filter)”的混合模式，以解决企业内部缩写、专有名词和语义相关性的双重检索问题。
@@ -153,12 +153,12 @@
                               Top-5 Context
 ```
 
-1. **稠密检索**：提取 Query 的 BGE-M3 Embedding（1024维），在 Qdrant 中进行余弦相似度检索。
-2. **稀疏检索**：通过 Elasticsearch / Qdrant Sparse Vector 进行 BM25 计算，对品牌、专有名词、工单号等精准匹配。
-3. **互惠排名融合 (Reciprocal Rank Fusion, RRF)**：通过以下公式对稠密和稀疏排序结果进行无偏归一化融合：
-   $$RRF\_Score(d) = \sum_{m \in M} \frac{1}{k + r_m(d)}$$
-   其中 $k$ 取经验值 60，$r_m(d)$ 是文档 $d$ 在通道 $m$ 中的排名。
-4. **重排 (Reranking)**：将 RRF 筛选出来的 Top-20 文档块与 Query 一同输入 `BGE-Reranker-Large` 模型，计算精细语义关联得分，取 Top-5（约 2000-2500 Tokens）送入大模型 Prompt 上下文。
+1. **稠密检索与 HyDE 瞬态增强**：提取 Query 的 Embedding（1024 维）并在 Qdrant 中进行余弦相似度检索；当 `HyDEGenerator`（详见 [docs/HYDE_DESIGN.md](file:///g:/LLM_Learning/product/docs/HYDE_DESIGN.md)）生成假设文档后，采用 `L2(alpha * v_q + (1 - alpha) * v_hyde)`（默认 `alpha = 0.55`，零模回退至 `v_q`）进行向量融合，仅在内存检索阶段短暂生效。
+2. **稀疏检索**：通过 BM25 引擎对品牌、专有名词、工单号及制度表格执行精准词法匹配，并对 HyDE 文本追加 `0.5` 权重的辅助扩展通道（低于真实 Query 与子查询的 `1.0` 权重）。
+3. **互惠排名融合 (Reciprocal Rank Fusion, RRF)**：通过加权 RRF 公式对多路稠密与稀疏排序结果进行归一化融合：
+   $$RRF\_Score(d) = \sum_{m \in M} \frac{w_m}{k + r_m(d)}$$
+   其中 $k$ 取经验值 60，$r_m(d)$ 是文档 $d$ 在通道 $m$ 中的排名，$w_m$ 为通道权重。
+4. **重排与零幻觉不变量 (Reranking & Zero-Leakage)**：将 RRF 筛选出来的候选文档块与 Query（含可选的轻量化 `hyde_text` 语义辅助得分）输入 `Reranker`，取 Top-K 送入大模型 Prompt 上下文。**硬性不变量**：`hyde_document` 仅用于检索与重排打分，绝不写入 `state["context"]` 或传给 `generate_node`（内部 HyDE LLM 调用携带 `thinking=False`、`streaming=False`、`callbacks=[]`、`tags=["internal_hyde"]`，由 WebSocket 层隔离屏蔽）。
 
 ---
 

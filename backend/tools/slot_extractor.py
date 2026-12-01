@@ -936,7 +936,34 @@ def _infer_ticket_priority(text: str) -> str:
         return "P0"
     if any(k in low for k in ("紧急", "加急", "宕机", "瘫痪", "崩溃", "断网", "连不上", "无法登录", "核心网络", "502", "500")):
         return "P1"
-    if any(k in low for k in ("故障", "异常", "打不开", "报错", "卡顿", "蓝屏", "坏了", "无法访问", "失败", "排查")):
+    if any(
+        k in low
+        for k in (
+            "故障",
+            "异常",
+            "打不开",
+            "报错",
+            "卡顿",
+            "很卡",
+            "网络卡",
+            "网速慢",
+            "网络慢",
+            "掉线",
+            "丢包",
+            "延迟",
+            "无线网",
+            "wifi",
+            "wi-fi",
+            "蓝屏",
+            "坏了",
+            "无法访问",
+            "失败",
+            "排查",
+            "闪退",
+            "死机",
+            "无信号",
+        )
+    ):
         return "P2"
     if any(k in low for k in ("咨询", "建议")):
         return "P4"
@@ -946,7 +973,15 @@ def _infer_ticket_priority(text: str) -> str:
 def _infer_ticket_department(text: str) -> str:
     low = text.lower()
     hr_hits = sum(1 for k in ("考勤", "薪资", "工资", "社保", "公积金", "入职", "离职", "休假", "请假", "人事", "hr", "在职证明") if k in low)
-    it_hits = sum(1 for k in ("网络", "vpn", "电脑", "系统", "服务器", "账号", "密码", "硬件", "软件", "邮箱", "it", "网关", "交换机", "打印机", "报错", "故障") if k in low)
+    it_hits = sum(
+        1
+        for k in (
+            "网络", "vpn", "电脑", "系统", "服务器", "账号", "密码", "硬件", "软件", "邮箱",
+            "it", "网关", "交换机", "打印机", "报错", "故障", "wifi", "wi-fi", "无线网",
+            "闪退", "卡顿", "掉线", "延迟",
+        )
+        if k in low
+    )
     if hr_hits > 0 and it_hits == 0:
         return "HR"
     return "IT"
@@ -967,7 +1002,19 @@ def _strip_ticket_boilerplate(text: str) -> str:
         cleaned,
         flags=re.IGNORECASE,
     ).strip()
+    cleaned = re.sub(
+        r"^(?:报备|反馈|上报|登记)(?:一下|下|吧|呢|啊|哦)*",
+        "",
+        cleaned,
+    ).strip()
+    cleaned = re.sub(
+        r"[，,、\s]*(?:(?:请|麻烦|帮我|帮忙|给\s*IT|找\s*IT|联系\s*IT|联系运维|提个工单|建个工单)\s*(?:报备|报修|报障|反馈|上报|登记|处理|排查|看)?|(?:报备|报障|反馈|上报|登记))(?:一下|下|吧|呢|啊|哦)*[。！？!?\s]*$",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    ).strip()
     cleaned = re.sub(r"^[，,：:。!！\s]+", "", cleaned).strip()
+    cleaned = re.sub(r"[，,：:\s]+$", "", cleaned).strip()
     cleaned = re.sub(r"^(?:一下|下|吧|呢|啊|哦)+$", "", cleaned).strip()
     return cleaned
 
@@ -978,7 +1025,22 @@ def _extract_ticket_slots_deterministic(turns: Sequence[str]) -> Dict[str, Any]:
     for t in turns:
         core = _strip_ticket_boilerplate(t)
         # Filter out pure non-substantive filler
-        if len(core) >= 2 and core not in {"工单", "报修", "问题", "求助", "处理一下", "帮忙处理", "故障"}:
+        if len(core) >= 2 and core not in {
+            "工单",
+            "报修",
+            "报备",
+            "报障",
+            "反馈",
+            "上报",
+            "登记",
+            "问题",
+            "求助",
+            "处理一下",
+            "帮忙处理",
+            "故障",
+            "找IT",
+            "联系IT",
+        }:
             substantive_parts.append(core)
 
     if not substantive_parts:

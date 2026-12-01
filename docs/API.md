@@ -519,6 +519,8 @@
       "query_rewriter_llm_timeout": 2.5,
       "slot_extractor_llm_enabled": true,
       "slot_extractor_llm_timeout": 2.5,
+      "hyde_enabled": true,
+      "hyde_llm_timeout": 2.5,
       "api_key_configured": false,
       "api_key_masked": "未配置",
       "jwt_secret_configured": true,
@@ -532,7 +534,7 @@
 
 #### 2.7.2 更新并热生效白名单参数
 - **接口路径**：`PUT /admin/config`
-- **功能描述**：校验并热更新白名单参数（同步刷新内存 `settings`、持久化非密钥字段至 `logs/runtime_config.json`，并立即作用于 `get_chat_llm`、`HybridRetriever`、`retrieve_node`、`generate_node`、`router_node`、`QueryRewriter` 与 `slot_extractor`）。支持只写字段 `llm_api_key`（留空或含 `****` 掩码保留原值）与 `clear_api_key`。其中 `router_llm_timeout`、`query_rewriter_llm_timeout`、`slot_extractor_llm_timeout` 强制要求在 `[0.2, 15.0]` 秒合法范围内（越界或非有限浮点返回 `400/422`）。
+- **功能描述**：校验并热更新白名单参数（同步刷新内存 `settings`、持久化非密钥字段至 `logs/runtime_config.json`，并立即作用于 `get_chat_llm`、`HybridRetriever`、`retrieve_node`、`generate_node`、`router_node`、`QueryRewriter`、`HyDEGenerator` 与 `slot_extractor`）。支持只写字段 `llm_api_key`（留空或含 `****` 掩码保留原值）与 `clear_api_key`。其中 `router_llm_timeout`、`query_rewriter_llm_timeout`、`slot_extractor_llm_timeout`、`hyde_llm_timeout` 强制要求在 `[0.2, 15.0]` 秒合法范围内（越界或非有限浮点返回 `400/422`）。
 - **请求 Body (JSON)**:
   ```json
   {
@@ -550,7 +552,9 @@
     "query_rewriter_llm_enabled": true,
     "query_rewriter_llm_timeout": 2.5,
     "slot_extractor_llm_enabled": true,
-    "slot_extractor_llm_timeout": 2.5
+    "slot_extractor_llm_timeout": 2.5,
+    "hyde_enabled": true,
+    "hyde_llm_timeout": 2.5
   }
   ```
 
@@ -625,7 +629,7 @@
 
 #### 2.9.1 获取系统遥测、工具审计与 P0~P4 SLA 监控全景
 - **接口路径**：`GET /admin/monitoring/overview`
-- **功能描述**：聚合实时组件健康探针（关系型数据库、Redis、Qdrant 向量库、当前活跃大模型引擎）、Prometheus 运行态指标（活跃 WebSocket 连接、Celery 队列深度、按模型拆分的输入/输出 Token、Prompt Cache 命中率、非累积 5 档 TTFT 首字延迟分桶）、`ToolRegistry` 工具调用统计与近期脱敏审计流水、认知链路遥测 `telemetry.cognitive`（路由意图/层级分布与决策样本、多轮改写模式/降级统计与脱敏前后对照样本、语义抽槽完整率与多轮补槽计数，样本文本对 `sk-*`/`Bearer *` 凭据脱敏并截断至 `<= 160` 字符），以及数据库会话/消息、审批闭环率与 P0~P4 企业服务工单 SLA 履约全景。
+- **功能描述**：聚合实时组件健康探针（关系型数据库、Redis、Qdrant 向量库、当前活跃大模型引擎）、Prometheus 运行态指标（活跃 WebSocket 连接、Celery 队列深度、按模型拆分的输入/输出 Token、Prompt Cache 命中率、非累积 5 档 TTFT 首字延迟分桶）、`ToolRegistry` 工具调用统计与近期脱敏审计流水、认知链路遥测 `telemetry.cognitive`（路由意图/层级分布与决策样本、多轮改写模式/降级统计与脱敏前后对照样本、语义抽槽完整率与多轮补槽计数、以及 HyDE 假设文档增强调用/缓存命中/领域分布与脱敏样本，样本文本对 `sk-*`/`Bearer *` 凭据脱敏并截断至 `<= 160` 字符），以及数据库会话/消息、审批闭环率与 P0~P4 企业服务工单 SLA 履约全景。
 - **请求 Query 参数**:
   - `audit_limit`: 整数（1~100，默认 `20`），控制返回的近期工具调用安全审计流水与认知决策/改写样本条数
   - `ticket_limit`: 整数（1~100，默认 `20`），控制返回的近期企业服务工单台账条数
@@ -695,6 +699,26 @@
             "clarification_count": 0,
             "hybrid_llm_count": 0,
             "multi_turn_merge_count": 0
+          },
+          "hyde": {
+            "total_generations": 0,
+            "llm_count": 0,
+            "deterministic_count": 0,
+            "disabled_count": 0,
+            "cache_hit_count": 0,
+            "cache_hit_rate_percent": 0.0,
+            "fallback_count": 0,
+            "avg_latency_ms": 0.0,
+            "by_domain": [
+              { "domain": "IT", "count": 0 },
+              { "domain": "HR", "count": 0 },
+              { "domain": "FINANCE", "count": 0 },
+              { "domain": "PROCUREMENT", "count": 0 },
+              { "domain": "SECURITY", "count": 0 },
+              { "domain": "CS", "count": 0 },
+              { "domain": "GENERAL", "count": 0 }
+            ],
+            "recent_samples": []
           }
         }
       },

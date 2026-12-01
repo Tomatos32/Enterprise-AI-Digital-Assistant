@@ -138,15 +138,23 @@ class BM25Retriever:
 def reciprocal_rank_fusion(
     results_list: List[List[Document]],
     k: int = 60,
+    weights: Optional[Sequence[float]] = None,
 ) -> List[Document]:
-    r"""Reciprocal Rank Fusion (RRF) algorithm to combine multiple ranked retrieval lists.
+    r"""Weighted Reciprocal Rank Fusion (RRF) algorithm to combine multiple ranked retrieval lists.
 
-    RRF_Score(d) = \sum_{m \in M} 1 / (k + r_m(d))
+    RRF_Score(d) = \sum_{m \in M} w_m / (k + r_m(d))
     """
     rrf_scores: Dict[str, float] = {}
     doc_map: Dict[str, Document] = {}
 
-    for results in results_list:
+    for list_idx, results in enumerate(results_list):
+        list_weight = (
+            float(weights[list_idx])
+            if weights is not None and list_idx < len(weights)
+            else 1.0
+        )
+        if list_weight <= 0.0:
+            continue
         for rank, doc in enumerate(results):
             meta = doc.metadata or {}
             raw_src = meta.get("source") or meta.get("filename") or ""
@@ -167,7 +175,7 @@ def reciprocal_rank_fusion(
                     merged_meta["score"] = new_dense
                     doc_map[doc_id] = Document(page_content=doc_map[doc_id].page_content, metadata=merged_meta)
 
-            score = 1.0 / (k + (rank + 1))
+            score = list_weight / (k + (rank + 1))
             rrf_scores[doc_id] = rrf_scores.get(doc_id, 0.0) + score
 
     # Sort merged documents by RRF score descending
@@ -224,12 +232,14 @@ class Reranker:
         domains: Optional[List[str]] = None,
         domain_weights: Optional[Dict[str, float]] = None,
         sub_queries: Optional[List[str]] = None,
+        hyde_text: Optional[str] = None,
     ) -> List[Document]:
-        """Calculates cross-semantic relevance scores with soft multi-domain weights and diversity preservation."""
+        """Calculates cross-semantic relevance scores with soft multi-domain weights, HyDE assist, and diversity preservation."""
         if not docs:
             return []
 
         query_tokens = set(tokenize_text(query))
+        hyde_tokens = set(tokenize_text(hyde_text)) if hyde_text and hyde_text.strip() else set()
         sub_token_sets: List[Set[str]] = []
         if sub_queries and len(sub_queries) > 1:
             for sq in sub_queries:
@@ -251,6 +261,14 @@ class Reranker:
                 semantic_overlap = max(full_overlap, 0.90 * best_sub_overlap)
             else:
                 semantic_overlap = full_overlap
+
+            if hyde_tokens:
+                hyde_overlap = _compute_token_overlap(hyde_tokens, doc_tokens)
+                semantic_overlap = max(
+                    semantic_overlap,
+                    0.85 * semantic_overlap + 0.15 * hyde_overlap,
+                    0.45 * hyde_overlap,
+                )
 
             rrf_score = float(doc.metadata.get("rrf_score", 0.0) or 0.0)
             dense_score = float(doc.metadata.get("score", 0.0) or 0.0)
@@ -446,8 +464,10 @@ class HybridRetriever:
         min_score: Optional[float] = None,
         domains: Optional[List[str]] = None,
         domain_weights: Optional[Dict[str, float]] = None,
+        hyde_document: Optional[str] = None,
+        hyde_alpha: float = 0.55,
     ) -> List[Document]:
-        """Performs hybrid retrieval pipeline with RBAC Security and soft multi-domain ranking."""
+        """Performs hybrid retrieval pipeline with optional HyDE blending, RBAC security, and soft multi-domain ranking."""
         from backend.core.runtime_config import get_runtime_config
 
         runtime_cfg = get_runtime_config()
@@ -461,15 +481,31 @@ class HybridRetriever:
         if query not in target_queries:
             target_queries.insert(0, query)
 
-        for q in target_queries:
-            # 1. Dense Vector Search from Qdrant with RBAC Filter
-            dense = search_similar_documents(
-                query=q,
-                top_k=candidate_k,
-                tenant_id=tenant_id,
-                user_department=user_department,
-                clearance_level=clearance_level,
+        # Signature safety for monkeypatched search_similar_documents in unit tests
+        search_accepts_hyde = False
+        try:
+            search_params = inspect.signature(search_similar_documents).parameters
+            search_accepts_hyde = "hyde_query" in search_params or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in search_params.values()
             )
+        except (TypeError, ValueError):
+            search_accepts_hyde = False
+
+        clean_hyde = hyde_document.strip() if hyde_document and hyde_document.strip() else None
+
+        for idx, q in enumerate(target_queries):
+            # 1. Dense Vector Search from Qdrant with RBAC Filter (HyDE-blended on primary query)
+            dense_kwargs: Dict[str, Any] = {
+                "query": q,
+                "top_k": candidate_k,
+                "tenant_id": tenant_id,
+                "user_department": user_department,
+                "clearance_level": clearance_level,
+            }
+            if clean_hyde and idx == 0 and search_accepts_hyde:
+                dense_kwargs["hyde_query"] = clean_hyde
+                dense_kwargs["hyde_alpha"] = hyde_alpha
+            dense = search_similar_documents(**dense_kwargs)
             all_dense_results.append(dense)
 
             # 2. BM25 Keyword Search with RBAC Filter
@@ -482,9 +518,22 @@ class HybridRetriever:
             )
             all_bm25_results.append(bm25)
 
-        # 3. RRF Fusion across all candidate lists
+        # 3. Weighted RRF Fusion across all candidate lists (+ auxiliary HyDE BM25 channel)
         combined_lists = all_dense_results + all_bm25_results
-        fused_results = reciprocal_rank_fusion(combined_lists, k=60)
+        list_weights: List[float] = [1.0] * len(combined_lists)
+        if clean_hyde:
+            hyde_bm25 = self.bm25_retriever.search(
+                query=clean_hyde,
+                top_k=candidate_k,
+                tenant_id=tenant_id,
+                user_department=user_department,
+                clearance_level=clearance_level,
+            )
+            if hyde_bm25:
+                combined_lists.append(hyde_bm25)
+                list_weights.append(0.5)
+
+        fused_results = reciprocal_rank_fusion(combined_lists, k=60, weights=list_weights)
 
         # 4. Explicit Hard Category Filter ONLY when caller explicitly specifies category_filter
         if category_filter:
@@ -514,6 +563,8 @@ class HybridRetriever:
                 rerank_kwargs["domain_weights"] = domain_weights
             if len(target_queries) > 1 and (accepts_var_kw or "sub_queries" in sig_params):
                 rerank_kwargs["sub_queries"] = target_queries
+            if clean_hyde and (accepts_var_kw or "hyde_text" in sig_params):
+                rerank_kwargs["hyde_text"] = clean_hyde
         except (TypeError, ValueError):
             pass
 

@@ -234,6 +234,28 @@ _SLOT_STATS: Dict[str, int] = {
     "multi_turn_merge_count": 0,
 }
 
+_HYDE_DOMAINS: Tuple[str, ...] = (
+    "IT",
+    "HR",
+    "FINANCE",
+    "PROCUREMENT",
+    "SECURITY",
+    "CS",
+    "GENERAL",
+)
+
+_HYDE_STATS: Dict[str, Any] = {
+    "total_generations": 0,
+    "llm_count": 0,
+    "deterministic_count": 0,
+    "disabled_count": 0,
+    "cache_hit_count": 0,
+    "fallback_count": 0,
+    "total_latency_ms": 0.0,
+    "by_domain": {d: 0 for d in _HYDE_DOMAINS},
+}
+_RECENT_HYDE_SAMPLES: Deque[Dict[str, Any]] = deque(maxlen=100)
+
 
 def _sanitize_cognitive_text(text: str, max_len: int = 160) -> str:
     """Sanitizes credential patterns and truncates text to <= max_len characters."""
@@ -354,6 +376,58 @@ def record_slot_extraction_event(
             _SLOT_STATS["multi_turn_merge_count"] += 1
 
 
+def record_hyde_event(
+    *,
+    query: str,
+    hyde_excerpt: str,
+    method: str = "deterministic",
+    domain: Optional[str] = None,
+    cache_hit: bool = False,
+    fallback_triggered: bool = False,
+    latency_ms: float = 0.0,
+) -> None:
+    """Records a HyDE generation diagnostic sample into thread-safe counters and ring buffer."""
+    raw_method = (method or "deterministic").strip().lower()
+    if raw_method in ("llm", "llm_hyde"):
+        norm_method = "llm"
+    elif raw_method == "disabled":
+        norm_method = "disabled"
+    else:
+        norm_method = "deterministic"
+
+    norm_domain = (domain or "GENERAL").strip().upper() or "GENERAL"
+    raw_latency = float(latency_ms)
+    safe_latency = round(max(0.0, raw_latency if math.isfinite(raw_latency) else 0.0), 2)
+
+    sample: Dict[str, Any] = {
+        "hyde_id": f"HYD-{uuid.uuid4().hex[:8].upper()}",
+        "query": _sanitize_cognitive_text(query, max_len=160),
+        "hyde_excerpt": _sanitize_cognitive_text(hyde_excerpt, max_len=160),
+        "method": norm_method,
+        "domain": norm_domain,
+        "cache_hit": bool(cache_hit),
+        "fallback_triggered": bool(fallback_triggered),
+        "latency_ms": safe_latency,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+
+    with _COGNITIVE_LOCK:
+        _HYDE_STATS["total_generations"] += 1
+        if norm_method == "llm":
+            _HYDE_STATS["llm_count"] += 1
+        elif norm_method == "disabled":
+            _HYDE_STATS["disabled_count"] += 1
+        else:
+            _HYDE_STATS["deterministic_count"] += 1
+        if cache_hit:
+            _HYDE_STATS["cache_hit_count"] += 1
+        if fallback_triggered:
+            _HYDE_STATS["fallback_count"] += 1
+        _HYDE_STATS["total_latency_ms"] += safe_latency
+        _HYDE_STATS["by_domain"][norm_domain] = _HYDE_STATS["by_domain"].get(norm_domain, 0) + 1
+        _RECENT_HYDE_SAMPLES.append(sample)
+
+
 def get_cognitive_telemetry_snapshot(limit: int = 20) -> Dict[str, Any]:
     """Returns a thread-safe snapshot of routing, rewriting, and slot extraction telemetry."""
     safe_limit = max(1, min(int(limit), 100))
@@ -408,6 +482,29 @@ def get_cognitive_telemetry_snapshot(limit: int = 20) -> Dict[str, Any]:
         recent_samples = list(_RECENT_REWRITE_SAMPLES)
         recent_samples.reverse()
 
+        total_hyde = int(_HYDE_STATS["total_generations"])
+        hyde_cache_hits = int(_HYDE_STATS["cache_hit_count"])
+        hyde_cache_hit_rate = (
+            round((hyde_cache_hits / total_hyde) * 100.0, 1) if total_hyde > 0 else 0.0
+        )
+        hyde_avg_latency = (
+            round(float(_HYDE_STATS["total_latency_ms"]) / total_hyde, 2)
+            if total_hyde > 0
+            else 0.0
+        )
+        hyde_domain_counts: Dict[str, int] = dict(_HYDE_STATS["by_domain"])
+        hyde_by_domain: List[Dict[str, Any]] = []
+        seen_hyde_domains = set()
+        for dom in _HYDE_DOMAINS:
+            hyde_by_domain.append({"domain": dom, "count": int(hyde_domain_counts.get(dom, 0))})
+            seen_hyde_domains.add(dom)
+        for dom, cnt in sorted(hyde_domain_counts.items()):
+            if dom not in seen_hyde_domains and cnt > 0:
+                hyde_by_domain.append({"domain": dom, "count": int(cnt)})
+
+        recent_hyde_samples = list(_RECENT_HYDE_SAMPLES)
+        recent_hyde_samples.reverse()
+
         return {
             "routing": {
                 "total_routed": total_routed,
@@ -434,11 +531,23 @@ def get_cognitive_telemetry_snapshot(limit: int = 20) -> Dict[str, Any]:
                 "hybrid_llm_count": int(_SLOT_STATS["hybrid_llm_count"]),
                 "multi_turn_merge_count": int(_SLOT_STATS["multi_turn_merge_count"]),
             },
+            "hyde": {
+                "total_generations": total_hyde,
+                "llm_count": int(_HYDE_STATS["llm_count"]),
+                "deterministic_count": int(_HYDE_STATS["deterministic_count"]),
+                "disabled_count": int(_HYDE_STATS["disabled_count"]),
+                "cache_hit_count": hyde_cache_hits,
+                "cache_hit_rate_percent": hyde_cache_hit_rate,
+                "fallback_count": int(_HYDE_STATS["fallback_count"]),
+                "avg_latency_ms": hyde_avg_latency,
+                "by_domain": hyde_by_domain,
+                "recent_samples": recent_hyde_samples[:safe_limit],
+            },
         }
 
 
 def clear_cognitive_telemetry() -> None:
-    """Resets in-memory cognitive routing, rewriting, and slot extraction telemetry (for test isolation)."""
+    """Resets in-memory cognitive routing, rewriting, slot extraction, and HyDE telemetry (for test isolation)."""
     with _COGNITIVE_LOCK:
         _ROUTING_STATS["total_routed"] = 0
         _ROUTING_STATS["compound_count"] = 0
@@ -461,6 +570,16 @@ def clear_cognitive_telemetry() -> None:
         _SLOT_STATS["clarification_count"] = 0
         _SLOT_STATS["hybrid_llm_count"] = 0
         _SLOT_STATS["multi_turn_merge_count"] = 0
+
+        _HYDE_STATS["total_generations"] = 0
+        _HYDE_STATS["llm_count"] = 0
+        _HYDE_STATS["deterministic_count"] = 0
+        _HYDE_STATS["disabled_count"] = 0
+        _HYDE_STATS["cache_hit_count"] = 0
+        _HYDE_STATS["fallback_count"] = 0
+        _HYDE_STATS["total_latency_ms"] = 0.0
+        _HYDE_STATS["by_domain"] = {d: 0 for d in _HYDE_DOMAINS}
+        _RECENT_HYDE_SAMPLES.clear()
 
 
 def get_metrics_payload() -> bytes:
@@ -493,6 +612,7 @@ __all__ = [
     "record_routing_event",
     "record_rewrite_event",
     "record_slot_extraction_event",
+    "record_hyde_event",
     "get_cognitive_telemetry_snapshot",
     "clear_cognitive_telemetry",
     "get_metrics_payload",

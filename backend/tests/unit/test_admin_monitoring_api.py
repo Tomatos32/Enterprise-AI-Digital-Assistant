@@ -22,9 +22,11 @@ from backend.core.metrics import (
     clear_cognitive_telemetry,
     clear_tool_audits,
     estimate_token_count,
+    get_cognitive_telemetry_snapshot,
     get_recent_tool_audits,
     record_cache_hit,
     record_cache_miss,
+    record_hyde_event,
     record_llm_tokens,
     record_rewrite_event,
     record_tool_execution,
@@ -37,6 +39,7 @@ from backend.main import app
 from backend.models.approval import Approval
 from backend.models.chat import ChatMessage, ChatSession
 from backend.models.ticket import Ticket
+from backend.rag.hyde import HyDEGenerator
 from backend.rag.query_rewriter import QueryRewriter
 from backend.tools.registry import registry
 from backend.tools.slot_extractor import extract_slots_for_tool
@@ -630,5 +633,35 @@ async def test_monitoring_cognitive_telemetry_aggregation_sanitization_and_rbac(
         assert slots["complete_count"] == 2
         assert slots["clarification_count"] == 1
         assert slots["multi_turn_merge_count"] == 1
+
+        # HyDE telemetry: deterministic + cache hit + sanitized LLM sample
+        clear_cognitive_telemetry()
+        hyde_gen = HyDEGenerator()
+        hyde_gen.generate("如果我成为UX工程师，公司会给我配备什么设备", primary_domain="IT")
+        hyde_gen.generate("如果我成为UX工程师，公司会给我配备什么设备", primary_domain="IT")
+        record_hyde_event(
+            query=long_secret_query,
+            hyde_excerpt=long_secret_query,
+            method="llm",
+            domain="SECURITY",
+            cache_hit=False,
+            fallback_triggered=False,
+            latency_ms=8.5,
+        )
+        hyde_resp = client.get("/api/v1/admin/monitoring/overview?audit_limit=10", headers=admin_headers)
+        assert hyde_resp.status_code == 200
+        assert "sk-supersecretcognitivetoken123456" not in hyde_resp.text
+        assert "eyJhbGciOiJIUzI1NiJ9.secretpayloadtoken123" not in hyde_resp.text
+        hyde_snap = hyde_resp.json()["data"]["telemetry"]["cognitive"]["hyde"]
+        assert hyde_snap["total_generations"] == 3
+        assert hyde_snap["deterministic_count"] == 2
+        assert hyde_snap["llm_count"] == 1
+        assert hyde_snap["cache_hit_count"] == 1
+        assert hyde_snap["cache_hit_rate_percent"] == 33.3
+        assert len(hyde_snap["recent_samples"]) == 3
+        assert "[REDACTED]" in hyde_snap["recent_samples"][0]["query"]
+        assert len(hyde_snap["recent_samples"][0]["hyde_excerpt"]) <= 160
+        clear_cognitive_telemetry()
+        assert get_cognitive_telemetry_snapshot()["hyde"]["total_generations"] == 0
     finally:
         clear_cognitive_telemetry()
