@@ -23,6 +23,11 @@ from backend.core.knowledge_ledger import (
     update_task_record,
 )
 from backend.core.rbac import RoleEnum, UserPayload, require_role
+from backend.rag.kb_catalog import (
+    get_kb_catalog_status,
+    refresh_kb_catalog,
+    upsert_kb_catalog_documents,
+)
 from backend.rag.loader import extract_metadata_from_filename
 from backend.rag.retriever import get_hybrid_retriever
 from backend.rag.splitter import split_documents
@@ -311,10 +316,12 @@ def _execute_full_sync(recreate: bool, uploader: str, task_id: str) -> Dict[str,
     """Synchronizes docs/sample_kb plus uploaded files in DATA_DIR and refreshes HybridRetriever."""
     from backend.scripts.ingest_knowledge import ingest_knowledge_base
 
+    prev_catalog_ver = int(get_kb_catalog_status().get("version", 0))
     report = ingest_knowledge_base(recreate=recreate, verify=True)
 
     uploaded_meta_map = get_uploaded_documents_map()
     uploaded_chunks: List[Document] = []
+    uploaded_raw_docs_all: List[Document] = []
     uploaded_files_reindexed = 0
 
     if DATA_DIR.exists():
@@ -328,12 +335,14 @@ def _execute_full_sync(recreate: bool, uploader: str, task_id: str) -> Dict[str,
                 for doc in raw_docs:
                     doc.metadata["filename"] = p.name
                     doc.metadata["source"] = str(p)
+                    doc.metadata["source_type"] = "uploaded"
                     if cat:
                         doc.metadata["category"] = str(cat).upper()
                 chunks = split_documents(raw_docs, chunk_size=500, chunk_overlap=50)
                 if chunks:
                     indexed = upsert_documents(chunks)
                     uploaded_chunks.extend(chunks)
+                    uploaded_raw_docs_all.extend(raw_docs)
                     uploaded_files_reindexed += 1
                     record_uploaded_document(
                         filename=p.name,
@@ -350,6 +359,7 @@ def _execute_full_sync(recreate: bool, uploader: str, task_id: str) -> Dict[str,
                 logger.warning("Skipped re-indexing uploaded file %s during sync: %s", p.name, exc)
 
     retriever = get_hybrid_retriever(uploaded_data_dir=DATA_DIR, force_refresh=True)
+    missing_uploaded = False
     if uploaded_chunks:
         existing_filenames = {
             str(d.metadata.get("filename", ""))
@@ -360,8 +370,18 @@ def _execute_full_sync(recreate: bool, uploader: str, task_id: str) -> Dict[str,
             c for c in uploaded_chunks if str(c.metadata.get("filename", "")) not in existing_filenames
         ]
         if missing_chunks:
+            missing_uploaded = True
             retriever.sample_docs.extend(missing_chunks)
             retriever.bm25_retriever.build_index(retriever.sample_docs)
+
+    try:
+        current_catalog_ver = int(get_kb_catalog_status().get("version", 0))
+        if current_catalog_ver == prev_catalog_ver:
+            refresh_kb_catalog(sample_kb_dir=SAMPLE_KB_DIR, uploaded_data_dir=DATA_DIR)
+        elif missing_uploaded and uploaded_raw_docs_all:
+            upsert_kb_catalog_documents(uploaded_raw_docs_all)
+    except Exception as exc:
+        logger.warning("Failed to synchronize KB catalog during full sync: %s", exc)
 
     q_info = get_qdrant_info()
     report["qdrant_info"] = q_info

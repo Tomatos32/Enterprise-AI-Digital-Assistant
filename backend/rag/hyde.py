@@ -200,6 +200,7 @@ class HyDEResult:
     cache_hit: bool = False
     latency_ms: float = 0.0
     fallback_triggered: bool = False
+    unified_pass: bool = False
 
 
 class HyDEGenerator:
@@ -289,6 +290,7 @@ class HyDEGenerator:
                 cache_hit=True,
                 latency_ms=0.0,
                 fallback_triggered=False,
+                unified_pass=cached.unified_pass,
             )
 
     def _put_cached(
@@ -307,6 +309,7 @@ class HyDEGenerator:
                 cache_hit=False,
                 latency_ms=result.latency_ms,
                 fallback_triggered=result.fallback_triggered,
+                unified_pass=result.unified_pass,
             )
             self._cache.move_to_end(cache_key)
             while len(self._cache) > self._max_cache_size:
@@ -414,8 +417,17 @@ class HyDEGenerator:
             f" {focus_terms}{extra}".strip()
         )
 
-    def _record_telemetry(self, result: HyDEResult, started: float) -> HyDEResult:
-        elapsed_ms = round(max(0.0, (time.perf_counter() - started) * 1000.0), 2)
+    def _record_telemetry(
+        self,
+        result: HyDEResult,
+        started: float,
+        override_latency_ms: Optional[float] = None,
+    ) -> HyDEResult:
+        elapsed_ms = (
+            round(max(0.0, float(override_latency_ms)), 2)
+            if override_latency_ms is not None and override_latency_ms > 0
+            else round(max(0.0, (time.perf_counter() - started) * 1000.0), 2)
+        )
         result.latency_ms = elapsed_ms
         try:
             record_hyde_event(
@@ -426,10 +438,92 @@ class HyDEGenerator:
                 cache_hit=result.cache_hit,
                 fallback_triggered=result.fallback_triggered,
                 latency_ms=elapsed_ms,
+                unified_pass=result.unified_pass,
             )
         except Exception as exc:
             logger.debug("[HyDE] Telemetry recording skipped: %s", exc)
         return result
+
+    def adopt_unified_result(
+        self,
+        query: str,
+        hyde_document: str,
+        primary_domain: Optional[str] = None,
+        domains: Optional[Sequence[str]] = None,
+        latency_ms: float = 0.0,
+        _record_telemetry: bool = True,
+    ) -> HyDEResult:
+        """Adopts a HyDE passage produced in the unified Rewriter+HyDE pass with zero extra LLM calls."""
+        started = time.perf_counter()
+        cleaned_query = (query or "").strip()
+        resolved_domain = self._resolve_domain(cleaned_query, primary_domain, domains)
+        runtime_cfg = get_runtime_config()
+
+        if not runtime_cfg.hyde_enabled or not cleaned_query:
+            res = HyDEResult(
+                original_query=cleaned_query,
+                hyde_document="",
+                method="disabled",
+                domain=resolved_domain,
+                cache_hit=False,
+                fallback_triggered=False,
+                unified_pass=False,
+            )
+            return self._record_telemetry(res, started) if _record_telemetry else res
+
+        cleaned_doc = self._clean_llm_output(hyde_document or "")
+        if len(cleaned_doc) < 12:
+            return self.generate_fallback(
+                query=cleaned_query,
+                primary_domain=resolved_domain,
+                domains=domains,
+                fallback_triggered=True,
+                _record_telemetry=_record_telemetry,
+            )
+
+        result = HyDEResult(
+            original_query=cleaned_query,
+            hyde_document=cleaned_doc,
+            method="llm",
+            domain=resolved_domain,
+            cache_hit=False,
+            latency_ms=round(max(0.0, float(latency_ms)), 2),
+            fallback_triggered=False,
+            unified_pass=True,
+        )
+        cache_key = self._build_cache_key(cleaned_query, resolved_domain, domains)
+        self._put_cached(cache_key, result)
+        return (
+            self._record_telemetry(
+                result,
+                started,
+                override_latency_ms=latency_ms if latency_ms > 0 else None,
+            )
+            if _record_telemetry
+            else result
+        )
+
+    def generate_fallback(
+        self,
+        query: str,
+        primary_domain: Optional[str] = None,
+        domains: Optional[Sequence[str]] = None,
+        sub_queries: Optional[Sequence[str]] = None,
+        fallback_triggered: bool = True,
+        _record_telemetry: bool = True,
+    ) -> HyDEResult:
+        """Synthesizes deterministic 6-domain/general fallback HyDE passage with zero LLM calls."""
+        started = time.perf_counter()
+        det_res = self.generate(
+            query=query,
+            primary_domain=primary_domain,
+            domains=domains,
+            sub_queries=sub_queries,
+            _record_telemetry=False,
+        )
+        det_res.fallback_triggered = bool(fallback_triggered) if det_res.method != "disabled" else False
+        det_res.unified_pass = False
+        return self._record_telemetry(det_res, started) if _record_telemetry else det_res
 
     def generate(
         self,
@@ -528,7 +622,7 @@ class HyDEGenerator:
         if cached is not None:
             return self._record_telemetry(cached, started) if _record_telemetry else cached
 
-        timeout_sec = max(0.2, float(getattr(runtime_cfg, "hyde_llm_timeout", 2.5)))
+        timeout_sec = max(0.2, float(getattr(runtime_cfg, "hyde_llm_timeout", 5.0)))
         hyde_llm = get_hyde_llm(timeout_sec=timeout_sec, max_tokens=220)
         if hyde_llm is None:
             det_res = self.generate(

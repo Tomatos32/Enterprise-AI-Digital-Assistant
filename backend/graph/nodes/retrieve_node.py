@@ -14,6 +14,7 @@ from typing import Any, Dict, List
 from langchain_core.messages import BaseMessage
 
 from backend.core.graph_rag import default_enterprise_kg
+from backend.core.runtime_config import get_runtime_config
 from backend.graph.state import AgentState
 from backend.rag.hyde import get_hyde_generator
 from backend.rag.query_rewriter import get_query_rewriter
@@ -40,30 +41,68 @@ async def retrieve_node(state: AgentState) -> Dict[str, Any]:
     clearance_level = user_info.get("clearance_level") or metadata.get("clearance_level", 1)
     data_source = metadata.get("data_source_id") or metadata.get("data_source")
 
-    # 0. Multi-Turn Contextual Query Rewriting & Multi-Domain Decomposition
-    history_messages = messages[:-1] if len(messages) > 1 else []
-    rewriter = get_query_rewriter()
-    rewritten = await rewriter.arewrite(
-        query=query,
-        history=history_messages,
-        data_source=str(data_source) if data_source else None,
+    runtime_cfg = get_runtime_config()
+    want_unified_hyde = bool(
+        getattr(runtime_cfg, "query_rewriter_llm_enabled", True)
+        and getattr(runtime_cfg, "hyde_enabled", True)
+        and getattr(runtime_cfg, "unified_cognitive_pass_enabled", True)
     )
 
-    # 0.5 Ephemeral HyDE Hypothesis Generation (Retrieval-only; NEVER injected into state["context"])
-    hyde_res = await get_hyde_generator().agenerate(
-        query=rewritten.standalone_query or query,
-        primary_domain=rewritten.primary_domain,
-        domains=rewritten.domains,
-        sub_queries=rewritten.sub_queries,
-    )
+    # 0. Multi-Turn Contextual Query Rewriting (+ optional Single-Pass HyDE)
+    history_messages = messages[:-1] if len(messages) > 1 else []
+    rewriter = get_query_rewriter()
+    arewrite_kwargs: Dict[str, Any] = {
+        "query": query,
+        "history": history_messages,
+        "data_source": str(data_source) if data_source else None,
+    }
+    try:
+        rw_params = inspect.signature(rewriter.arewrite).parameters
+        accepts_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in rw_params.values())
+        if accepts_var_kw or "include_hyde" in rw_params:
+            arewrite_kwargs["include_hyde"] = want_unified_hyde
+    except (TypeError, ValueError):
+        pass
+    rewritten = await rewriter.arewrite(**arewrite_kwargs)
+
+    # 0.5 Ephemeral HyDE Hypothesis Resolution (Retrieval-only; NEVER injected into state["context"])
+    hyde_gen = get_hyde_generator()
+    hyde_query = rewritten.standalone_query or query
+    if (
+        getattr(rewritten, "unified_pass", False)
+        and getattr(rewritten, "hyde_document", None)
+        and hasattr(hyde_gen, "adopt_unified_result")
+    ):
+        hyde_res = hyde_gen.adopt_unified_result(
+            query=hyde_query,
+            hyde_document=str(rewritten.hyde_document),
+            primary_domain=rewritten.primary_domain,
+            domains=rewritten.domains,
+        )
+    elif (
+        want_unified_hyde
+        and getattr(rewritten, "llm_fallback_triggered", False)
+        and hasattr(hyde_gen, "generate_fallback")
+    ):
+        hyde_res = hyde_gen.generate_fallback(
+            query=hyde_query,
+            primary_domain=rewritten.primary_domain,
+            domains=rewritten.domains,
+            sub_queries=rewritten.sub_queries,
+            fallback_triggered=True,
+        )
+    else:
+        hyde_res = await hyde_gen.agenerate(
+            query=hyde_query,
+            primary_domain=rewritten.primary_domain,
+            domains=rewritten.domains,
+            sub_queries=rewritten.sub_queries,
+        )
 
     # 1. Path to sample_kb for Vector / Hybrid Retriever
     product_root = Path(__file__).resolve().parent.parent.parent.parent
     sample_kb_dir = product_root / "docs" / "sample_kb"
 
-    from backend.core.runtime_config import get_runtime_config
-
-    runtime_cfg = get_runtime_config()
     retriever = get_hybrid_retriever(sample_kb_dir=sample_kb_dir)
     retrieve_kwargs: Dict[str, Any] = {
         "query": rewritten.standalone_query,
@@ -143,6 +182,7 @@ async def retrieve_node(state: AgentState) -> Dict[str, Any]:
         "hyde_domain": hyde_res.domain,
         "hyde_cache_hit": hyde_res.cache_hit,
         "hyde_latency_ms": hyde_res.latency_ms,
+        "hyde_unified_pass": bool(getattr(hyde_res, "unified_pass", False)),
     }
 
     return {

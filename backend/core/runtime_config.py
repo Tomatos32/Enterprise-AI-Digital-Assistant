@@ -37,6 +37,7 @@ WHITELIST_KEYS = (
     "slot_extractor_llm_timeout",
     "hyde_enabled",
     "hyde_llm_timeout",
+    "unified_cognitive_pass_enabled",
 )
 
 # Persisted under gitignored <repo_root>/logs/ directory regardless of working directory
@@ -58,13 +59,14 @@ _BASELINE: Dict[str, Any] = {
     "rag_min_score": 0.16,
     "system_prompt_instruction": "",
     "router_llm_enabled": bool(getattr(settings, "ROUTER_LLM_ENABLED", True)),
-    "router_llm_timeout": float(getattr(settings, "ROUTER_LLM_TIMEOUT", 2.5)),
+    "router_llm_timeout": float(getattr(settings, "ROUTER_LLM_TIMEOUT", 5.0)),
     "query_rewriter_llm_enabled": bool(getattr(settings, "QUERY_REWRITER_LLM_ENABLED", True)),
-    "query_rewriter_llm_timeout": float(getattr(settings, "QUERY_REWRITER_LLM_TIMEOUT", 2.5)),
+    "query_rewriter_llm_timeout": float(getattr(settings, "QUERY_REWRITER_LLM_TIMEOUT", 5.0)),
     "slot_extractor_llm_enabled": bool(getattr(settings, "SLOT_EXTRACTOR_LLM_ENABLED", True)),
-    "slot_extractor_llm_timeout": float(getattr(settings, "SLOT_EXTRACTOR_LLM_TIMEOUT", 2.5)),
+    "slot_extractor_llm_timeout": float(getattr(settings, "SLOT_EXTRACTOR_LLM_TIMEOUT", 5.0)),
     "hyde_enabled": bool(getattr(settings, "HYDE_ENABLED", True)),
-    "hyde_llm_timeout": float(getattr(settings, "HYDE_LLM_TIMEOUT", 2.5)),
+    "hyde_llm_timeout": float(getattr(settings, "HYDE_LLM_TIMEOUT", 5.0)),
+    "unified_cognitive_pass_enabled": bool(getattr(settings, "UNIFIED_COGNITIVE_PASS_ENABLED", True)),
 }
 _BASELINE_API_KEY: Optional[str] = settings.LLM_API_KEY
 
@@ -82,13 +84,14 @@ class RuntimeConfigValues(BaseModel):
     rag_min_score: float = Field(default=0.16, ge=0.0, le=1.0)
     system_prompt_instruction: str = Field(default="", max_length=2000)
     router_llm_enabled: bool = True
-    router_llm_timeout: float = Field(default=2.5, ge=0.2, le=15.0, allow_inf_nan=False)
+    router_llm_timeout: float = Field(default=5.0, ge=0.2, le=15.0, allow_inf_nan=False)
     query_rewriter_llm_enabled: bool = True
-    query_rewriter_llm_timeout: float = Field(default=2.5, ge=0.2, le=15.0, allow_inf_nan=False)
+    query_rewriter_llm_timeout: float = Field(default=5.0, ge=0.2, le=15.0, allow_inf_nan=False)
     slot_extractor_llm_enabled: bool = True
-    slot_extractor_llm_timeout: float = Field(default=2.5, ge=0.2, le=15.0, allow_inf_nan=False)
+    slot_extractor_llm_timeout: float = Field(default=5.0, ge=0.2, le=15.0, allow_inf_nan=False)
     hyde_enabled: bool = True
-    hyde_llm_timeout: float = Field(default=2.5, ge=0.2, le=15.0, allow_inf_nan=False)
+    hyde_llm_timeout: float = Field(default=5.0, ge=0.2, le=15.0, allow_inf_nan=False)
+    unified_cognitive_pass_enabled: bool = True
 
     @field_validator("llm_api_base")
     @classmethod
@@ -153,6 +156,7 @@ def _sync_to_settings(cfg: RuntimeConfigValues) -> None:
     settings.SLOT_EXTRACTOR_LLM_TIMEOUT = cfg.slot_extractor_llm_timeout
     settings.HYDE_ENABLED = cfg.hyde_enabled
     settings.HYDE_LLM_TIMEOUT = cfg.hyde_llm_timeout
+    settings.UNIFIED_COGNITIVE_PASS_ENABLED = cfg.unified_cognitive_pass_enabled
 
     _META.rag_top_k = cfg.rag_top_k
     _META.rag_min_score = cfg.rag_min_score
@@ -199,6 +203,15 @@ def _persist_overrides(cfg: RuntimeConfigValues) -> None:
         logger.warning("[RuntimeConfig] Disk persistence skipped due to I/O error: %s", exc)
 
 
+def _clamp_timeout(raw_value: Any, default: float = 5.0) -> float:
+    """Clamps externally patched settings timeouts into RuntimeConfigValues [0.2, 15.0] bounds."""
+    try:
+        val = float(raw_value)
+    except (TypeError, ValueError):
+        return default
+    return max(0.2, min(15.0, val))
+
+
 def get_runtime_config() -> RuntimeConfigValues:
     """Returns current effective runtime configuration synchronized with Settings."""
     with _LOCK:
@@ -217,13 +230,14 @@ def get_runtime_config() -> RuntimeConfigValues:
             rag_min_score=float(_META.rag_min_score),
             system_prompt_instruction=_META.system_prompt_instruction,
             router_llm_enabled=bool(getattr(settings, "ROUTER_LLM_ENABLED", True)),
-            router_llm_timeout=float(getattr(settings, "ROUTER_LLM_TIMEOUT", 2.5)),
+            router_llm_timeout=_clamp_timeout(getattr(settings, "ROUTER_LLM_TIMEOUT", 5.0)),
             query_rewriter_llm_enabled=bool(getattr(settings, "QUERY_REWRITER_LLM_ENABLED", True)),
-            query_rewriter_llm_timeout=float(getattr(settings, "QUERY_REWRITER_LLM_TIMEOUT", 2.5)),
+            query_rewriter_llm_timeout=_clamp_timeout(getattr(settings, "QUERY_REWRITER_LLM_TIMEOUT", 5.0)),
             slot_extractor_llm_enabled=bool(getattr(settings, "SLOT_EXTRACTOR_LLM_ENABLED", True)),
-            slot_extractor_llm_timeout=float(getattr(settings, "SLOT_EXTRACTOR_LLM_TIMEOUT", 2.5)),
+            slot_extractor_llm_timeout=_clamp_timeout(getattr(settings, "SLOT_EXTRACTOR_LLM_TIMEOUT", 5.0)),
             hyde_enabled=bool(getattr(settings, "HYDE_ENABLED", True)),
-            hyde_llm_timeout=float(getattr(settings, "HYDE_LLM_TIMEOUT", 2.5)),
+            hyde_llm_timeout=_clamp_timeout(getattr(settings, "HYDE_LLM_TIMEOUT", 5.0)),
+            unified_cognitive_pass_enabled=bool(getattr(settings, "UNIFIED_COGNITIVE_PASS_ENABLED", True)),
         )
 
 

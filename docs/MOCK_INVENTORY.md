@@ -177,7 +177,7 @@ WECOM_WEBHOOK_URL=
 
 ## 6. Sprint R-05 / Issue-0056 全仓 Mock 与演示数据登记台账 (Complete Mock & Demo Registry)
 
-为确保项目内所有内存模拟数据、演示身份、离线降级桩及静态展示数据集**100% 登记在案、可审计、可按环境开关隔离**，特建立本全仓台账（最后审计基线：`2026-11-19` / `Issue-0059`）。
+为确保项目内所有内存模拟数据、演示身份、离线降级桩及静态展示数据集**100% 登记在案、可审计、可按环境开关隔离**，特建立本全仓台账（最后审计基线：`2026-12-01` / `Issue-0065`）。
 
 ### 6.1 认证与角色切换演示资产（Issue-0056 ~ Issue-0059）
 
@@ -213,5 +213,6 @@ WECOM_WEBHOOK_URL=
 | **LLM 离线兜底引擎** | `LocalEnterpriseChatModel`, `ResilientChatModel` | `backend/core/llm.py` | 主模型（Ollama / DeepSeek / OpenAI / vLLM）未配置或调用失败时，自动降级为基于检索上下文与工具结果的确定性流式响应合成器。 |
 | **网关与容灾测试桩** | `LLMGateway` (`_default_primary`, `_default_fallback`) | `backend/core/llm_gateway.py`, `backend/core/llm_infra.py` | 未传入真实 `llm_caller` / `primary_func` 时提供轻量离线模拟响应，用于网关缓存与熔断单测。 |
 | **本地语义向量兜底** | `LocalSemanticEngine` (`local-semantic-ngram-v1`) | `backend/rag/embeddings.py` | 当 `fastembed` 与外部 Embedding API 不可用或配置为 `local_semantic` 时，生成 1024 维确定性特征向量保障离线可用性。 |
+| **认知超时与融合单次调用离线兜底** | `QueryRewriter` (`arewrite`), `HyDEGenerator` (`generate_fallback`), `router_node` Tier 3, `KBCatalogManager` | `backend/rag/query_rewriter.py`, `backend/rag/hyde.py`, `backend/graph/nodes/router_node.py`, `backend/rag/kb_catalog.py` | `5.0s` 默认认知超时或本地 Ollama/远程 LLM 离线时，自动无缝回退至确定性改写与 6 域离线 HyDE 合成（`unified_pass=False`、0 次额外 LLM 调用）；`KBCatalogManager` 仅动态读取已入库文档标题与章节摘要，不内置任何静态业务 Q&A 模拟映射。 |
 | **前端静态制度展示集** | `enterpriseKnowledgeDocs` | `frontend/src/data/knowledgeBase.js` | 同步自 `docs/sample_kb/` 的 6 份企业规章制度静态副本，供 `KnowledgeView.vue` 前端快速浏览与检索预览（其中文本内的 `confidentiality` 元数据仅作制度归档属性展示，**Issue-0056 不含 4 级安全密级切换功能**）。 |
 

@@ -50,13 +50,14 @@ class Settings(BaseSettings):
 
     # Cognitive Intent Router, Contextual Query Rewriter & Semantic Slot Extractor Config
     ROUTER_LLM_ENABLED: bool = True
-    ROUTER_LLM_TIMEOUT: float = 2.5
+    ROUTER_LLM_TIMEOUT: float = 5.0
     QUERY_REWRITER_LLM_ENABLED: bool = True
-    QUERY_REWRITER_LLM_TIMEOUT: float = 2.5
+    QUERY_REWRITER_LLM_TIMEOUT: float = 5.0
     SLOT_EXTRACTOR_LLM_ENABLED: bool = True
-    SLOT_EXTRACTOR_LLM_TIMEOUT: float = 2.5
+    SLOT_EXTRACTOR_LLM_TIMEOUT: float = 5.0
     HYDE_ENABLED: bool = True
-    HYDE_LLM_TIMEOUT: float = 2.5
+    HYDE_LLM_TIMEOUT: float = 5.0
+    UNIFIED_COGNITIVE_PASS_ENABLED: bool = True
 
     # JWT Security Config
     SECRET_KEY: str = "super_secret_jwt_key_enterprise_ai_2026_harness"

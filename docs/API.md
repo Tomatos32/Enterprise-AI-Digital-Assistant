@@ -313,7 +313,7 @@
 #### 2.4.3 上传知识库文档（管理员专属）
 - **接口路径**：`POST /knowledge/upload`
 - **鉴权要求**：仅限 `admin`（非管理员返回 `403`）
-- **功能描述**：接收单文件（白名单 `.md`、`.pdf`、`.xlsx`、`.xls`、`.txt`，防路径穿越、非空且 ≤ 20 MB），支持同步快速入库（`is_async=false`）与异步入库（`is_async=true`：优先 Celery 队列，Redis/Worker 未启动时自动平滑降级至 FastAPI 后台异步任务队列 `async_fallback`）。
+- **功能描述**：接收单文件（白名单 `.md`、`.pdf`、`.xlsx`、`.xls`、`.txt`，防路径穿越、非空且 ≤ 20 MB），支持同步快速入库（`is_async=false`）与异步入库（`is_async=true`：优先 Celery 队列，Redis/Worker 未启动时自动平滑降级至 FastAPI 后台异步任务队列 `async_fallback`）。入库完成时自动执行 `upsert_kb_catalog_documents`（标记 `source_type="uploaded"`），将新文档标题与章节摘要热刷新至动态知识库目录（`backend/rag/kb_catalog.py`，上传文档优先保留且硬控 `<= 400` tokens），无需修改代码枚举词表即可立即参与 Rewriter/Router 的目录感知检索与改写。
 - **Content-Type**: `multipart/form-data`
 - **请求参数**:
   - `file`: 二进制文件数据
@@ -364,7 +364,7 @@
 - **鉴权要求**：仅限 `admin`（非管理员返回 `403`）
 - **请求 Query 参数**:
   - `recreate`: 布尔值（默认 `false`；`true` 时清空重建 Qdrant 集合并重新全量向量化内置库与上传库）
-- **功能描述**：重索引 `docs/sample_kb/` 与 `backend/data/` 有效文档，刷新 `HybridRetriever` BM25 索引并返回同步自检报告与任务 ID。
+- **功能描述**：重索引 `docs/sample_kb/` 与 `backend/data/` 有效文档，刷新 `HybridRetriever` BM25 索引与动态知识库目录摘要（`refresh_kb_catalog` / `upsert_kb_catalog_documents`），并返回同步自检报告与任务 ID。
 
 #### 2.4.5 混合检索知识库
 - **接口路径**：`POST /knowledge/search`、`GET /knowledge/search`
@@ -514,13 +514,14 @@
       "rag_min_score": 0.16,
       "system_prompt_instruction": "",
       "router_llm_enabled": true,
-      "router_llm_timeout": 2.5,
+      "router_llm_timeout": 5.0,
       "query_rewriter_llm_enabled": true,
-      "query_rewriter_llm_timeout": 2.5,
+      "query_rewriter_llm_timeout": 5.0,
       "slot_extractor_llm_enabled": true,
-      "slot_extractor_llm_timeout": 2.5,
+      "slot_extractor_llm_timeout": 5.0,
       "hyde_enabled": true,
-      "hyde_llm_timeout": 2.5,
+      "hyde_llm_timeout": 5.0,
+      "unified_cognitive_pass_enabled": true,
       "api_key_configured": false,
       "api_key_masked": "未配置",
       "jwt_secret_configured": true,
@@ -534,7 +535,7 @@
 
 #### 2.7.2 更新并热生效白名单参数
 - **接口路径**：`PUT /admin/config`
-- **功能描述**：校验并热更新白名单参数（同步刷新内存 `settings`、持久化非密钥字段至 `logs/runtime_config.json`，并立即作用于 `get_chat_llm`、`HybridRetriever`、`retrieve_node`、`generate_node`、`router_node`、`QueryRewriter`、`HyDEGenerator` 与 `slot_extractor`）。支持只写字段 `llm_api_key`（留空或含 `****` 掩码保留原值）与 `clear_api_key`。其中 `router_llm_timeout`、`query_rewriter_llm_timeout`、`slot_extractor_llm_timeout`、`hyde_llm_timeout` 强制要求在 `[0.2, 15.0]` 秒合法范围内（越界或非有限浮点返回 `400/422`）。
+- **功能描述**：校验并热更新白名单参数（同步刷新内存 `settings`、持久化非密钥字段至 `logs/runtime_config.json`，并立即作用于 `get_chat_llm`、`HybridRetriever`、`retrieve_node`、`generate_node`、`router_node`、`QueryRewriter`、`HyDEGenerator` 与 `slot_extractor`）。支持只写字段 `llm_api_key`（留空或含 `****` 掩码保留原值）与 `clear_api_key`。其中 `router_llm_timeout`、`query_rewriter_llm_timeout`、`slot_extractor_llm_timeout`、`hyde_llm_timeout` 默认均为 `5.0` 秒，并强制要求在 `[0.2, 15.0]` 秒合法范围内（越界或非有限浮点返回 `400/422`）；`unified_cognitive_pass_enabled`（默认 `true`）控制是否在 `query_rewriter_llm_enabled` 与 `hyde_enabled` 同时启用时合并 Rewriter 与 HyDE 为单次非思考 JSON 调用。
 - **请求 Body (JSON)**:
   ```json
   {
@@ -548,19 +549,20 @@
     "rag_min_score": 0.24,
     "system_prompt_instruction": "涉及报销与采购金额时须列出审批层级。",
     "router_llm_enabled": true,
-    "router_llm_timeout": 2.5,
+    "router_llm_timeout": 5.0,
     "query_rewriter_llm_enabled": true,
-    "query_rewriter_llm_timeout": 2.5,
+    "query_rewriter_llm_timeout": 5.0,
     "slot_extractor_llm_enabled": true,
-    "slot_extractor_llm_timeout": 2.5,
+    "slot_extractor_llm_timeout": 5.0,
     "hyde_enabled": true,
-    "hyde_llm_timeout": 2.5
+    "hyde_llm_timeout": 5.0,
+    "unified_cognitive_pass_enabled": true
   }
   ```
 
 #### 2.7.3 恢复启动基线默认配置
 - **接口路径**：`POST /admin/config/reset`
-- **功能描述**：将全部运行时白名单参数与 `LLM_API_KEY` 恢复至进程启动期基线值，并清理 `logs/runtime_config.json` 覆盖文件。
+- **功能描述**：将全部运行时白名单参数（含 `5.0s` 认知超时基线与 `unified_cognitive_pass_enabled: true`）与 `LLM_API_KEY` 恢复至进程启动期基线值，并清理 `logs/runtime_config.json` 覆盖文件。
 
 #### 2.7.4 非破坏性连通性探活测试
 - **接口路径**：`POST /admin/config/probe`
@@ -629,7 +631,7 @@
 
 #### 2.9.1 获取系统遥测、工具审计与 P0~P4 SLA 监控全景
 - **接口路径**：`GET /admin/monitoring/overview`
-- **功能描述**：聚合实时组件健康探针（关系型数据库、Redis、Qdrant 向量库、当前活跃大模型引擎）、Prometheus 运行态指标（活跃 WebSocket 连接、Celery 队列深度、按模型拆分的输入/输出 Token、Prompt Cache 命中率、非累积 5 档 TTFT 首字延迟分桶）、`ToolRegistry` 工具调用统计与近期脱敏审计流水、认知链路遥测 `telemetry.cognitive`（路由意图/层级分布与决策样本、多轮改写模式/降级统计与脱敏前后对照样本、语义抽槽完整率与多轮补槽计数、以及 HyDE 假设文档增强调用/缓存命中/领域分布与脱敏样本，样本文本对 `sk-*`/`Bearer *` 凭据脱敏并截断至 `<= 160` 字符），以及数据库会话/消息、审批闭环率与 P0~P4 企业服务工单 SLA 履约全景。
+- **功能描述**：聚合实时组件健康探针（关系型数据库、Redis、Qdrant 向量库、当前活跃大模型引擎）、Prometheus 运行态指标（活跃 WebSocket 连接、Celery 队列深度、按模型拆分的输入/输出 Token、Prompt Cache 命中率、非累积 5 档 TTFT 首字延迟分桶）、`ToolRegistry` 工具调用统计与近期脱敏审计流水、认知链路遥测 `telemetry.cognitive`（路由意图/层级分布与决策样本、多轮改写模式/融合单次调用率 `unified_pass_count`/`unified_pass_rate_percent`/LLM 命中与回退率 `llm_hit_rate_percent`/`fallback_rate_percent` 及脱敏前后对照样本、语义抽槽完整率与多轮补槽计数、HyDE 假设文档增强调用/融合单次命中/缓存命中/领域分布与脱敏样本，以及动态知识库目录状态 `catalog`，样本文本对 `sk-*`/`Bearer *` 凭据脱敏并截断至 `<= 160` 字符），以及数据库会话/消息、审批闭环率与 P0~P4 企业服务工单 SLA 履约全景。
 - **请求 Query 参数**:
   - `audit_limit`: 整数（1~100，默认 `20`），控制返回的近期工具调用安全审计流水与认知决策/改写样本条数
   - `ticket_limit`: 整数（1~100，默认 `20`），控制返回的近期企业服务工单台账条数
@@ -639,7 +641,7 @@
     "code": 200,
     "message": "系统遥测、工具审计与 SLA 监控全景已加载",
     "data": {
-      "generated_at": "2026-11-19T09:34:30.165344+00:00",
+      "generated_at": "2026-12-01T10:44:45+00:00",
       "operator": {
         "username": "admin",
         "display_name": "周明辉",
@@ -662,7 +664,7 @@
           "status": "healthy",
           "client_mode": "local_storage",
           "collection_name": "enterprise_knowledge",
-          "points_count": 7403,
+          "points_count": 7452,
           "vector_size": 1024
         },
         "active_ingestion_tasks": 0
@@ -689,6 +691,10 @@
             "deterministic_count": 0,
             "coreference_resolved_count": 0,
             "fallback_count": 0,
+            "unified_pass_count": 0,
+            "unified_pass_rate_percent": 0.0,
+            "llm_hit_rate_percent": 0.0,
+            "fallback_rate_percent": 0.0,
             "avg_latency_ms": 0.0,
             "by_domain": [],
             "recent_samples": []
@@ -708,6 +714,10 @@
             "cache_hit_count": 0,
             "cache_hit_rate_percent": 0.0,
             "fallback_count": 0,
+            "unified_pass_count": 0,
+            "unified_pass_rate_percent": 0.0,
+            "llm_hit_rate_percent": 0.0,
+            "fallback_rate_percent": 0.0,
             "avg_latency_ms": 0.0,
             "by_domain": [
               { "domain": "IT", "count": 0 },
@@ -719,6 +729,14 @@
               { "domain": "GENERAL", "count": 0 }
             ],
             "recent_samples": []
+          },
+          "catalog": {
+            "version": 1,
+            "doc_count": 6,
+            "builtin_count": 6,
+            "uploaded_count": 0,
+            "estimated_tokens": 280,
+            "updated_at": "2026-12-01T10:44:45+00:00"
           }
         }
       },

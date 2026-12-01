@@ -693,6 +693,31 @@
             </div>
           </div>
 
+          <!-- Dynamic KB Catalog Summary -->
+          <div class="rounded-lg bg-bg-surface border border-border-subtle px-4 py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+            <div class="flex items-center gap-2 min-w-0">
+              <BookOpen class="w-4 h-4 text-text-secondary shrink-0" />
+              <span class="text-xs font-semibold text-text-main">动态知识库目录摘要</span>
+              <span class="px-2 py-0.5 rounded-md bg-bg-card border border-border-subtle text-[10px] font-mono tabular-nums text-text-secondary">
+                目录版本 v{{ formatInteger(cognitiveCatalog.version) }}
+              </span>
+            </div>
+            <div class="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-text-secondary tabular-nums">
+              <span>
+                文档总数 <strong class="text-text-main">{{ formatInteger(cognitiveCatalog.doc_count) }}</strong>
+              </span>
+              <span>
+                内置/上传数 <strong class="text-text-main">{{ formatInteger(cognitiveCatalog.builtin_count) }} / {{ formatInteger(cognitiveCatalog.uploaded_count) }}</strong>
+              </span>
+              <span>
+                估算 Token <strong class="text-text-main">{{ formatInteger(cognitiveCatalog.estimated_tokens) }}</strong>
+              </span>
+              <span class="text-text-muted">
+                目录更新 {{ formatIsoTime(cognitiveCatalog.updated_at) }}
+              </span>
+            </div>
+          </div>
+
           <!-- KPI Summary Row -->
           <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
             <!-- Rewriting Summary -->
@@ -703,15 +728,20 @@
                   均值 {{ Number(cognitiveRewriting.avg_latency_ms || 0).toFixed(1) }} ms
                 </span>
               </div>
-              <div class="flex items-baseline gap-2">
+              <div class="flex items-baseline justify-between gap-2">
                 <span class="text-xl font-semibold tabular-nums text-text-main">
                   {{ formatInteger(cognitiveRewriting.total_rewrites) }}
                 </span>
-                <span class="text-[11px] text-text-muted">
-                  降级率 {{ rewriteFallbackRate }}%
+                <span class="text-[11px] text-text-secondary tabular-nums">
+                  单次融合命中 {{ formatInteger(cognitiveRewriting.unified_pass_count) }} ({{ rewriteUnifiedPassRate }}%)
                 </span>
               </div>
-              <div class="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-text-secondary tabular-nums">
+              <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-text-secondary tabular-nums">
+                <span>LLM 命中率 {{ rewriteLlmHitRate }}%</span>
+                <span class="text-text-muted">/</span>
+                <span>规则回退率 {{ rewriteFallbackRate }}%</span>
+              </div>
+              <div class="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-text-muted tabular-nums pt-1 border-t border-border-subtle/60">
                 <span>LLM {{ formatInteger(cognitiveRewriting.llm_rewrite_count) }}</span>
                 <span>规则 {{ formatInteger(cognitiveRewriting.deterministic_count) }}</span>
                 <span>指代消解 {{ formatInteger(cognitiveRewriting.coreference_resolved_count) }}</span>
@@ -774,15 +804,22 @@
                   均值 {{ Number(cognitiveHyde.avg_latency_ms || 0).toFixed(1) }} ms
                 </span>
               </div>
-              <div class="flex items-baseline gap-2">
+              <div class="flex items-baseline justify-between gap-2">
                 <span class="text-xl font-semibold tabular-nums text-text-main">
                   {{ formatInteger(cognitiveHyde.total_generations) }}
                 </span>
-                <span class="text-[11px] text-text-muted tabular-nums">
-                  缓存命中率 {{ hydeCacheHitRate }}%
+                <span class="text-[11px] text-text-secondary tabular-nums">
+                  单次融合命中 {{ formatInteger(cognitiveHyde.unified_pass_count) }} ({{ hydeUnifiedPassRate }}%)
                 </span>
               </div>
-              <div class="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-text-secondary tabular-nums">
+              <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-text-secondary tabular-nums">
+                <span>LLM 命中率 {{ hydeLlmHitRate }}%</span>
+                <span class="text-text-muted">/</span>
+                <span>规则回退率 {{ hydeFallbackRate }}%</span>
+                <span class="text-text-muted">·</span>
+                <span>缓存 {{ hydeCacheHitRate }}%</span>
+              </div>
+              <div class="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-text-muted tabular-nums pt-1 border-t border-border-subtle/60">
                 <span>LLM {{ formatInteger(cognitiveHyde.llm_count) }}</span>
                 <span>规则 {{ formatInteger(cognitiveHyde.deterministic_count) }}</span>
                 <span>缓存命中 {{ formatInteger(cognitiveHyde.cache_hit_count) }}</span>
@@ -916,6 +953,12 @@
                           {{ rewriteMethodLabel(sample.rewrite_method) }}
                         </span>
                         <span
+                          v-if="sample.unified_pass"
+                          class="px-1.5 py-0.5 rounded-md text-[10px] font-medium border bg-bg-card border-border-strong text-text-main"
+                        >
+                          单次融合
+                        </span>
+                        <span
                           v-if="sample.coreference_resolved"
                           class="px-1.5 py-0.5 rounded-md text-[10px] border bg-bg-surface border-border-subtle text-text-secondary"
                         >
@@ -1001,6 +1044,12 @@
                       <div class="inline-flex items-center gap-1.5">
                         <span class="px-2 py-0.5 rounded-md text-[10px] font-medium border bg-bg-surface border-border-subtle text-text-main">
                           {{ hydeMethodLabel(sample.method) }}
+                        </span>
+                        <span
+                          v-if="sample.unified_pass"
+                          class="px-1.5 py-0.5 rounded-md text-[10px] font-medium border bg-bg-card border-border-strong text-text-main"
+                        >
+                          单次融合
                         </span>
                         <span
                           v-if="sample.cache_hit"
@@ -1317,6 +1366,7 @@ import {
   Wrench,
   Flame,
   GitBranch,
+  BookOpen,
 } from 'lucide-vue-next';
 import { useAuthStore } from '../stores/authStore';
 import { usePreferencesStore } from '../stores/preferencesStore';
@@ -1431,6 +1481,10 @@ const overview = reactive({
         deterministic_count: 0,
         coreference_resolved_count: 0,
         fallback_count: 0,
+        unified_pass_count: 0,
+        unified_pass_rate_percent: 0,
+        llm_hit_rate_percent: 0,
+        fallback_rate_percent: 0,
         avg_latency_ms: 0,
         by_domain: [],
         recent_samples: [],
@@ -1450,9 +1504,21 @@ const overview = reactive({
         cache_hit_count: 0,
         cache_hit_rate_percent: 0,
         fallback_count: 0,
+        unified_pass_count: 0,
+        unified_pass_rate_percent: 0,
+        llm_hit_rate_percent: 0,
+        fallback_rate_percent: 0,
         avg_latency_ms: 0,
         by_domain: [],
         recent_samples: [],
+      },
+      catalog: {
+        version: 0,
+        doc_count: 0,
+        builtin_count: 0,
+        uploaded_count: 0,
+        estimated_tokens: 0,
+        updated_at: '',
       },
     },
   },
@@ -1502,6 +1568,10 @@ const cognitiveRewriting = computed(() => telemetry.value.cognitive?.rewriting |
   deterministic_count: 0,
   coreference_resolved_count: 0,
   fallback_count: 0,
+  unified_pass_count: 0,
+  unified_pass_rate_percent: 0,
+  llm_hit_rate_percent: 0,
+  fallback_rate_percent: 0,
   avg_latency_ms: 0,
   by_domain: [],
   recent_samples: [],
@@ -1521,31 +1591,69 @@ const cognitiveHyde = computed(() => telemetry.value.cognitive?.hyde || {
   cache_hit_count: 0,
   cache_hit_rate_percent: 0,
   fallback_count: 0,
+  unified_pass_count: 0,
+  unified_pass_rate_percent: 0,
+  llm_hit_rate_percent: 0,
+  fallback_rate_percent: 0,
   avg_latency_ms: 0,
   by_domain: [],
   recent_samples: [],
 });
-const hydeCacheHitRate = computed(() => {
-  const total = Number(cognitiveHyde.value.total_generations || 0);
-  if (total <= 0) return '0.0';
-  if (
-    cognitiveHyde.value.cache_hit_rate_percent !== undefined
-    && cognitiveHyde.value.cache_hit_rate_percent !== null
-  ) {
-    return Number(cognitiveHyde.value.cache_hit_rate_percent).toFixed(1);
-  }
-  const hits = Number(cognitiveHyde.value.cache_hit_count || 0);
-  return ((hits / total) * 100).toFixed(1);
+const cognitiveCatalog = computed(() => telemetry.value.cognitive?.catalog || {
+  version: 0,
+  doc_count: 0,
+  builtin_count: 0,
+  uploaded_count: 0,
+  estimated_tokens: 0,
+  updated_at: '',
 });
+const resolveRatePercent = (explicitRate, hitCount, totalCount) => {
+  const total = Number(totalCount || 0);
+  if (total <= 0) return '0.0';
+  if (explicitRate !== undefined && explicitRate !== null) {
+    return Number(explicitRate).toFixed(1);
+  }
+  const hits = Number(hitCount || 0);
+  return ((hits / total) * 100).toFixed(1);
+};
+const hydeCacheHitRate = computed(() => resolveRatePercent(
+  cognitiveHyde.value.cache_hit_rate_percent,
+  cognitiveHyde.value.cache_hit_count,
+  cognitiveHyde.value.total_generations,
+));
+const hydeUnifiedPassRate = computed(() => resolveRatePercent(
+  cognitiveHyde.value.unified_pass_rate_percent,
+  cognitiveHyde.value.unified_pass_count,
+  cognitiveHyde.value.total_generations,
+));
+const hydeLlmHitRate = computed(() => resolveRatePercent(
+  cognitiveHyde.value.llm_hit_rate_percent,
+  cognitiveHyde.value.llm_count,
+  cognitiveHyde.value.total_generations,
+));
+const hydeFallbackRate = computed(() => resolveRatePercent(
+  cognitiveHyde.value.fallback_rate_percent,
+  cognitiveHyde.value.fallback_count,
+  cognitiveHyde.value.total_generations,
+));
 const hydeActiveDomains = computed(() => {
   return (cognitiveHyde.value.by_domain || []).filter((d) => Number(d?.count || 0) > 0);
 });
-const rewriteFallbackRate = computed(() => {
-  const total = Number(cognitiveRewriting.value.total_rewrites || 0);
-  const fb = Number(cognitiveRewriting.value.fallback_count || 0);
-  if (total <= 0) return '0.0';
-  return ((fb / total) * 100).toFixed(1);
-});
+const rewriteUnifiedPassRate = computed(() => resolveRatePercent(
+  cognitiveRewriting.value.unified_pass_rate_percent,
+  cognitiveRewriting.value.unified_pass_count,
+  cognitiveRewriting.value.total_rewrites,
+));
+const rewriteLlmHitRate = computed(() => resolveRatePercent(
+  cognitiveRewriting.value.llm_hit_rate_percent,
+  cognitiveRewriting.value.llm_rewrite_count,
+  cognitiveRewriting.value.total_rewrites,
+));
+const rewriteFallbackRate = computed(() => resolveRatePercent(
+  cognitiveRewriting.value.fallback_rate_percent,
+  cognitiveRewriting.value.fallback_count,
+  cognitiveRewriting.value.total_rewrites,
+));
 const slotCompletionRate = computed(() => {
   const total = Number(cognitiveSlots.value.total_extractions || 0);
   const comp = Number(cognitiveSlots.value.complete_count || 0);
@@ -1553,7 +1661,7 @@ const slotCompletionRate = computed(() => {
   return ((comp / total) * 100).toFixed(1);
 });
 const rewriteMethodLabel = (method) => {
-  if (method === 'llm_rewrite') return 'LLM 改写';
+  if (method === 'llm' || method === 'llm_rewrite') return 'LLM 改写';
   if (method === 'deterministic') return '规则改写';
   if (method === 'passthrough') return '直通';
   return method || '规则改写';
@@ -1903,13 +2011,37 @@ const loadOverview = async (silent = false) => {
             Object.assign(overview.telemetry.cognitive.routing, incomingCognitive.routing);
           }
           if (incomingCognitive.rewriting) {
-            Object.assign(overview.telemetry.cognitive.rewriting, incomingCognitive.rewriting);
+            Object.assign(overview.telemetry.cognitive.rewriting, {
+              unified_pass_count: 0,
+              unified_pass_rate_percent: null,
+              llm_hit_rate_percent: null,
+              fallback_rate_percent: null,
+              ...incomingCognitive.rewriting,
+            });
           }
           if (incomingCognitive.slots) {
             Object.assign(overview.telemetry.cognitive.slots, incomingCognitive.slots);
           }
           if (incomingCognitive.hyde) {
-            Object.assign(overview.telemetry.cognitive.hyde, incomingCognitive.hyde);
+            Object.assign(overview.telemetry.cognitive.hyde, {
+              cache_hit_rate_percent: null,
+              unified_pass_count: 0,
+              unified_pass_rate_percent: null,
+              llm_hit_rate_percent: null,
+              fallback_rate_percent: null,
+              ...incomingCognitive.hyde,
+            });
+          }
+          if (incomingCognitive.catalog) {
+            Object.assign(overview.telemetry.cognitive.catalog, {
+              version: 0,
+              doc_count: 0,
+              builtin_count: 0,
+              uploaded_count: 0,
+              estimated_tokens: 0,
+              updated_at: '',
+              ...incomingCognitive.catalog,
+            });
           }
         }
       }

@@ -221,6 +221,7 @@ _REWRITE_STATS: Dict[str, Any] = {
     "deterministic_count": 0,
     "coreference_resolved_count": 0,
     "fallback_count": 0,
+    "unified_pass_count": 0,
     "total_latency_ms": 0.0,
     "by_domain": {d: 0 for d in _DEFAULT_DOMAINS},
 }
@@ -251,6 +252,7 @@ _HYDE_STATS: Dict[str, Any] = {
     "disabled_count": 0,
     "cache_hit_count": 0,
     "fallback_count": 0,
+    "unified_pass_count": 0,
     "total_latency_ms": 0.0,
     "by_domain": {d: 0 for d in _HYDE_DOMAINS},
 }
@@ -311,6 +313,7 @@ def record_rewrite_event(
     coreference_resolved: bool = False,
     fallback_triggered: bool = False,
     latency_ms: float = 0.0,
+    unified_pass: bool = False,
 ) -> None:
     """Records a query rewriting diagnostic sample into thread-safe memory counters and ring buffer."""
     norm_method = (rewrite_method or "deterministic").strip().lower()
@@ -336,6 +339,7 @@ def record_rewrite_event(
         "rewrite_method": norm_method,
         "coreference_resolved": bool(coreference_resolved),
         "fallback_triggered": bool(fallback_triggered),
+        "unified_pass": bool(unified_pass),
         "latency_ms": safe_latency,
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
@@ -350,6 +354,8 @@ def record_rewrite_event(
             _REWRITE_STATS["coreference_resolved_count"] += 1
         if fallback_triggered:
             _REWRITE_STATS["fallback_count"] += 1
+        if unified_pass:
+            _REWRITE_STATS["unified_pass_count"] += 1
         _REWRITE_STATS["total_latency_ms"] += safe_latency
         for dom in safe_domains:
             _REWRITE_STATS["by_domain"][dom] = _REWRITE_STATS["by_domain"].get(dom, 0) + 1
@@ -385,6 +391,7 @@ def record_hyde_event(
     cache_hit: bool = False,
     fallback_triggered: bool = False,
     latency_ms: float = 0.0,
+    unified_pass: bool = False,
 ) -> None:
     """Records a HyDE generation diagnostic sample into thread-safe counters and ring buffer."""
     raw_method = (method or "deterministic").strip().lower()
@@ -407,6 +414,7 @@ def record_hyde_event(
         "domain": norm_domain,
         "cache_hit": bool(cache_hit),
         "fallback_triggered": bool(fallback_triggered),
+        "unified_pass": bool(unified_pass),
         "latency_ms": safe_latency,
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
@@ -423,6 +431,8 @@ def record_hyde_event(
             _HYDE_STATS["cache_hit_count"] += 1
         if fallback_triggered:
             _HYDE_STATS["fallback_count"] += 1
+        if unified_pass:
+            _HYDE_STATS["unified_pass_count"] += 1
         _HYDE_STATS["total_latency_ms"] += safe_latency
         _HYDE_STATS["by_domain"][norm_domain] = _HYDE_STATS["by_domain"].get(norm_domain, 0) + 1
         _RECENT_HYDE_SAMPLES.append(sample)
@@ -464,6 +474,18 @@ def get_cognitive_telemetry_snapshot(limit: int = 20) -> Dict[str, Any]:
         recent_decisions.reverse()
 
         total_rewrites = int(_REWRITE_STATS["total_rewrites"])
+        llm_rewrite_count = int(_REWRITE_STATS["llm_rewrite_count"])
+        rewrite_fallback_count = int(_REWRITE_STATS["fallback_count"])
+        rewrite_unified_count = int(_REWRITE_STATS["unified_pass_count"])
+        rewrite_unified_rate = (
+            round((rewrite_unified_count / total_rewrites) * 100.0, 1) if total_rewrites > 0 else 0.0
+        )
+        rewrite_llm_hit_rate = (
+            round((llm_rewrite_count / total_rewrites) * 100.0, 1) if total_rewrites > 0 else 0.0
+        )
+        rewrite_fallback_rate = (
+            round((rewrite_fallback_count / total_rewrites) * 100.0, 1) if total_rewrites > 0 else 0.0
+        )
         avg_latency = (
             round(float(_REWRITE_STATS["total_latency_ms"]) / total_rewrites, 2)
             if total_rewrites > 0
@@ -483,6 +505,18 @@ def get_cognitive_telemetry_snapshot(limit: int = 20) -> Dict[str, Any]:
         recent_samples.reverse()
 
         total_hyde = int(_HYDE_STATS["total_generations"])
+        hyde_llm_count = int(_HYDE_STATS["llm_count"])
+        hyde_fallback_count = int(_HYDE_STATS["fallback_count"])
+        hyde_unified_count = int(_HYDE_STATS["unified_pass_count"])
+        hyde_unified_rate = (
+            round((hyde_unified_count / total_hyde) * 100.0, 1) if total_hyde > 0 else 0.0
+        )
+        hyde_llm_hit_rate = (
+            round((hyde_llm_count / total_hyde) * 100.0, 1) if total_hyde > 0 else 0.0
+        )
+        hyde_fallback_rate = (
+            round((hyde_fallback_count / total_hyde) * 100.0, 1) if total_hyde > 0 else 0.0
+        )
         hyde_cache_hits = int(_HYDE_STATS["cache_hit_count"])
         hyde_cache_hit_rate = (
             round((hyde_cache_hits / total_hyde) * 100.0, 1) if total_hyde > 0 else 0.0
@@ -505,7 +539,7 @@ def get_cognitive_telemetry_snapshot(limit: int = 20) -> Dict[str, Any]:
         recent_hyde_samples = list(_RECENT_HYDE_SAMPLES)
         recent_hyde_samples.reverse()
 
-        return {
+        snapshot: Dict[str, Any] = {
             "routing": {
                 "total_routed": total_routed,
                 "compound_count": int(_ROUTING_STATS["compound_count"]),
@@ -516,10 +550,14 @@ def get_cognitive_telemetry_snapshot(limit: int = 20) -> Dict[str, Any]:
             },
             "rewriting": {
                 "total_rewrites": total_rewrites,
-                "llm_rewrite_count": int(_REWRITE_STATS["llm_rewrite_count"]),
+                "llm_rewrite_count": llm_rewrite_count,
                 "deterministic_count": int(_REWRITE_STATS["deterministic_count"]),
                 "coreference_resolved_count": int(_REWRITE_STATS["coreference_resolved_count"]),
-                "fallback_count": int(_REWRITE_STATS["fallback_count"]),
+                "fallback_count": rewrite_fallback_count,
+                "unified_pass_count": rewrite_unified_count,
+                "unified_pass_rate_percent": rewrite_unified_rate,
+                "llm_hit_rate_percent": rewrite_llm_hit_rate,
+                "fallback_rate_percent": rewrite_fallback_rate,
                 "avg_latency_ms": avg_latency,
                 "by_domain": by_domain,
                 "recent_samples": recent_samples[:safe_limit],
@@ -533,17 +571,40 @@ def get_cognitive_telemetry_snapshot(limit: int = 20) -> Dict[str, Any]:
             },
             "hyde": {
                 "total_generations": total_hyde,
-                "llm_count": int(_HYDE_STATS["llm_count"]),
+                "llm_count": hyde_llm_count,
                 "deterministic_count": int(_HYDE_STATS["deterministic_count"]),
                 "disabled_count": int(_HYDE_STATS["disabled_count"]),
                 "cache_hit_count": hyde_cache_hits,
                 "cache_hit_rate_percent": hyde_cache_hit_rate,
-                "fallback_count": int(_HYDE_STATS["fallback_count"]),
+                "fallback_count": hyde_fallback_count,
+                "unified_pass_count": hyde_unified_count,
+                "unified_pass_rate_percent": hyde_unified_rate,
+                "llm_hit_rate_percent": hyde_llm_hit_rate,
+                "fallback_rate_percent": hyde_fallback_rate,
                 "avg_latency_ms": hyde_avg_latency,
                 "by_domain": hyde_by_domain,
                 "recent_samples": recent_hyde_samples[:safe_limit],
             },
         }
+
+    catalog_status: Dict[str, Any] = {
+        "version": 0,
+        "doc_count": 0,
+        "builtin_count": 0,
+        "uploaded_count": 0,
+        "estimated_tokens": 0,
+        "updated_at": None,
+    }
+    try:
+        from backend.rag.kb_catalog import get_kb_catalog_status
+
+        live_catalog = get_kb_catalog_status()
+        if isinstance(live_catalog, dict):
+            catalog_status.update(live_catalog)
+    except Exception:
+        pass
+    snapshot["catalog"] = catalog_status
+    return snapshot
 
 
 def clear_cognitive_telemetry() -> None:
@@ -561,6 +622,7 @@ def clear_cognitive_telemetry() -> None:
         _REWRITE_STATS["deterministic_count"] = 0
         _REWRITE_STATS["coreference_resolved_count"] = 0
         _REWRITE_STATS["fallback_count"] = 0
+        _REWRITE_STATS["unified_pass_count"] = 0
         _REWRITE_STATS["total_latency_ms"] = 0.0
         _REWRITE_STATS["by_domain"] = {d: 0 for d in _DEFAULT_DOMAINS}
         _RECENT_REWRITE_SAMPLES.clear()
@@ -577,6 +639,7 @@ def clear_cognitive_telemetry() -> None:
         _HYDE_STATS["disabled_count"] = 0
         _HYDE_STATS["cache_hit_count"] = 0
         _HYDE_STATS["fallback_count"] = 0
+        _HYDE_STATS["unified_pass_count"] = 0
         _HYDE_STATS["total_latency_ms"] = 0.0
         _HYDE_STATS["by_domain"] = {d: 0 for d in _HYDE_DOMAINS}
         _RECENT_HYDE_SAMPLES.clear()

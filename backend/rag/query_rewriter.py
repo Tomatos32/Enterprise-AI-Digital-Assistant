@@ -7,6 +7,7 @@ Implements a 3-stage enterprise retrieval preprocessing architecture:
 """
 
 import asyncio
+import inspect
 import json
 import logging
 import re
@@ -19,6 +20,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, System
 from backend.core.config import settings
 from backend.core.llm import get_rewriter_llm
 from backend.core.metrics import record_rewrite_event
+from backend.rag.kb_catalog import get_kb_catalog_prompt
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +43,9 @@ class RewrittenQuery:
     rewrite_method: str = "deterministic"
     coreference_resolved: bool = False
     anchor_topic: Optional[str] = None
+    hyde_document: Optional[str] = None
+    unified_pass: bool = False
+    llm_fallback_triggered: bool = False
 
 
 # Weighted multi-domain keyword taxonomy covering all 6 enterprise policy domains.
@@ -640,6 +645,30 @@ _REWRITER_SYSTEM_PROMPT = """你是企业知识检索的多轮上下文 Query �
 4. 仅在真正询问报销/住宿/交通补贴/发票时才加 FINANCE；严禁把仅作背景的“出差”改写为“差旅政策”或加入 FINANCE。
 5. 完整保留自定义文档专有名词（如 A100、GPU集群配额）。"""
 
+_UNIFIED_REWRITER_HYDE_SYSTEM_PROMPT = """你是企业知识检索的多轮上下文 Query 改写与假设文档生成(HyDE)认知引擎。请结合【当前知识库目录摘要】与对话历史，仅输出唯一合法 JSON，禁止输出多余解释：
+{
+  "standalone_query": "补全指代与省略后的简洁独立问句（不超过35字，保留原始实体、数字、城市、职级或自定义术语）",
+  "sub_queries": ["简洁检索子句1", "简洁检索子句2"],
+  "domains": ["仅限 IT/PROCUREMENT/HR/FINANCE/SECURITY/CS，按相关性排序；若属新上传自定义专题或无法归类返回 []"],
+  "entities": ["核心实体、制度标题或自定义术语"],
+  "coreference_resolved": true或false,
+  "hyde_document": "80至150字的规范企业制度或SOP摘要段落（使用正式制度术语、目录对应章节名称与流程名词，仅用于辅助向量检索，严禁编造虚假数字或工号）"
+}
+
+规则：
+1. 若当前提问已自包含（换了新话题且无代词/省略），禁止拼接历史无关话题，coreference_resolved=false。
+2. 遇到代词（它、这个、那台等）或无代词省略（“那产假呢？”、“二线城市呢？”、“超了会怎样？”），必须结合历史精准补全。
+3. 跨领域复合提问时，domains 列出全部涉及领域，sub_queries 拆分为 2~4 条简洁短句。
+4. 仅在真正询问报销/住宿/交通补贴/发票时才加 FINANCE；严禁把仅作背景的“出差”改写为“差旅政策”或加入 FINANCE。
+5. 完整保留并对齐【当前知识库目录摘要】中的新上传文档标题、专有名词与章节术语，提升新文档检索召回。"""
+
+_CHITCHAT_GREETINGS = frozenset({
+    "你好", "您好", "hi", "hello", "hey", "早上好", "中午好", "下午好", "晚上好",
+    "早安", "晚安", "在吗", "在不在", "哈喽", "嗨", "谢谢", "感谢", "多谢",
+    "好的", "收到", "明白", "明白了", "了解了", "行", "ok", "okay", "thanks",
+    "thankyou", "再见", "拜拜", "bye", "嗯",
+})
+
 
 def _extract_recent_history(
     history: Optional[Sequence[BaseMessage]],
@@ -803,12 +832,22 @@ def _parse_llm_rewriter_json(raw_text: str) -> Optional[Dict[str, Any]]:
 
     coref = bool(parsed.get("coreference_resolved", False))
 
+    raw_hyde = parsed.get("hyde_document")
+    hyde_document: Optional[str] = None
+    if isinstance(raw_hyde, str):
+        cleaned_hyde = re.sub(r"<think>.*?</think>", "", raw_hyde, flags=re.DOTALL | re.IGNORECASE)
+        cleaned_hyde = re.sub(r"```(?:markdown|md|text)?\s*(.*?)\s*```", r"\1", cleaned_hyde, flags=re.DOTALL)
+        cleaned_hyde = re.sub(r"\s+", " ", cleaned_hyde).strip()
+        if 12 <= len(cleaned_hyde) <= 360:
+            hyde_document = cleaned_hyde
+
     return {
         "standalone_query": standalone,
         "sub_queries": sub_queries,
         "domains": domains,
         "entities": entities,
         "coreference_resolved": coref,
+        "hyde_document": hyde_document,
     }
 
 
@@ -1171,6 +1210,7 @@ class QueryRewriter:
                 coreference_resolved=result.coreference_resolved,
                 fallback_triggered=fallback_triggered,
                 latency_ms=elapsed_ms,
+                unified_pass=result.unified_pass,
             )
         except Exception as exc:
             logger.debug("[QueryRewriter] Cognitive telemetry hook skipped: %s", exc)
@@ -1220,28 +1260,47 @@ class QueryRewriter:
         recent_history: List[Tuple[str, str]],
         det_result: RewrittenQuery,
     ) -> bool:
-        """Decides whether invoking the lightweight non-thinking LLM adds contextual value."""
+        """LLM-First trigger policy: prioritizes LLM semantic rewriting for natural-language queries."""
         if not getattr(settings, "QUERY_REWRITER_LLM_ENABLED", True):
             return False
-        if not query or len(query.strip()) < 2:
+        cleaned = (query or "").strip()
+        if len(cleaned) < 2:
             return False
-        # Multi-turn conversations, cross-domain queries, or unmapped open-domain queries benefit from LLM rewriting
-        if recent_history:
-            return True
-        if len(det_result.domains) >= 2 or not det_result.domains:
-            return True
-        if len(query.strip()) >= 16:
-            return True
-        return False
+        if cleaned.startswith("/"):
+            return False
+        normalized_plain = re.sub(r"[^\w一-鿿]", "", cleaned.lower())
+        if not normalized_plain or normalized_plain in _CHITCHAT_GREETINGS:
+            return False
+        remainder = normalized_plain
+        changed = True
+        while remainder and changed:
+            changed = False
+            for token in sorted(_CHITCHAT_GREETINGS, key=len, reverse=True):
+                if remainder.startswith(token):
+                    remainder = remainder[len(token):]
+                    changed = True
+                    break
+        if not remainder:
+            return False
+        return True
 
     def _build_llm_messages(
         self,
         query: str,
         recent_history: List[Tuple[str, str]],
         data_source: Optional[str] = None,
+        include_hyde: bool = False,
     ) -> List[BaseMessage]:
-        """Builds compact prompt messages for the non-thinking contextual query rewriter LLM."""
+        """Builds compact prompt messages with catalog summary for non-thinking rewriter/HyDE LLM."""
         lines: List[str] = []
+        try:
+            catalog_prompt = get_kb_catalog_prompt(max_tokens=380)
+            if catalog_prompt:
+                lines.append("【当前知识库目录摘要】:")
+                lines.append(catalog_prompt)
+        except Exception as exc:
+            logger.debug("[QueryRewriter] KB catalog prompt unavailable: %s", exc)
+
         if recent_history:
             lines.append("【最近对话历史】:")
             for role, text in recent_history:
@@ -1251,27 +1310,43 @@ class QueryRewriter:
             lines.append(f"【关联数据源】: {data_source}")
         lines.append(f"【当前用户输入】: {query}")
 
+        system_prompt = _UNIFIED_REWRITER_HYDE_SYSTEM_PROMPT if include_hyde else _REWRITER_SYSTEM_PROMPT
         return [
-            SystemMessage(content=_REWRITER_SYSTEM_PROMPT),
+            SystemMessage(content=system_prompt),
             HumanMessage(content="\n".join(lines)),
         ]
+
+    def _instantiate_rewriter_llm(self, timeout_sec: float, unified_hyde: bool) -> Any:
+        """Calls get_rewriter_llm with signature inspection so 1-arg test monkeypatches never break."""
+        if not unified_hyde:
+            return get_rewriter_llm(timeout_sec=timeout_sec)
+        try:
+            sig_params = inspect.signature(get_rewriter_llm).parameters
+            accepts_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values())
+            if accepts_var_kw or "max_tokens" in sig_params:
+                return get_rewriter_llm(timeout_sec=timeout_sec, max_tokens=480)
+        except (TypeError, ValueError):
+            pass
+        return get_rewriter_llm(timeout_sec=timeout_sec)
 
     async def _invoke_rewriter_llm(
         self,
         prompt_messages: List[BaseMessage],
         timeout_sec: float,
+        unified_hyde: bool = False,
     ) -> Optional[str]:
         """Invokes lightweight non-thinking rewriter LLM with strict timeout and zero WS stream leakage."""
-        rewriter_llm = get_rewriter_llm(timeout_sec=timeout_sec)
+        rewriter_llm = self._instantiate_rewriter_llm(timeout_sec=timeout_sec, unified_hyde=unified_hyde)
         if rewriter_llm is None:
             return None
 
+        tags = ["internal_rewriter", "internal_hyde"] if unified_hyde else ["internal_rewriter"]
         async_client = getattr(rewriter_llm, "http_async_client", None)
         try:
             response = await asyncio.wait_for(
                 rewriter_llm.ainvoke(
                     prompt_messages,
-                    config={"callbacks": [], "tags": ["internal_rewriter"]},
+                    config={"callbacks": [], "tags": tags},
                 ),
                 timeout=timeout_sec,
             )
@@ -1301,29 +1376,46 @@ class QueryRewriter:
         query: str,
         history: Optional[List[BaseMessage]] = None,
         data_source: Optional[str] = None,
+        include_hyde: bool = False,
     ) -> RewrittenQuery:
-        """Executes hybrid async query rewriting: Rule pre-processing -> Optional Non-Thinking LLM -> Deterministic Fallback."""
+        """Executes hybrid async query rewriting (+ optional single-pass HyDE) with deterministic fallback."""
         started = time.perf_counter()
         # Stage 1 & 3 baseline: always compute fast deterministic rewrite first without double-counting telemetry
         det_result = self.rewrite(query=query, history=history, _record_telemetry=False)
         recent_history = _extract_recent_history(history, max_turns=MAX_HISTORY_TURNS)
 
         if not self._should_use_llm(query, recent_history, det_result):
+            det_result.unified_pass = False
+            det_result.llm_fallback_triggered = False
             return self._record_telemetry_event(det_result, started=started, fallback_triggered=False)
 
-        timeout_sec = max(0.05, float(getattr(settings, "QUERY_REWRITER_LLM_TIMEOUT", 2.5)))
+        use_unified_hyde = bool(
+            include_hyde
+            and getattr(settings, "HYDE_ENABLED", True)
+            and getattr(settings, "UNIFIED_COGNITIVE_PASS_ENABLED", True)
+        )
+        timeout_sec = max(0.05, float(getattr(settings, "QUERY_REWRITER_LLM_TIMEOUT", 5.0)))
         prompt_messages = self._build_llm_messages(
             query=query,
             recent_history=recent_history,
             data_source=data_source,
+            include_hyde=use_unified_hyde,
         )
-        raw_output = await self._invoke_rewriter_llm(prompt_messages, timeout_sec=timeout_sec)
+        raw_output = await self._invoke_rewriter_llm(
+            prompt_messages,
+            timeout_sec=timeout_sec,
+            unified_hyde=use_unified_hyde,
+        )
         if not raw_output:
+            det_result.llm_fallback_triggered = True
+            det_result.unified_pass = False
             return self._record_telemetry_event(det_result, started=started, fallback_triggered=True)
 
         parsed = _parse_llm_rewriter_json(raw_output)
         if not parsed:
             logger.debug("[QueryRewriter] Invalid LLM rewriter JSON; using deterministic result.")
+            det_result.llm_fallback_triggered = True
+            det_result.unified_pass = False
             return self._record_telemetry_event(det_result, started=started, fallback_triggered=True)
 
         standalone_q = parsed["standalone_query"]
@@ -1336,6 +1428,8 @@ class QueryRewriter:
             and not any(p in det_result.standalone_query for p in bare_pronouns)
         ):
             logger.debug("[QueryRewriter] LLM left pronoun unresolved; falling back to deterministic rewrite.")
+            det_result.llm_fallback_triggered = True
+            det_result.unified_pass = False
             return self._record_telemetry_event(det_result, started=started, fallback_triggered=True)
 
         # Safety guardrail: prevent situational "出差" from hallucinating FINANCE on pure IT borrowing queries
@@ -1377,12 +1471,15 @@ class QueryRewriter:
 
         entities = _dedupe_preserve_order(parsed["entities"] + _extract_entities_from_text(standalone_q))[:10]
         coref_resolved = bool(recent_history and (parsed["coreference_resolved"] or det_result.coreference_resolved))
+        hyde_doc = parsed.get("hyde_document") if use_unified_hyde else None
+        is_unified_pass = bool(use_unified_hyde and hyde_doc)
 
         logger.info(
-            "[QueryRewriter] Hybrid LLM rewrite: '%s' -> '%s' | Domains=%s | Sub-queries=%s",
+            "[QueryRewriter] Hybrid LLM rewrite: '%s' -> '%s' | Domains=%s | UnifiedHyDE=%s | Sub-queries=%s",
             query,
             standalone_q,
             merged_domains,
+            is_unified_pass,
             sub_queries,
         )
 
@@ -1397,6 +1494,9 @@ class QueryRewriter:
             rewrite_method="llm",
             coreference_resolved=coref_resolved,
             anchor_topic=det_result.anchor_topic or (entities[0] if entities else None),
+            hyde_document=hyde_doc,
+            unified_pass=is_unified_pass,
+            llm_fallback_triggered=False,
         )
         return self._record_telemetry_event(llm_result, started=started, fallback_triggered=False)
 

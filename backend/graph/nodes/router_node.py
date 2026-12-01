@@ -656,8 +656,18 @@ def _build_llm_router_messages(
     history: List[Tuple[str, str]],
     data_source: Optional[str] = None,
 ) -> List[BaseMessage]:
-    """Constructs compact prompt messages with up to 6 turns of history for fast LLM classification."""
+    """Constructs compact prompt messages with catalog context and up to 6 turns of history."""
     lines: List[str] = []
+    try:
+        from backend.rag.kb_catalog import get_kb_catalog_prompt
+
+        catalog_prompt = get_kb_catalog_prompt(max_tokens=300)
+        if catalog_prompt:
+            lines.append("【当前知识库目录摘要】")
+            lines.append(catalog_prompt)
+    except Exception as exc:
+        logger.debug("[RouterNode] KB catalog prompt unavailable: %s", exc)
+
     if history:
         lines.append("【最近对话上下文】")
         for role, text in history[-MAX_CONTEXT_MESSAGES:]:
@@ -775,7 +785,7 @@ async def _classify_with_llm(
     if not getattr(settings, "ROUTER_LLM_ENABLED", True):
         return None
 
-    timeout_sec = max(0.05, float(getattr(settings, "ROUTER_LLM_TIMEOUT", 2.5)))
+    timeout_sec = max(0.05, float(getattr(settings, "ROUTER_LLM_TIMEOUT", 5.0)))
     prompt_messages = _build_llm_router_messages(query=query, history=history, data_source=data_source)
     raw_output = await _invoke_router_llm(prompt_messages, timeout_sec=timeout_sec)
     if not raw_output:
@@ -1345,8 +1355,10 @@ async def router_node(state: AgentState) -> Dict[str, Any]:
             normalized_query=query,
         )
 
-    # High-confidence unambiguous SOP / enterprise policy inquiry (no action submission cue)
-    if _is_policy_inquiry(q_lower) and not _has_explicit_action_submission(q_lower):
+    llm_enabled = bool(getattr(settings, "ROUTER_LLM_ENABLED", True))
+
+    # High-confidence unambiguous SOP / enterprise policy inquiry (offline deterministic shortcut)
+    if not llm_enabled and _is_policy_inquiry(q_lower) and not _has_explicit_action_submission(q_lower):
         if any(kw in q_lower for kw in ENTERPRISE_KNOWLEDGE_KEYWORDS):
             return _build_route_result(
                 "retrieve",
@@ -1361,7 +1373,6 @@ async def router_node(state: AgentState) -> Dict[str, Any]:
     # ------------------------------------------------------------------
     # Tier 2: Lightweight Non-Thinking LLM Contextual Classifier (6 turns)
     # ------------------------------------------------------------------
-    llm_enabled = bool(getattr(settings, "ROUTER_LLM_ENABLED", True))
     llm_decision = await _classify_with_llm(
         query=query,
         q_lower=q_lower,

@@ -11,6 +11,7 @@ from langchain_core.documents import Document
 from rank_bm25 import BM25Okapi
 
 from backend.core.config import settings
+from backend.rag.kb_catalog import refresh_kb_catalog
 from backend.rag.loader import load_sample_kb_documents, load_uploaded_data_documents
 from backend.rag.splitter import split_documents
 from backend.rag.vector_store import (
@@ -414,6 +415,7 @@ class HybridRetriever:
         uploaded_data_dir: Optional[Path] = None,
         sync_to_qdrant: bool = True,
         include_uploaded_data: bool = True,
+        sync_catalog: bool = True,
     ):
         kb_path = sample_kb_dir if sample_kb_dir is not None else DEFAULT_SAMPLE_KB_DIR
         builtin_raw_docs = load_sample_kb_documents(kb_path)
@@ -428,6 +430,12 @@ class HybridRetriever:
             )
 
         raw_docs = builtin_raw_docs + uploaded_raw_docs
+        if sync_catalog:
+            try:
+                refresh_kb_catalog(raw_docs=raw_docs)
+            except Exception as exc:
+                logger.warning("[HybridRetriever] Failed to sync KB catalog: %s", exc)
+
         self.sample_docs = split_documents(raw_docs, chunk_size=500, chunk_overlap=50) if raw_docs else []
         self.bm25_retriever = BM25Retriever(self.sample_docs)
 

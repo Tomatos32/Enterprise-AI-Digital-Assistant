@@ -2422,6 +2422,18 @@
             "title": "Hyde Llm Timeout",
             "description": "HyDE 假设文档生成超时上限（秒）[0.2, 15.0]"
           },
+          "unified_cognitive_pass_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unified Cognitive Pass Enabled",
+            "description": "是否开启查询改写与 HyDE 单次融合认知通道"
+          },
           "llm_api_key": {
             "anyOf": [
               {

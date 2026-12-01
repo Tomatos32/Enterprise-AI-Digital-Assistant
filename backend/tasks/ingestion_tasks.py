@@ -12,6 +12,7 @@ from backend.core.knowledge_ledger import (
     update_task_record,
 )
 from backend.core.multimodal_parser import MultimodalDocumentParser
+from backend.rag.kb_catalog import upsert_kb_catalog_documents
 from backend.rag.loader import (
     extract_metadata_from_filename,
     load_excel_document,
@@ -98,6 +99,7 @@ def execute_document_ingestion(
     for doc in raw_docs:
         doc.metadata["filename"] = target_path.name
         doc.metadata["source"] = str(target_path)
+        doc.metadata["source_type"] = "uploaded"
         if cleaned_category:
             doc.metadata["category"] = cleaned_category
 
@@ -119,6 +121,12 @@ def execute_document_ingestion(
 
     if refresh_bm25 and docs:
         refresh_hybrid_retriever_docs(docs, filename=target_path.name)
+
+    if raw_docs:
+        try:
+            upsert_kb_catalog_documents(raw_docs)
+        except Exception as exc:
+            logger.warning("Failed to update KB catalog for %s: %s", target_path.name, exc)
 
     effective_task_id = task_id or f"ingest-{uuid.uuid4().hex[:10]}"
     record_uploaded_document(

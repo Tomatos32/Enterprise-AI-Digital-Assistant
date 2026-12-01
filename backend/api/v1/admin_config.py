@@ -123,6 +123,10 @@ class AdminConfigUpdateRequest(BaseModel):
         allow_inf_nan=False,
         description="HyDE 假设文档生成超时上限（秒）[0.2, 15.0]",
     )
+    unified_cognitive_pass_enabled: Optional[bool] = Field(
+        default=None,
+        description="是否开启查询改写与 HyDE 单次融合认知通道",
+    )
     # Write-only secret update channel; NEVER returned in plaintext
     llm_api_key: Optional[str] = Field(
         default=None,

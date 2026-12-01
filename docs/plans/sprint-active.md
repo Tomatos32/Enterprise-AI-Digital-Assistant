@@ -200,6 +200,13 @@
   - [x] Checkpoint 4 [Track B]: 改造 `AdminSettingsView.vue` 与 `AdminMonitoringView.vue`，接入 `hyde_enabled` / `hyde_llm_timeout` 运行态控制与 `telemetry.cognitive.hyde` 中性单色诊断卡片
   - [x] Checkpoint 5 [Track A]: 新建 `test_hyde_and_policy_coverage.py`（覆盖全 6 域改写与 UX 配机/网络卡顿报备端到端场景）并扩充 `test_intent_routing_matrix.py`、`test_admin_config_rbac.py`、`test_admin_monitoring_api.py` 与 `benchmark/test-dataset.json`，通过 `ruff` (0 errors)、`mypy` (20 modified/new files 0 errors)、定向 `pytest` (183 passed, 0 failed)、全仓 `pytest` (431 passed, 0 failed)、`vite build` (7923 modules, 0 errors)、`verify_frontend_dejargon.py` (0 violations across 50 files)、`eval_ragas.py --strict-gate` (Faithfulness=0.9858, Context Recall=0.9953) 与 Reviewer 11 维审查 (`100/100 APPROVED`)
 
+- [x] **Sprint R-07 / Issue-0065: LLM-First 认知改写、动态知识库目录摘要与融合单次 HyDE 架构升级 - [100% COMPLETED]**
+  - [x] Checkpoint 1 [Track A]: 新建 `backend/rag/kb_catalog.py`（线程安全动态目录提取、上传文档优先与 `<= 400` token 预算压缩、懒加载与增量增删改同步），并接入 `HybridRetriever.__init__`（`sync_catalog=True`）、`execute_document_ingestion` 与 `_execute_full_sync`
+  - [x] Checkpoint 2 [Track A]: 实现 `query_rewriter.py` + `hyde.py` 融合单次认知通道（`_UNIFIED_REWRITER_HYDE_SYSTEM_PROMPT`、`arewrite(..., include_hyde=...)`、`adopt_unified_result`、`generate_fallback`）、LLM-First `_should_use_llm()`、动态目录摘要注入与 `retrieve_node.py` / `router_node.py` 零泄露及 Tier 2 放行联动
+  - [x] Checkpoint 3 [Track A]: 升级 `config.py`、`runtime_config.py`、`admin_config.py` 默认认知超时为 `5.0s` 并新增 `unified_cognitive_pass_enabled` 开关，扩展 `metrics.py` 与 `monitoring.py` 遥测快照（`unified_pass_count`/`unified_pass_rate_percent`、`llm_hit_rate_percent`/`fallback_rate_percent` 与 `catalog` 状态）
+  - [x] Checkpoint 4 [Track B]: 改造 `frontend/src/views/AdminSettingsView.vue`（5.0s 默认基准与 `[2.5, 4.0, 5.0, 6.0]` 预设、`unified_cognitive_pass_enabled` 开关）与 `frontend/src/views/AdminMonitoringView.vue`（Section 3.5 展示融合命中率、LLM 命中/回退率及知识库目录状态卡片）
+  - [x] Checkpoint 5 [Track A]: 更新 `test_admin_config_rbac.py`（5.0s 默认值与融合开关校验）及受影响历史断言，新建 `backend/tests/unit/test_llm_first_cognitive_rag.py` 验证动态目录泛化召回、单次融合 HyDE 零泄露及遥测闭环；通过 `ruff` (0 errors)、`mypy` (15 modified/new `.py` files 0 errors)、定向 `pytest` (`138 passed, 0 failed`)、全仓 `pytest` (`437 passed, 0 failed`)、`vite build` (`7,923` modules, 0 errors)、`verify_frontend_dejargon.py` (`0` violations across 50 files)、OpenAPI 38 paths (`86,286` bytes, `IN_SYNC=True`)、Qdrant (`points_count=7452`) 与 Reviewer 11 维审查 (`100/100 APPROVED`)
+
 ---
 
 ## Historical Achievements (已交付稳态资产):

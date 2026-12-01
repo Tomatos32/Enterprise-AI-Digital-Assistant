@@ -499,9 +499,45 @@
                   />
                   <div class="flex justify-between text-[10px] text-text-muted tabular-nums">
                     <span>0.2s 极速回退</span>
-                    <span>2.5s 默认基准</span>
+                    <span>5.0s 默认基准</span>
                     <span>15.0s 宽松等待</span>
                   </div>
+                </div>
+              </div>
+
+              <div class="pt-4 border-t border-border-subtle space-y-2">
+                <div class="flex items-start justify-between gap-3">
+                  <div class="space-y-0.5 min-w-0">
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      <span class="text-xs font-semibold text-text-main">查询改写与假设文档单次融合推理</span>
+                      <span
+                        v-if="!form.query_rewriter_llm_enabled || !form.hyde_enabled"
+                        class="px-1.5 py-0.5 rounded-md bg-bg-surface border border-border-subtle text-[10px] text-text-muted"
+                      >
+                        需同时开启改写与 HyDE
+                      </span>
+                    </div>
+                    <p class="text-[11px] text-text-muted leading-relaxed">
+                      通过单次非思考本地模型调用同步完成查询改写与假设制度片段生成，减少串行等待耗时；停用或超时自动无缝回退至确定性规则与离线模板兜底。
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    :aria-checked="form.unified_cognitive_pass_enabled"
+                    @click="form.unified_cognitive_pass_enabled = !form.unified_cognitive_pass_enabled"
+                    class="btn-pressable shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium border cursor-pointer"
+                    :class="
+                      form.unified_cognitive_pass_enabled
+                        ? 'bg-action-primary text-action-primary-fg border-action-primary'
+                        : 'bg-bg-surface text-text-secondary border-border-subtle hover:text-text-main'
+                    "
+                  >
+                    <Check v-if="form.unified_cognitive_pass_enabled" class="w-3 h-3" />
+                    <span>
+                      {{ form.unified_cognitive_pass_enabled ? '已启用单次融合' : '已停用融合' }}
+                    </span>
+                  </button>
                 </div>
               </div>
             </div>
@@ -743,16 +779,17 @@ const form = reactive({
   rag_min_score: 0.16,
   system_prompt_instruction: '',
   router_llm_enabled: true,
-  router_llm_timeout: 2.5,
+  router_llm_timeout: 5.0,
   query_rewriter_llm_enabled: true,
-  query_rewriter_llm_timeout: 2.5,
+  query_rewriter_llm_timeout: 5.0,
   slot_extractor_llm_enabled: true,
-  slot_extractor_llm_timeout: 2.5,
+  slot_extractor_llm_timeout: 5.0,
   hyde_enabled: true,
-  hyde_llm_timeout: 2.5,
+  hyde_llm_timeout: 5.0,
+  unified_cognitive_pass_enabled: true,
 });
 
-const cognitiveTimeoutPresets = [1.5, 2.5, 5.0];
+const cognitiveTimeoutPresets = [2.5, 4.0, 5.0, 6.0];
 
 const cognitiveStrategies = [
   {
@@ -787,7 +824,7 @@ const cognitiveStrategies = [
   },
 ];
 
-const clampTimeout = (val, fallback = 2.5) => {
+const clampTimeout = (val, fallback = 5.0) => {
   const num = Number(val);
   if (!Number.isFinite(num)) return fallback;
   return Math.min(15.0, Math.max(0.2, Math.round(num * 10) / 10));
@@ -872,13 +909,16 @@ const applyServerPayload = (data) => {
   form.rag_min_score = Number(data.rag_min_score ?? 0.16);
   form.system_prompt_instruction = data.system_prompt_instruction || '';
   form.router_llm_enabled = data.router_llm_enabled !== undefined ? Boolean(data.router_llm_enabled) : true;
-  form.router_llm_timeout = clampTimeout(data.router_llm_timeout ?? 2.5, 2.5);
+  form.router_llm_timeout = clampTimeout(data.router_llm_timeout ?? 5.0, 5.0);
   form.query_rewriter_llm_enabled = data.query_rewriter_llm_enabled !== undefined ? Boolean(data.query_rewriter_llm_enabled) : true;
-  form.query_rewriter_llm_timeout = clampTimeout(data.query_rewriter_llm_timeout ?? 2.5, 2.5);
+  form.query_rewriter_llm_timeout = clampTimeout(data.query_rewriter_llm_timeout ?? 5.0, 5.0);
   form.slot_extractor_llm_enabled = data.slot_extractor_llm_enabled !== undefined ? Boolean(data.slot_extractor_llm_enabled) : true;
-  form.slot_extractor_llm_timeout = clampTimeout(data.slot_extractor_llm_timeout ?? 2.5, 2.5);
+  form.slot_extractor_llm_timeout = clampTimeout(data.slot_extractor_llm_timeout ?? 5.0, 5.0);
   form.hyde_enabled = data.hyde_enabled !== undefined ? Boolean(data.hyde_enabled) : true;
-  form.hyde_llm_timeout = clampTimeout(data.hyde_llm_timeout ?? 2.5, 2.5);
+  form.hyde_llm_timeout = clampTimeout(data.hyde_llm_timeout ?? 5.0, 5.0);
+  form.unified_cognitive_pass_enabled = data.unified_cognitive_pass_enabled !== undefined
+    ? Boolean(data.unified_cognitive_pass_enabled)
+    : true;
 
   metaInfo.api_key_configured = Boolean(data.api_key_configured);
   metaInfo.api_key_masked = data.api_key_masked || '未配置';
@@ -977,13 +1017,14 @@ const handleSave = async () => {
       rag_min_score: Number(form.rag_min_score),
       system_prompt_instruction: form.system_prompt_instruction,
       router_llm_enabled: Boolean(form.router_llm_enabled),
-      router_llm_timeout: clampTimeout(form.router_llm_timeout, 2.5),
+      router_llm_timeout: clampTimeout(form.router_llm_timeout, 5.0),
       query_rewriter_llm_enabled: Boolean(form.query_rewriter_llm_enabled),
-      query_rewriter_llm_timeout: clampTimeout(form.query_rewriter_llm_timeout, 2.5),
+      query_rewriter_llm_timeout: clampTimeout(form.query_rewriter_llm_timeout, 5.0),
       slot_extractor_llm_enabled: Boolean(form.slot_extractor_llm_enabled),
-      slot_extractor_llm_timeout: clampTimeout(form.slot_extractor_llm_timeout, 2.5),
+      slot_extractor_llm_timeout: clampTimeout(form.slot_extractor_llm_timeout, 5.0),
       hyde_enabled: Boolean(form.hyde_enabled),
-      hyde_llm_timeout: clampTimeout(form.hyde_llm_timeout, 2.5),
+      hyde_llm_timeout: clampTimeout(form.hyde_llm_timeout, 5.0),
+      unified_cognitive_pass_enabled: Boolean(form.unified_cognitive_pass_enabled),
       clear_api_key: clearApiKey.value,
     };
 
