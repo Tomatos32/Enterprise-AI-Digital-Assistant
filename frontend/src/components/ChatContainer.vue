@@ -1,20 +1,15 @@
 <template>
-  <div class="flex flex-col h-full max-w-4xl mx-auto w-full px-3 sm:px-6 py-3 sm:py-4 font-sans relative">
-    <!-- Chat Messages Scroll Container -->
+  <div class="flex flex-col h-full w-full font-sans relative bg-bg-main overflow-hidden">
+    <!-- Chat Messages Full-Bleed Scroll Canvas -->
     <main
       ref="chatBox"
       @scroll="handleScroll"
-      class="flex-1 overflow-y-auto rounded-xl bg-bg-card border border-border-subtle relative scroll-smooth overscroll-contain"
-      :class="
-        preferencesStore.chatDensity === 'compact'
-          ? 'space-y-3 p-3 sm:p-4'
-          : 'space-y-5 p-4 sm:p-6'
-      "
+      class="flex-1 min-h-0 w-full overflow-y-auto relative scroll-smooth overscroll-contain bg-bg-main"
     >
       <!-- Minimalist Empty State with Neutral Architectural DotGridBackdrop -->
       <div
         v-if="messages.length === 0"
-        class="h-full min-h-[360px] flex flex-col items-center justify-center text-center p-4 sm:p-8 relative overflow-hidden"
+        class="min-h-full w-full flex flex-col items-center justify-center text-center p-4 sm:p-8 relative overflow-hidden"
       >
         <DotGridBackdrop :gap="22" :dot-size="1" />
 
@@ -37,7 +32,7 @@
               :key="sample"
               type="button"
               @click="sendSamplePrompt(sample)"
-              class="btn-pressable px-3.5 py-2.5 text-left text-xs bg-bg-main hover:bg-bg-hover border border-border-card hover:border-border-strong text-text-secondary hover:text-text-main rounded-lg flex items-center justify-between gap-2 cursor-pointer"
+              class="btn-pressable px-3.5 py-2.5 text-left text-xs bg-bg-card hover:bg-bg-hover border border-border-card hover:border-border-strong text-text-secondary hover:text-text-main rounded-lg flex items-center justify-between gap-2 cursor-pointer"
             >
               <span class="line-clamp-1">{{ sample }}</span>
               <ArrowUpRight class="w-3.5 h-3.5 text-text-muted shrink-0" />
@@ -46,31 +41,49 @@
         </div>
       </div>
 
-      <!-- Messages List -->
-      <MessageItem
-        v-for="msg in messages"
-        :key="msg.id"
-        :message="msg"
-        @approvalAction="submitApprovalAction"
-      />
+      <!-- Messages List (Centered Column on Seamless Canvas) -->
+      <div
+        v-else
+        class="w-full max-w-4xl mx-auto px-3 sm:px-6 pt-4 sm:pt-6 pb-8 sm:pb-10"
+        :class="preferencesStore.chatDensity === 'compact' ? 'space-y-3' : 'space-y-5'"
+      >
+        <MessageItem
+          v-for="msg in messages"
+          :key="msg.id"
+          :message="msg"
+          @approvalAction="submitApprovalAction"
+        />
+      </div>
     </main>
 
-    <!-- Floating Scroll-To-Bottom Button -->
-    <transition name="popover-up">
-      <button
-        v-if="!isAtBottom && messages.length > 0"
-        type="button"
-        @click="scrollToBottomManual"
-        class="btn-secondary origin-bottom-right absolute bottom-24 sm:bottom-28 right-6 sm:right-10 z-20 px-3 py-1.5 rounded-full text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer shadow-sm"
-        title="回到底部"
-      >
-        <ArrowDown class="w-3.5 h-3.5" />
-        <span>最新消息</span>
-      </button>
-    </transition>
+    <!-- Seamless Floating Bottom Input Zone -->
+    <footer class="shrink-0 w-full relative z-20 bg-bg-main pt-2 pb-2 sm:pb-3">
+      <!-- Soft Edge Feather Over Scroll Canvas -->
+      <div
+        class="pointer-events-none absolute -top-6 left-0 right-0 h-6 bg-gradient-to-t from-bg-main to-transparent"
+        aria-hidden="true"
+      ></div>
 
-    <!-- Bottom Input Area -->
-    <footer class="mt-3 w-full">
+      <!-- Floating Scroll-To-Bottom Button -->
+      <transition name="popover-up">
+        <div
+          v-if="!isAtBottom && messages.length > 0"
+          class="pointer-events-none absolute bottom-full mb-3 left-0 right-0 z-10"
+        >
+          <div class="w-full max-w-4xl mx-auto px-3 sm:px-6 flex justify-end">
+            <button
+              type="button"
+              @click="scrollToBottomManual"
+              class="btn-secondary pointer-events-auto origin-bottom-right px-3 py-1.5 rounded-full text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer shadow-sm"
+              title="回到底部"
+            >
+              <ArrowDown class="w-3.5 h-3.5" />
+              <span>最新消息</span>
+            </button>
+          </div>
+        </div>
+      </transition>
+
       <ChatInput
         :is-streaming="isStreaming"
         :disabled="!isConnected"

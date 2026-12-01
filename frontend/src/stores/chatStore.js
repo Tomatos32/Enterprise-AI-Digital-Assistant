@@ -10,7 +10,7 @@ export const useChatStore = defineStore('chat', () => {
   const sessions = ref([]);
   const activeSessionId = ref('');
   const isOnline = ref(true);
-  const selectedMode = ref('general'); // 'general' | 'it' | 'finance' | 'hr'
+  const selectedMode = ref('general'); // Default enterprise general assistant mode
   const pendingApprovalsCount = ref(0);
   let inFlightFetch = null;
   let inFlightOwner = '';
@@ -77,7 +77,6 @@ export const useChatStore = defineStore('chat', () => {
         JSON.stringify({
           sessions: sessions.value,
           activeSessionId: activeSessionId.value,
-          selectedMode: selectedMode.value,
         })
       );
     } catch (e) {
@@ -265,6 +264,7 @@ export const useChatStore = defineStore('chat', () => {
   };
 
   const initSessions = () => {
+    selectedMode.value = 'general';
     if (!authStore.currentUsername) {
       sessions.value = [];
       activeSessionId.value = '';
@@ -277,7 +277,6 @@ export const useChatStore = defineStore('chat', () => {
         if (Array.isArray(parsed.sessions) && parsed.sessions.length > 0) {
           sessions.value = parsed.sessions;
           activeSessionId.value = parsed.activeSessionId || parsed.sessions[0].id;
-          if (parsed.selectedMode) selectedMode.value = parsed.selectedMode;
           return;
         }
       }

@@ -1,6 +1,6 @@
 <template>
   <div
-    class="w-full max-w-4xl mx-auto px-2 sm:px-4 select-none relative z-10 transition-transform duration-150 ease-out"
+    class="w-full max-w-4xl mx-auto px-3 sm:px-6 select-none relative z-20 transition-transform duration-150 ease-out"
     :style="viewportStyle"
   >
     <!-- Flagship PromptBar with @ Knowledge, / Commands, Voice Pill & Dual Theme -->

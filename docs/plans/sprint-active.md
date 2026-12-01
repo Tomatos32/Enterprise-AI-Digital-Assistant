@@ -207,6 +207,13 @@
   - [x] Checkpoint 4 [Track B]: 改造 `frontend/src/views/AdminSettingsView.vue`（5.0s 默认基准与 `[2.5, 4.0, 5.0, 6.0]` 预设、`unified_cognitive_pass_enabled` 开关）与 `frontend/src/views/AdminMonitoringView.vue`（Section 3.5 展示融合命中率、LLM 命中/回退率及知识库目录状态卡片）
   - [x] Checkpoint 5 [Track A]: 更新 `test_admin_config_rbac.py`（5.0s 默认值与融合开关校验）及受影响历史断言，新建 `backend/tests/unit/test_llm_first_cognitive_rag.py` 验证动态目录泛化召回、单次融合 HyDE 零泄露及遥测闭环；通过 `ruff` (0 errors)、`mypy` (15 modified/new `.py` files 0 errors)、定向 `pytest` (`138 passed, 0 failed`)、全仓 `pytest` (`437 passed, 0 failed`)、`vite build` (`7,923` modules, 0 errors)、`verify_frontend_dejargon.py` (`0` violations across 50 files)、OpenAPI 38 paths (`86,286` bytes, `IN_SYNC=True`)、Qdrant (`points_count=7452`) 与 Reviewer 11 维审查 (`100/100 APPROVED`)
 
+- [x] **Sprint R-07 / Issue-0066: 员工对话界面导航精简通栏重构与模糊口语跨词检索误召回根治 (`--eval`) - [100% COMPLETED · APPROVED (100/100)]**
+  - [x] CP-1 [Track A]: 移除 `Header.vue` 助手模式切换按钮及关联状态，并在 `chatStore.js` 保持 `selectedMode='general'` 干净默认值（忽略旧 `localStorage` 非 `'general'` 残留），保留会话 CRUD 与 WebSocket 通信
+  - [x] CP-2 [Track A]: 重构 `ChatContainer.vue` 与 `ChatInput.vue`（及 `ChatView.vue` `min-h-0`）为无边框通栏一体化 `--bg-main` 画布，保留 `max-w-4xl` 消息列、居中空态与 `DotGridBackdrop` 铺底、底部悬浮 `ChatInput`、双主题 WCAG 对比度与 `visualViewport` 移动端适配
+  - [x] CP-3 [Track B]: 升级 `kb_catalog.py`（`#{1,3}` H1-H3 标题提取、统一 `max_len=36` 消除 H1 重复占坑与英文括号预算压缩至 `<= 380` tokens）与 `query_rewriter.py`（扩展 `FILLER_PREFIX_RE`、泛化 `_split_clauses()` 前提+诉求单意图守卫、目录章节动态对齐 `_score_domains()` 与 Prompt 核心诉求优先级强化）
+  - [x] CP-4 [Track B]: 强化 `router_node.py` 政策问句识别与 Tier 2 安全护栏、`retriever.py`（保留 `tokenize_text()` 兼容，增加 `_tokenize_for_matching()` 停用词过滤/CJK 二元组及 `_doc_indexable_text()` 章节标题元数据匹配）与 `hyde.py` 通用 IT 入职设备配置语义
+  - [x] CP-5 [Track B]: 新增 `backend/tests/unit/test_colloquial_retrieval_recall.py`（`QdrantClient(":memory:")` + `tmp_path`），完成定向 `pytest` (`144 passed, 0 failed`)、全仓 `pytest` (`447 passed, 0 failed`)、`ruff` (0 errors)、6 文件 `mypy` (0 errors)、`vite build` (`7923` modules, 0 errors)、`verify_frontend_dejargon.py` (`50` files, 0 violations, 0 emojis) 与 Reviewer 11 维审查 (`APPROVED 100/100`)
+
 ---
 
 ## Historical Achievements (已交付稳态资产):

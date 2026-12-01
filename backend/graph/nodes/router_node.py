@@ -88,7 +88,9 @@ POLICY_INQUIRY_PHRASES = (
     "扣钱吗", "怎么算", "怎么处罚", "会怎样", "怎么办", "怎么分级",
     "响应sla", "sla是多久", "sla标准", "响应时间", "解决时间",
     "需要押金吗", "要押金吗", "可以报销吗", "能报多少", "多少钱上限",
-    "住宿标准", "差旅标准", "报销标准", "有何规定", "有什么规定",
+    "住宿标准", "差旅标准", "报销标准", "有何规定", "有什么规定", "有哪些规定",
+    "标准配置", "配发标准", "配备什么", "分配什么", "配什么", "发什么",
+    "领什么", "领哪些", "什么标准", "什么配置", "是什么标准",
     "是否允许", "是否可以", "能否", "可否", "能不能", "可以吗",
     "查询制度", "查制度", "检索制度", "制度标准", "最新标准",
 )
@@ -194,7 +196,8 @@ ENTERPRISE_KNOWLEDGE_KEYWORDS = (
     "标准", "规范", "细则", "条款", "合规", "管理办法", "门禁",
     # IT & Workstation & Asset SLA (03_IT)
     "备用机", "借用", "借机", "归还", "外借", "电脑", "笔记本", "macbook", "thinkpad",
-    "显示器", "外设", "资产", "设备", "折旧", "换新", "硬件", "配置", "vpn", "ztna",
+    "显示器", "外设", "资产", "设备", "折旧", "换新", "硬件", "配置", "标配", "配发",
+    "分配", "配备", "办公硬件", "硬件设备", "岗位", "角色", "新员工", "vpn", "ztna",
     "密码", "mfa", "权限", "开源协议", "开源代码", "商用", "密钥", "服务器", "集群",
     "故障", "sla", "p0", "p1", "p2", "p3", "p4", "响应时间", "解决时间", "押金",
     # Procurement & Purchasing (02_PROCUREMENT)
@@ -269,6 +272,12 @@ def _is_general_chat_utility(q_lower: str) -> bool:
     return True
 
 
+_STOCK_QUERY_GUARD_WORDS = (
+    "库存", "余量", "现货", "备货", "仓库", "库里",
+    "还有几台", "剩几台", "还有多少", "剩多少", "有没有货", "有货吗",
+)
+
+
 def _is_policy_inquiry(q_lower: str) -> bool:
     """Distinguishes asking about company policies/rules from requesting operational execution."""
     has_sop_noun = any(w in q_lower for w in SOP_STRONG_NOUNS)
@@ -278,6 +287,13 @@ def _is_policy_inquiry(q_lower: str) -> bool:
     # Question form about approval / SLA / leave / reimbursement rules
     if ("审批" in q_lower or "sla" in q_lower or "工单" in q_lower) and any(
         q_w in q_lower for q_w in ("怎么", "如何", "谁来", "需要谁", "多久", "多少", "什么条件", "什么标准", "是什么")
+    ):
+        return True
+    # Colloquial onboarding / role / rank entitlement & equipment allocation policy questions
+    if (
+        any(r in q_lower for r in ("入职", "新员工", "新人", "岗位", "角色", "职级", "试用期"))
+        and any(q in q_lower for q in ("什么", "哪些", "啥", "怎么", "多少", "标准", "配置", "配发", "分配", "配备"))
+        and not any(s in q_lower for s in _STOCK_QUERY_GUARD_WORDS)
     ):
         return True
     return False
@@ -636,8 +652,8 @@ def _infer_multi_turn_intent(
 _ROUTER_SYSTEM_PROMPT = """你是企业级 AI 助手的意图路由器。请根据最近对话历史和当前用户输入，输出唯一合法的 JSON 对象（禁止输出任何解释或 Markdown 之外的内容）。
 
 可选主意图 (intent):
-- "retrieve": 查询企业规章制度、SOP流程、审批权限规定、报销/差旅/休假/考勤/借用/安全/SLA标准、制度追问（如"采购超过5万需要谁审批？"、"P1工单SLA多久？"、"如果超过这个天数呢？"）。
-- "tool": 执行实时业务查询或操作——查员工电话/邮箱/部门/职级(query_employee)、查设备库存/余量(query_inventory)、创建报修/运维/网络卡顿或故障报备工单(create_ticket，如"我的网络很卡，帮我报备"、"Wi-Fi掉线帮我反馈")、发送邮件(send_email)、提交<=5000元小额采购(create_purchase)。
+- "retrieve": 查询企业规章制度、SOP流程、审批权限规定、报销/差旅/休假/考勤/借用/安全/SLA标准、入职各岗位/角色设备配发标准、制度追问（如"采购超过5万需要谁审批？"、"入职各角色会分配什么设备？"、"P1工单SLA多久？"、"如果超过这个天数呢？"）。
+- "tool": 执行实时业务查询或操作——查具体员工电话/邮箱/部门/职级(query_employee)、查仓库实时设备库存/余量/现货台数(query_inventory，仅限问库存/余量/有没有现货)、创建报修/运维/网络卡顿或故障报备工单(create_ticket，如"我的网络很卡，帮我报备"、"Wi-Fi掉线帮我反馈")、发送邮件(send_email)、提交<=5000元小额采购(create_purchase)。
 - "approval": 发起或提交大额采购审批（总金额>5000元）或明确要求发起人机协同审批申请（如"帮我买2台3500元显示器"、"那帮我提交一个吧"承接前文采购）。注意：仅询问审批规定/流程属于 "retrieve"，不是 "approval"。
 - "chat": 寒暄问候、闲聊、翻译、文本润色/摘要、编程问答等与企业制度和业务操作无关的通用对话。
 
@@ -811,6 +827,21 @@ async def _classify_with_llm(
         parsed["intent"] = "retrieve"
         parsed["secondary_intent"] = ""
         parsed["reason"] = "safety_guard_policy_over_approval"
+
+    # Safety Guard: Prevent LLM from misfiring inventory/employee lookup on general policy inquiries
+    if (
+        parsed["intent"] == "tool"
+        and parsed.get("tool_hint") in ("query_inventory", "query_employee", None)
+        and _is_policy_inquiry(q_lower)
+        and not _has_explicit_action_submission(q_lower)
+        and not any(s in q_lower for s in _STOCK_QUERY_GUARD_WORDS)
+        and not any(c in q_lower for c in ("电话", "手机", "手机号", "邮箱", "email", "工号", "联系方式"))
+    ):
+        logger.info("[RouterNode] Safety guard overrode LLM 'tool' -> 'retrieve' for policy inquiry.")
+        parsed["intent"] = "retrieve"
+        parsed["secondary_intent"] = ""
+        parsed["tool_hint"] = None
+        parsed["reason"] = "safety_guard_policy_over_tool"
 
     # Deterministic tool_hint backfill if Tier 2 LLM emitted intent="tool" with null tool_hint
     if parsed["intent"] == "tool" and not parsed.get("tool_hint"):

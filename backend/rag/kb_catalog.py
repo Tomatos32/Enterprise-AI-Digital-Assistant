@@ -27,8 +27,15 @@ DEFAULT_UPLOADED_DATA_DIR = _PROJECT_ROOT / "backend" / "data"
 
 DEFAULT_CATALOG_TOKEN_BUDGET = 380
 MAX_CATALOG_TOKEN_BUDGET = 400
-_HEADING_RE = re.compile(r"^\s*(#{1,2})\s+(.+?)\s*$")
+_HEADING_RE = re.compile(r"^\s*(#{1,3})\s+(.+?)\s*$")
 _MARKDOWN_CLEAN_RE = re.compile(r"[*`]+")
+# Strip redundant long English parenthetical translations while preserving short acronyms like (ZTNA)/(SLA)/(P/M)/(LLM)
+_ACRONYM_WITH_ENGLISH_RE = re.compile(
+    r"([（(][A-Z0-9/+]{1,8})\s+[A-Za-z][a-z]+(?:\s+[A-Za-z0-9&.,:+-]+)*([)）])"
+)
+_ENGLISH_PAREN_RE = re.compile(
+    r"\s*[（(](?=[A-Za-z0-9\s/&.,:+-]*[a-z]{2,})[A-Za-z0-9\s/&.,:+-]{8,}[)）]"
+)
 
 
 @dataclass
@@ -46,7 +53,9 @@ def _clean_label(raw: str, max_len: int = 36) -> str:
     """Normalizes headings/titles into compact single-line labels."""
     text = _MARKDOWN_CLEAN_RE.sub("", str(raw or "")).strip()
     text = text.rstrip("#").strip()
-    text = re.sub(r"\s+", " ", text)
+    text = _ACRONYM_WITH_ENGLISH_RE.sub(r"\1\2", text)
+    text = _ENGLISH_PAREN_RE.sub("", text)
+    text = re.sub(r"\s+", " ", text).strip()
     if len(text) > max_len:
         return text[:max_len].rstrip()
     return text
@@ -106,7 +115,8 @@ def _extract_doc_structure(
             continue
         level = len(match.group(1))
         heading_text = match.group(2).strip()
-        if heading_text.lower().startswith("excel sheet:"):
+        is_excel_sheet = heading_text.lower().startswith("excel sheet:")
+        if is_excel_sheet:
             heading_text = heading_text.split(":", 1)[1].strip()
             heading_text = f"Sheet:{heading_text}" if heading_text else ""
         cleaned_heading = _clean_label(heading_text, max_len=36)
@@ -114,8 +124,10 @@ def _extract_doc_structure(
             continue
         if level == 1 and first_h1 is None:
             first_h1 = cleaned_heading
-        _add_heading(cleaned_heading)
-        if len(headings) >= 10:
+        # Deduplicate H1 from headings so document title never occupies a heading slot
+        if level >= 2 or is_excel_sheet:
+            _add_heading(cleaned_heading)
+        if len(headings) >= 20:
             break
 
     section_path = meta.get("section_path") or meta.get("section_header")
@@ -125,21 +137,23 @@ def _extract_doc_structure(
 
     raw_title = meta.get("title")
     if isinstance(raw_title, str) and raw_title.strip():
-        title = _clean_label(raw_title.lstrip("#").strip(), max_len=42)
+        title = _clean_label(raw_title.lstrip("#").strip(), max_len=36)
     elif first_h1:
         title = first_h1
     else:
-        title = _clean_label(Path(filename).stem, max_len=42) or filename
+        title = _clean_label(Path(filename).stem, max_len=36) or filename
 
     # For plain text / PDF files lacking markdown headings, extract concise opening topic line
     if not headings and content.strip():
         for line in content.splitlines():
             stripped = line.strip()
-            if not stripped:
+            if not stripped or stripped.startswith(("#", ">", "---", "|")):
                 continue
             head_clause = re.split(r"[：:。！？!?]", stripped, maxsplit=1)[0].strip()
-            _add_heading(head_clause or stripped)
-            break
+            candidate_heading = _clean_label(head_clause or stripped, max_len=36)
+            if candidate_heading and candidate_heading != title:
+                _add_heading(candidate_heading)
+                break
 
     return (source_type, filename), title, category, source_type, headings
 
@@ -165,29 +179,42 @@ def _aggregate_entries(
                 title=title,
                 category=category,
                 source_type=source_type,
-                headings=filtered_headings[:8],
+                headings=filtered_headings[:20],
             )
             continue
 
         if existing.category == "GENERAL" and category != "GENERAL":
             existing.category = category
-        stem_clean = _clean_label(Path(filename).stem, max_len=42)
+        stem_clean = _clean_label(Path(filename).stem, max_len=36)
         if existing.title == stem_clean and title != stem_clean:
             existing.title = title
         seen = set(existing.headings)
         for h in doc_headings:
-            if h != existing.title and h not in seen and len(existing.headings) < 8:
+            if h != existing.title and h not in seen and len(existing.headings) < 20:
                 seen.add(h)
                 existing.headings.append(h)
 
     return list(grouped.values())
 
 
-def _format_entry_line(entry: KBCatalogEntry, max_headings: int) -> str:
+_HEADING_NUM_PREFIX_RE = re.compile(r"^\d+(?:\.\d+)*\.?\s*")
+
+
+def _format_entry_line(
+    entry: KBCatalogEntry,
+    max_headings: int,
+    max_heading_len: Optional[int] = None,
+    strip_heading_num: bool = False,
+) -> str:
     """Formats a single catalog entry compactly for prompt injection."""
     tag = f"[UPLOADED|{entry.category}]" if entry.source_type == "uploaded" else f"[{entry.category}]"
     if max_headings > 0 and entry.headings:
-        headings_str = "/".join(entry.headings[:max_headings])
+        selected = entry.headings[:max_headings]
+        if strip_heading_num:
+            selected = [_HEADING_NUM_PREFIX_RE.sub("", h) or h for h in selected]
+        if max_heading_len is not None and max_heading_len > 0:
+            selected = [h[:max_heading_len].rstrip() if len(h) > max_heading_len else h for h in selected]
+        headings_str = "/".join(selected)
         return f"- {tag} {entry.title} ({headings_str})"
     return f"- {tag} {entry.title}"
 
@@ -220,20 +247,32 @@ class KBCatalogManager:
         if not uploaded and not builtin:
             return ""
 
-        compression_levels = (
-            (4, 4),
-            (4, 3),
-            (4, 2),
-            (4, 1),
-            (4, 0),
-            (2, 0),
-            (1, 0),
-            (0, 0),
+        compression_levels: Tuple[Tuple[int, int, Optional[int], bool], ...] = (
+            (4, 4, None, False),
+            (4, 3, None, False),
+            (3, 3, None, False),
+            (4, 3, 13, True),
+            (2, 3, 13, True),
+            (4, 2, None, False),
+            (2, 2, None, False),
+            (4, 1, None, False),
+            (4, 0, None, False),
+            (2, 0, None, False),
+            (1, 0, None, False),
+            (0, 0, None, False),
         )
-        for u_headings, b_headings in compression_levels:
+        for u_headings, b_headings, b_h_len, strip_num in compression_levels:
             lines = (
                 [_format_entry_line(e, u_headings) for e in uploaded]
-                + [_format_entry_line(e, b_headings) for e in builtin]
+                + [
+                    _format_entry_line(
+                        e,
+                        b_headings,
+                        max_heading_len=b_h_len,
+                        strip_heading_num=strip_num,
+                    )
+                    for e in builtin
+                ]
             )
             candidate = "\n".join(lines)
             if estimate_token_count(candidate) <= budget:
@@ -288,6 +327,23 @@ class KBCatalogManager:
             if self._version == 0:
                 self.refresh()
             return self._render_within_budget(max_tokens=max_tokens)
+
+    def get_entries(self, lazy_load: bool = True) -> List[KBCatalogEntry]:
+        """Returns ordered copies of live catalog entries for catalog-aware query alignment."""
+        with self._lock:
+            if self._version == 0 and lazy_load:
+                self.refresh()
+            uploaded, builtin = self._ordered_entries()
+            return [
+                KBCatalogEntry(
+                    filename=e.filename,
+                    title=e.title,
+                    category=e.category,
+                    source_type=e.source_type,
+                    headings=list(e.headings),
+                )
+                for e in (uploaded + builtin)
+            ]
 
     def refresh(
         self,

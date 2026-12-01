@@ -20,7 +20,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, System
 from backend.core.config import settings
 from backend.core.llm import get_rewriter_llm
 from backend.core.metrics import record_rewrite_event
-from backend.rag.kb_catalog import get_kb_catalog_prompt
+from backend.rag.kb_catalog import get_kb_catalog_manager, get_kb_catalog_prompt
 
 logger = logging.getLogger(__name__)
 
@@ -83,14 +83,26 @@ DOMAIN_KEYWORD_WEIGHTS: Dict[str, Dict[str, float]] = {
         "标准配置电脑": 2.0,
         "标准配置": 2.2,
         "办公设备": 2.2,
+        "办公硬件": 2.2,
+        "硬件设备": 2.2,
+        "办公电脑": 2.0,
         "设备清单": 2.0,
         "设备配置": 1.8,
+        "分配设备": 2.2,
+        "设备分配": 2.2,
         "领用设备": 2.0,
         "电脑配置": 2.0,
         "新员工入职设备": 2.2,
         "配备": 2.0,
         "配发": 2.0,
+        "分配": 1.2,
         "标配": 2.0,
+        "设备": 1.6,
+        "岗位类别": 1.6,
+        "各岗位": 1.4,
+        "不同岗位": 1.4,
+        "各个角色": 1.2,
+        "各角色": 1.2,
         "ux工程师": 2.2,
         "ui/ux": 2.2,
         "ux设计师": 2.2,
@@ -104,10 +116,10 @@ DOMAIN_KEYWORD_WEIGHTS: Dict[str, Dict[str, float]] = {
         "macbook": 1.1,
         "thinkpad": 1.1,
         "笔记本": 1.1,
-        "电脑": 1.1,
-        "显示器": 1.1,
-        "外设": 1.2,
-        "硬件": 1.2,
+        "电脑": 1.4,
+        "显示器": 1.3,
+        "外设": 1.4,
+        "硬件": 1.3,
         "投影仪": 1.5,
         "p0": 1.4,
         "p1": 1.4,
@@ -136,6 +148,9 @@ DOMAIN_KEYWORD_WEIGHTS: Dict[str, Dict[str, float]] = {
         "单笔审批": 2.0,
         "审批权限": 1.8,
         "审批上限": 1.8,
+        "需要谁审批": 2.2,
+        "谁审批": 2.0,
+        "审批": 1.6,
         "固定资产": 1.8,
         "报价单": 2.0,
         "违约金": 1.8,
@@ -587,7 +602,7 @@ ELLIPSIS_FOLLOWUP_PATTERNS: Tuple[str, ...] = (
 FOLLOWUP_LEAD_RE = re.compile(r"^(那|那么|如果|要是|假如|还有|另外|顺便|再问下|再问一下|请问那|可是|但是)")
 FOLLOWUP_TAIL_RE = re.compile(r"(呢|吗|么|怎么样|怎么算|多少|多久|谁审批|怎么办)[？?！!。]*$")
 FILLER_PREFIX_RE = re.compile(
-    r"^(请问|你好|您好|嗨|麻烦问下|麻烦请问|我想了解一下|我想了解|我想问一下|我想问|帮我查一下|帮我查查|查一下|查询一下|告诉我)[，,、：:\s]*"
+    r"^(?:(?:请问一下|请问|你好|您好|嗨|麻烦问下|麻烦请问|我想了解一下|想了解一下|我想了解|我想知道|想知道|我想问一下|我想问下|想问一下|我想问|帮我查一下|帮我查查|查一下|查询一下|可以告诉我|能告诉我|告诉我)[，,、：:\s]*)+"
 )
 
 # Domain-adaptive expansion rules: (domain, trigger_keywords, expanded_search_query)
@@ -610,7 +625,7 @@ DOMAIN_FACET_EXPANSIONS: List[Tuple[str, Tuple[str, ...], str]] = [
     ("PROCUREMENT", ("验收", "到货", "固定资产", "对账", "划款"), "到货验收 固定资产标签 财务三方对账 3-Way Matching Net 30 划款"),
     ("PROCUREMENT", ("紧急采购", "绿色通道", "回扣", "反腐败"), "紧急采购 绿色通道 24小时补签 廉洁审查 反腐败 黑名单"),
     # IT (non-borrowing facets; borrowing facets handled with specialized precision)
-    ("IT", ("入职设备", "标准配置", "换新周期", "新员工", "配备", "配发", "标配", "办公设备", "设备清单", "ux", "开发机", "电脑配置"), "新员工入职设备 标准配置矩阵 MacBook ThinkPad 显示器 换新周期"),
+    ("IT", ("入职设备", "标准配置", "换新周期", "新员工", "配备", "配发", "标配", "办公设备", "设备清单", "ux", "开发机", "电脑配置", "办公硬件", "硬件设备", "分配", "设备", "电脑", "显示器", "外设", "岗位", "角色"), "新员工入职设备 标准配置矩阵 岗位类别 办公硬件 电脑 显示器 外设 换新周期"),
     ("IT", ("故障", "sla", "p0", "p1", "p2", "p3", "p4", "响应"), "IT故障分级 服务响应SLA矩阵 P0 P1 P2 P3 P4 响应时间 恢复时间"),
     ("IT", ("vpn", "ztna", "零信任", "远程"), "远程VPN ZTNA 访问规章 申请门槛 12小时 DLP IDS 审计"),
     ("IT", ("密码", "域账号", "mfa", "多因素"), "域账号 密码复杂度 12位 90天更换 MFA 动态令牌"),
@@ -643,7 +658,8 @@ _REWRITER_SYSTEM_PROMPT = """你是企业知识检索的多轮上下文 Query �
 2. 遇到代词（它、这个、那台等）或无代词省略（“那产假呢？”、“二线城市呢？”、“超了会怎样？”），必须结合历史精准补全。
 3. 跨领域复合提问时，domains 列出全部涉及领域，sub_queries 拆分为 2~4 条简洁短句。
 4. 仅在真正询问报销/住宿/交通补贴/发票时才加 FINANCE；严禁把仅作背景的“出差”改写为“差旅政策”或加入 FINANCE。
-5. 完整保留自定义文档专有名词（如 A100、GPU集群配额）。"""
+5. 完整保留自定义文档专有名词（如 A100、GPU集群配额）。
+6. 当问句包含背景限定（如“入职”“角色/岗位”“出差”）时，优先围绕用户真正索取的核心目标对象（如设备/电脑配发、备用机借用、审批节点）改写，并与【当前知识库目录摘要】中的对应章节名称对齐，禁止被背景词误导至无关领域。"""
 
 _UNIFIED_REWRITER_HYDE_SYSTEM_PROMPT = """你是企业知识检索的多轮上下文 Query 改写与假设文档生成(HyDE)认知引擎。请结合【当前知识库目录摘要】与对话历史，仅输出唯一合法 JSON，禁止输出多余解释：
 {
@@ -660,7 +676,8 @@ _UNIFIED_REWRITER_HYDE_SYSTEM_PROMPT = """你是企业知识检索的多轮上�
 2. 遇到代词（它、这个、那台等）或无代词省略（“那产假呢？”、“二线城市呢？”、“超了会怎样？”），必须结合历史精准补全。
 3. 跨领域复合提问时，domains 列出全部涉及领域，sub_queries 拆分为 2~4 条简洁短句。
 4. 仅在真正询问报销/住宿/交通补贴/发票时才加 FINANCE；严禁把仅作背景的“出差”改写为“差旅政策”或加入 FINANCE。
-5. 完整保留并对齐【当前知识库目录摘要】中的新上传文档标题、专有名词与章节术语，提升新文档检索召回。"""
+5. 完整保留并对齐【当前知识库目录摘要】中的新上传文档标题、专有名词与章节术语，提升新文档检索召回。
+6. 当问句包含背景限定（如“入职”“角色/岗位”“出差”）时，优先围绕用户真正索取的核心目标对象（如设备/电脑配发、备用机借用、审批节点）改写，并与【当前知识库目录摘要】对应二级/三级章节对齐。"""
 
 _CHITCHAT_GREETINGS = frozenset({
     "你好", "您好", "hi", "hello", "hey", "早上好", "中午好", "下午好", "晚上好",
@@ -851,11 +868,87 @@ def _parse_llm_rewriter_json(raw_text: str) -> Optional[Dict[str, Any]]:
     }
 
 
+_CATALOG_FILLER_RE = re.compile(
+    r"(?:请问一下|请问|你好|您好|我想知道|想知道|我想问下|想问一下|我想问|想了解一下|想了解|"
+    r"可以告诉我|能告诉我|告诉我|帮我查一下|帮我查查|查一下|查询一下|"
+    r"各个|各种|一般|通常|公司|企业|里面|会给|给我|的话|"
+    r"什么|哪些|啥|我们|我|你|您|的|了|吗|呢|啊|吧|嘛|么|会|给|把|被|在)"
+)
+_HEADING_NUM_RE = re.compile(r"^\d+(?:\.\d+)*\.?\s*")
+_INTERROGATIVE_CLAUSE_RE = re.compile(
+    r"(?:什么|啥|多少|几|谁|哪|怎么|如何|吗|呢|么|是否|能否|可否|可以吗|行吗)"
+)
+_PREMISE_PREFIX_RE = re.compile(
+    r"^(?:如果|假如|假设|要是|若|当|成为|入职|作为|对于|关于|针对|按照|根据|在|我|我们|员工|新员工|新人)"
+)
+
+
+def _extract_catalog_match_terms(text: str) -> set[str]:
+    """Extracts CJK bigrams and alphanumeric terms after removing conversational filler words."""
+    if not text:
+        return set()
+    cleaned = _CATALOG_FILLER_RE.sub(" ", text.lower())
+    terms: set[str] = set()
+    for token in re.findall(r"[a-z0-9]{2,}", cleaned):
+        terms.add(token)
+    for span in re.findall(r"[一-龥]{2,}", cleaned):
+        for idx in range(len(span) - 1):
+            terms.add(span[idx : idx + 2])
+    return terms
+
+
 class QueryRewriter:
     """Enterprise Hybrid Multi-Turn Query Rewriter & Multi-Domain Decomposer."""
 
     def __init__(self) -> None:
         pass
+
+    def _align_with_kb_catalog(self, query: str) -> Tuple[Dict[str, float], List[str]]:
+        """Matches query terms against live KB catalog titles and H2/H3 headings without hardcoding."""
+        q_terms = _extract_catalog_match_terms(query)
+        if not q_terms:
+            return {}, []
+
+        try:
+            entries = get_kb_catalog_manager().get_entries(lazy_load=True)
+        except Exception:
+            return {}, []
+
+        domain_boosts: Dict[str, float] = {}
+        matched_headings: List[Tuple[float, str]] = []
+
+        for entry in entries:
+            entry_best = 0.0
+            cat = str(entry.category or "").strip().upper()
+            candidates: List[str] = []
+            for h in entry.headings:
+                clean_h = _HEADING_NUM_RE.sub("", str(h or "")).strip()
+                if clean_h:
+                    candidates.append(clean_h)
+            if entry.title:
+                candidates.append(str(entry.title).strip())
+
+            for cand in candidates:
+                h_terms = _extract_catalog_match_terms(cand)
+                if not h_terms:
+                    continue
+                overlap = q_terms.intersection(h_terms)
+                if len(overlap) < 2:
+                    continue
+                score = len(overlap) * 0.95 + len(overlap) / max(2.0, len(h_terms) ** 0.5)
+                if score > entry_best:
+                    entry_best = score
+                matched_headings.append((score, cand))
+
+            if entry_best > 0.0 and cat in VALID_DOMAINS:
+                prev = domain_boosts.get(cat, 0.0)
+                capped = round(min(2.8, entry_best), 4)
+                if capped > prev:
+                    domain_boosts[cat] = capped
+
+        matched_headings.sort(key=lambda item: item[0], reverse=True)
+        top_chapters = _dedupe_preserve_order([title for _, title in matched_headings])[:2]
+        return domain_boosts, top_chapters
 
     def _score_domains(self, query: str) -> Tuple[List[str], Dict[str, float]]:
         """Computes multi-domain relevance scores and normalized soft weights without single-domain hard locks."""
@@ -879,6 +972,11 @@ class QueryRewriter:
                     score += kw_map[kw]
             if score > 0.0:
                 raw_scores[domain] = round(score, 4)
+
+        # Merge Catalog-Aware Chapter & Domain Alignment boosts
+        catalog_boosts, _ = self._align_with_kb_catalog(query)
+        for dom, boost in catalog_boosts.items():
+            raw_scores[dom] = round(raw_scores.get(dom, 0.0) + boost, 4)
 
         if not raw_scores:
             return [], {}
@@ -1090,14 +1188,16 @@ class QueryRewriter:
         clauses: List[str] = []
         conj_re = re.compile(r"(?:并且|同时|以及|另外|还有|顺便问下|并按|以及按|并)")
         if (
-            len(by_punct) >= 2
+            len(by_punct) == 2
             and not conj_re.search(cleaned)
             and not re.search(r"[。；;？?！!]", cleaned[:-1])
-            and re.match(r"^(?:如果|假如|假设|要是|若|当|成为|入职|作为)", by_punct[0])
         ):
-            # Single conditional inquiry (e.g. "如果我成为UX工程师，公司会给我配备什么设备"):
-            # keep conditional premise attached to the main inquiry rather than emitting an isolated clause.
-            return [cleaned]
+            premise_no_q = not _INTERROGATIVE_CLAUSE_RE.search(by_punct[0])
+            target_has_q = bool(_INTERROGATIVE_CLAUSE_RE.search(by_punct[1]))
+            if premise_no_q and (target_has_q or _PREMISE_PREFIX_RE.match(by_punct[0])):
+                # Single premise + main request sentence (e.g. "我入职公司的各个角色，会给我分配什么设备"):
+                # keep premise attached to the main inquiry rather than emitting an isolated bait clause.
+                return [cleaned]
         for segment in by_punct:
             parts = [p.strip() for p in conj_re.split(segment) if len(p.strip()) >= 3]
             if len(parts) > 1:
@@ -1147,6 +1247,7 @@ class QueryRewriter:
 
         # 2. Cross-domain & multi-clause decomposition
         clauses = self._split_clauses(cleaned)
+        _, matched_chapters = self._align_with_kb_catalog(cleaned)
         if len(target_domains) >= 2:
             # Ensure every matched domain gets explicit targeted sub-queries (prevents domain starvation)
             for clause in clauses:
@@ -1154,6 +1255,9 @@ class QueryRewriter:
                 if clause_domains:
                     sub_queries.append(clause)
             for dom in target_domains:
+                # Guard: when PROCUREMENT is primary (e.g. "采购办公设备"), do not emit onboarding IT matrix noise
+                if dom == "IT" and target_domains[0] == "PROCUREMENT" and not is_temp_borrow:
+                    continue
                 for rule_dom, triggers, expansion in DOMAIN_FACET_EXPANSIONS:
                     if rule_dom == dom and any(t in q_lower for t in triggers):
                         sub_queries.append(expansion)
@@ -1187,6 +1291,9 @@ class QueryRewriter:
                         sub_queries.append(clause)
             elif len(clauses) == 1 and not is_temp_borrow and len(clauses[0]) >= 4:
                 sub_queries.append(clauses[0])
+
+        if matched_chapters and not is_temp_borrow:
+            sub_queries.extend(matched_chapters)
 
         deduped = _dedupe_preserve_order(sub_queries)
         return deduped[:MAX_SUB_QUERIES] if deduped else [cleaned]

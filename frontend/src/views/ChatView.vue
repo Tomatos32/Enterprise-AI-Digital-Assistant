@@ -44,7 +44,7 @@
     </div>
 
     <!-- Mode B: Native Self-Developed Vue3 + LangGraph Chat Container -->
-    <div v-else class="w-full h-full flex flex-col relative">
+    <div v-else class="w-full h-full flex flex-col relative min-h-0">
       <div class="absolute top-3 right-4 z-20 hidden sm:flex items-center">
         <button
           type="button"
@@ -57,7 +57,7 @@
         </button>
       </div>
 
-      <ChatContainer class="flex-1" />
+      <ChatContainer class="flex-1 min-h-0" />
     </div>
   </div>
 </template>

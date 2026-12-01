@@ -38,6 +38,47 @@ def tokenize_text(text: str) -> List[str]:
     return tokens if tokens else [text.lower()]
 
 
+_CONVERSATIONAL_FILLER_RE = re.compile(
+    r"(?:请问一下|请问|你好|您好|我想知道|想知道|我想问下|想问一下|我想问|想了解一下|想了解|"
+    r"可以告诉我|能告诉我|告诉我|帮我查一下|帮我查查|查一下|查询一下|"
+    r"什么|哪些|啥|各个|各种|一般|通常|会给|给我|的话)"
+)
+_CJK_PARTICLE_STOPWORDS = frozenset("的了吗呢啊吧嘛呀么我你您他她把被在")
+
+
+def _tokenize_for_matching(text: str, filter_stopwords: bool = True) -> List[str]:
+    """Extracts CJK bigrams, filtered unigrams, and alphanumerics for BM25 & Reranker matching."""
+    if not text:
+        return []
+    cleaned = _CONVERSATIONAL_FILLER_RE.sub(" ", text.lower()) if filter_stopwords else text.lower()
+    tokens: List[str] = []
+    for part in re.findall(r"[一-龥]+|[a-z]+|\d+", cleaned):
+        if "一" <= part[0] <= "龥":
+            if len(part) >= 2:
+                for idx in range(len(part) - 1):
+                    tokens.append(part[idx : idx + 2])
+            for ch in part:
+                if not filter_stopwords or ch not in _CJK_PARTICLE_STOPWORDS:
+                    tokens.append(ch)
+        else:
+            tokens.append(part)
+    return tokens if tokens else tokenize_text(text)
+
+
+def _doc_indexable_text(doc: Document) -> str:
+    """Combines title/section heading metadata with chunk content for structural-aware matching."""
+    meta = getattr(doc, "metadata", None) or {}
+    content = str(getattr(doc, "page_content", "") or "")
+    prefix_parts: List[str] = []
+    for field in ("title", "section_path", "section_header"):
+        val = str(meta.get(field) or "").strip()
+        if val and val not in content and val not in prefix_parts:
+            prefix_parts.append(val)
+    if prefix_parts:
+        return f"{' '.join(prefix_parts)}\n{content}"
+    return content
+
+
 def _compute_token_overlap(query_tokens: Set[str], doc_tokens: Set[str]) -> float:
     """Computes blended query coverage (75%) + Jaccard similarity (25%) between token sets."""
     if not query_tokens or not doc_tokens:
@@ -77,7 +118,7 @@ class BM25Retriever:
     def build_index(self, docs: List[Document]):
         """Builds BM25 inverted index from documents."""
         self.docs = docs
-        corpus = [tokenize_text(doc.page_content) for doc in docs]
+        corpus = [_tokenize_for_matching(_doc_indexable_text(doc)) for doc in docs]
         self.bm25 = BM25Okapi(corpus)
 
     def search(
@@ -95,7 +136,7 @@ class BM25Retriever:
         if not self.bm25 or not self.docs:
             return []
 
-        query_tokens = tokenize_text(query)
+        query_tokens = _tokenize_for_matching(query)
         if not query_tokens:
             return []
 
@@ -239,12 +280,12 @@ class Reranker:
         if not docs:
             return []
 
-        query_tokens = set(tokenize_text(query))
-        hyde_tokens = set(tokenize_text(hyde_text)) if hyde_text and hyde_text.strip() else set()
+        query_tokens = set(_tokenize_for_matching(query))
+        hyde_tokens = set(_tokenize_for_matching(hyde_text)) if hyde_text and hyde_text.strip() else set()
         sub_token_sets: List[Set[str]] = []
         if sub_queries and len(sub_queries) > 1:
             for sq in sub_queries:
-                toks = set(tokenize_text(sq))
+                toks = set(_tokenize_for_matching(sq))
                 if toks:
                     sub_token_sets.append(toks)
 
@@ -253,7 +294,7 @@ class Reranker:
 
         scored_docs: List[Document] = []
         for doc in docs:
-            doc_tokens = set(tokenize_text(doc.page_content))
+            doc_tokens = set(_tokenize_for_matching(_doc_indexable_text(doc)))
             full_overlap = _compute_token_overlap(query_tokens, doc_tokens)
 
             # Sub-query aware semantic overlap prevents cross-domain token dilution
