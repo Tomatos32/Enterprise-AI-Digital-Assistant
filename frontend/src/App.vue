@@ -81,6 +81,7 @@ import UserPreferencesModal from './components/layout/UserPreferencesModal.vue';
 import { useChatStore } from './stores/chatStore';
 import { useAuthStore } from './stores/authStore';
 import { useApprovalStore } from './stores/approvalStore';
+import { useTicketStore } from './stores/ticketStore';
 import { usePreferencesStore } from './stores/preferencesStore';
 
 const route = useRoute();
@@ -88,6 +89,7 @@ const router = useRouter();
 const authStore = useAuthStore();
 const chatStore = useChatStore();
 const approvalStore = useApprovalStore();
+const ticketStore = useTicketStore();
 usePreferencesStore();
 
 const isSidebarCollapsed = ref(false);
@@ -110,6 +112,7 @@ watch(
     if (newUser === oldUser) return;
     await Promise.all([
       approvalStore.handleIdentityChange(),
+      ticketStore.handleIdentityChange(),
       chatStore.handleIdentityChange(),
     ]);
   },

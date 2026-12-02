@@ -1,6 +1,7 @@
 import { ref, watch, onMounted, onUnmounted } from 'vue';
 import { useApprovalStore } from '../stores/approvalStore';
 import { useAuthStore } from '../stores/authStore';
+import { useTicketStore } from '../stores/ticketStore';
 
 export function useChatStream(clientId = 'vue3_client_stream') {
   const authStore = useAuthStore();
@@ -257,6 +258,14 @@ export function useChatStream(clientId = 'vue3_client_stream') {
           currentMsg.isThinking = false;
           currentMsg.completed = true;
           currentMsg.isStreaming = false;
+          if (currentMsg.toolLogs && currentMsg.toolLogs.some((l) => l.tool === 'create_ticket')) {
+            try {
+              const ticketStore = useTicketStore();
+              ticketStore.fetchStats('auto');
+            } catch (e) {
+              console.warn('[ChatStream] Sync to ticketStore failed:', e);
+            }
+          }
         }
         isStreaming.value = false;
         activeNodes.value = [];
@@ -334,6 +343,7 @@ export function useChatStream(clientId = 'vue3_client_stream') {
         ...customMetadata,
         user_role: authStore.currentRole,
         department: authStore.department,
+        department_code: authStore.departmentCode,
         display_name: authStore.displayName,
       },
     };

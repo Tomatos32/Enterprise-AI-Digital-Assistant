@@ -60,7 +60,7 @@ def _auth_header_for(client: TestClient, role_or_username: str) -> dict:
 
 
 def test_login_and_identities_metadata_have_no_secrets(client):
-    """Tests standardized login fields and non-sensitive demo identity listing."""
+    """Tests standardized login fields and 9-account non-sensitive demo identity listing."""
     login_resp = client.post("/api/v1/auth/login", json={"username": "manager", "password": "manager123"})
     assert login_resp.status_code == 200
     login_data = login_resp.json()["data"]
@@ -69,12 +69,25 @@ def test_login_and_identities_metadata_have_no_secrets(client):
     assert login_data["role"] == "manager"
     assert login_data["role_label"] == "部门主管"
     assert login_data["department"] == "采购管理部"
+    assert login_data["department_code"] == "PROCUREMENT"
     assert "access_token" in login_data
 
     identities_resp = client.get("/api/v1/auth/identities")
     assert identities_resp.status_code == 200
     identities = identities_resp.json()["data"]
-    assert len(identities) == 3
+    assert len(identities) == 9
+    usernames = {item["username"] for item in identities}
+    assert usernames == {
+        "employee",
+        "emp_rd",
+        "mgr_it",
+        "mgr_hr",
+        "manager",
+        "mgr_finance",
+        "mgr_security",
+        "mgr_cs",
+        "admin",
+    }
     roles = {item["role"] for item in identities}
     assert roles == {"employee", "manager", "admin"}
     for item in identities:
@@ -82,7 +95,20 @@ def test_login_and_identities_metadata_have_no_secrets(client):
         assert "hashed_password" not in item
         assert item["display_name"]
         assert item["department"]
+        assert item["department_code"]
         assert item["role_label"]
+
+    # Switching by role="manager" preserves canonical "manager" identity (陈志远)
+    role_switch_resp = client.post("/api/v1/auth/switch-role", json={"role": "manager"})
+    assert role_switch_resp.status_code == 200
+    assert role_switch_resp.json()["data"]["username"] == "manager"
+    assert role_switch_resp.json()["data"]["department_code"] == "PROCUREMENT"
+
+    # Switching by explicit username resolves specific department manager
+    it_switch_resp = client.post("/api/v1/auth/switch-role", json={"username": "mgr_it"})
+    assert it_switch_resp.status_code == 200
+    assert it_switch_resp.json()["data"]["display_name"] == "张伟"
+    assert it_switch_resp.json()["data"]["department_code"] == "IT"
 
 
 def test_switch_role_blocked_in_production_without_mock(client, monkeypatch):
@@ -258,4 +284,91 @@ def test_headless_backward_compatibility_without_bearer_token(client):
     pending_resp = client.get("/api/v1/approval/pending")
     assert pending_resp.status_code == 200
     assert pending_resp.json()["status"] == "SUCCESS"
+
+
+def test_personal_approval_tracking_and_approver_metadata(client, monkeypatch):
+    """Tests GET /api/v1/approval/mine isolation and approver attribution persistence."""
+    db = TestingSessionLocal()
+    try:
+        db.add_all(
+            [
+                Approval(
+                    approval_id="APP-MINE-01",
+                    thread_id="thread_mine_01",
+                    item_name="MacBook Pro 16",
+                    quantity=1,
+                    unit_price=18000.0,
+                    total_price=18000.0,
+                    department="研发部",
+                    reason="核心开发工作站",
+                    status="PENDING",
+                    applicant_username="emp_rd",
+                    applicant_name="李娜",
+                    created_at=datetime.utcnow(),
+                ),
+                Approval(
+                    approval_id="APP-OTHER-02",
+                    thread_id="thread_other_02",
+                    item_name="人体工学椅",
+                    quantity=2,
+                    unit_price=4000.0,
+                    total_price=8000.0,
+                    department="人力资源部",
+                    reason="办公座椅更新",
+                    status="PENDING",
+                    applicant_username="employee",
+                    applicant_name="林小晴",
+                    created_at=datetime.utcnow(),
+                ),
+            ]
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    async def fake_graph_ainvoke(*args, **kwargs):
+        return {"status": "Resumed"}
+
+    monkeypatch.setattr(approval_api_module.graph, "ainvoke", fake_graph_ainvoke)
+
+    # Unauthenticated /approval/mine requires JWT -> 401
+    assert client.get("/api/v1/approval/mine").status_code == 401
+
+    emp_rd_headers = {"Authorization": _auth_header_for(client, "emp_rd")["Authorization"]}
+    emp_headers = {"Authorization": _auth_header_for(client, "employee")["Authorization"]}
+    mgr_headers = {"Authorization": _auth_header_for(client, "manager")["Authorization"]}
+
+    # emp_rd still receives 403 on /pending, /list, /action
+    assert client.get("/api/v1/approval/pending", headers=emp_rd_headers).status_code == 403
+    assert client.get("/api/v1/approval/list", headers=emp_rd_headers).status_code == 403
+    assert client.post(
+        "/api/v1/approval/action",
+        json={"approval_id": "APP-MINE-01", "action": "approve"},
+        headers=emp_rd_headers,
+    ).status_code == 403
+
+    # /mine isolates strictly to current user's own submissions
+    rd_mine = client.get("/api/v1/approval/mine", headers=emp_rd_headers)
+    assert rd_mine.status_code == 200
+    assert rd_mine.json()["count"] == 1
+    assert rd_mine.json()["data"][0]["approval_id"] == "APP-MINE-01"
+
+    emp_mine = client.get("/api/v1/approval/mine", headers=emp_headers)
+    assert emp_mine.status_code == 200
+    assert emp_mine.json()["count"] == 1
+    assert emp_mine.json()["data"][0]["approval_id"] == "APP-OTHER-02"
+
+    # Manager approves APP-MINE-01 with comment -> persisted for originator tracking
+    act_resp = client.post(
+        "/api/v1/approval/action",
+        json={"approval_id": "APP-MINE-01", "action": "approve", "comment": "同意研发工作站采购"},
+        headers=mgr_headers,
+    )
+    assert act_resp.status_code == 200
+
+    rd_mine_after = client.get("/api/v1/approval/mine", headers=emp_rd_headers).json()["data"][0]
+    assert rd_mine_after["status"] == "APPROVED"
+    assert rd_mine_after["approver_username"] == "manager"
+    assert rd_mine_after["approver_name"] == "陈志远"
+    assert rd_mine_after["comment"] == "同意研发工作站采购"
 

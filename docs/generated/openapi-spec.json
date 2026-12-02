@@ -1298,6 +1298,58 @@
         }
       }
     },
+    "/api/v1/approval/mine": {
+      "get": {
+        "tags": [
+          "Human-in-the-Loop Approval"
+        ],
+        "summary": "List My Approvals",
+        "description": "Lists approval requests submitted by the currently authenticated user.",
+        "operationId": "list_my_approvals_api_v1_approval_mine_get",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response List My Approvals Api V1 Approval Mine Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/approval/pending": {
       "get": {
         "tags": [
@@ -1385,6 +1437,439 @@
                   "type": "object",
                   "additionalProperties": true,
                   "title": "Response List All Approvals Api V1 Approval List Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/tickets": {
+      "get": {
+        "tags": [
+          "Service Tickets"
+        ],
+        "summary": "List Tickets",
+        "description": "Lists service tickets scoped strictly by RBAC role and department.",
+        "operationId": "list_tickets_api_v1_tickets_get",
+        "parameters": [
+          {
+            "name": "scope",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "视图范围: auto|mine|department|all",
+              "default": "auto",
+              "title": "Scope"
+            },
+            "description": "视图范围: auto|mine|department|all"
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "状态筛选",
+              "title": "Status"
+            },
+            "description": "状态筛选"
+          },
+          {
+            "name": "department",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "部门代码或名称筛选",
+              "title": "Department"
+            },
+            "description": "部门代码或名称筛选"
+          },
+          {
+            "name": "ticket_type",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "工单类型筛选",
+              "title": "Ticket Type"
+            },
+            "description": "工单类型筛选"
+          },
+          {
+            "name": "priority",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "优先级筛选 (P0-P4)",
+              "title": "Priority"
+            },
+            "description": "优先级筛选 (P0-P4)"
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "关键词搜索",
+              "title": "Q"
+            },
+            "description": "关键词搜索"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response List Tickets Api V1 Tickets Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Service Tickets"
+        ],
+        "summary": "Create Ticket Api",
+        "description": "Creates a new closed-loop service ticket bound to the authenticated applicant.",
+        "operationId": "create_ticket_api_api_v1_tickets_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TicketCreatePayload"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Create Ticket Api Api V1 Tickets Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/tickets/stats": {
+      "get": {
+        "tags": [
+          "Service Tickets"
+        ],
+        "summary": "Get Ticket Stats",
+        "description": "Returns scoped ticket counts grouped by lifecycle status and canonical department.",
+        "operationId": "get_ticket_stats_api_v1_tickets_stats_get",
+        "parameters": [
+          {
+            "name": "scope",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "统计范围: auto|mine|department|all",
+              "default": "auto",
+              "title": "Scope"
+            },
+            "description": "统计范围: auto|mine|department|all"
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Ticket Stats Api V1 Tickets Stats Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/tickets/{ticket_id}": {
+      "get": {
+        "tags": [
+          "Service Tickets"
+        ],
+        "summary": "Get Ticket Detail",
+        "description": "Retrieves a single ticket with visibility enforcement.",
+        "operationId": "get_ticket_detail_api_v1_tickets__ticket_id__get",
+        "parameters": [
+          {
+            "name": "ticket_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ticket Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Ticket Detail Api V1 Tickets  Ticket Id  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/tickets/{ticket_id}/action": {
+      "post": {
+        "tags": [
+          "Service Tickets"
+        ],
+        "summary": "Perform Ticket Action",
+        "description": "Executes a closed-loop state transition on a ticket with strict department & role RBAC.",
+        "operationId": "perform_ticket_action_api_v1_tickets__ticket_id__action_post",
+        "parameters": [
+          {
+            "name": "ticket_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ticket Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TicketActionPayload"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Perform Ticket Action Api V1 Tickets  Ticket Id  Action Post"
                 }
               }
             }
@@ -2982,6 +3467,91 @@
         "title": "StandardResponse",
         "description": "Standardized API Response Model."
       },
+      "TicketActionPayload": {
+        "properties": {
+          "action": {
+            "type": "string",
+            "title": "Action",
+            "description": "流转动作: approve|reject|start|resolve|close|reopen|cancel"
+          },
+          "comment": {
+            "type": "string",
+            "title": "Comment",
+            "description": "处理意见或验收备注",
+            "default": ""
+          },
+          "assignee_username": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assignee Username",
+            "description": "指定处理人账号"
+          }
+        },
+        "type": "object",
+        "required": [
+          "action"
+        ],
+        "title": "TicketActionPayload"
+      },
+      "TicketCreatePayload": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Title",
+            "description": "工单标题"
+          },
+          "description": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Description",
+            "description": "工单详情描述"
+          },
+          "department": {
+            "type": "string",
+            "title": "Department",
+            "description": "受理部门代码或名称",
+            "default": "IT"
+          },
+          "ticket_type": {
+            "type": "string",
+            "title": "Ticket Type",
+            "description": "工单类型",
+            "default": "GENERAL"
+          },
+          "priority": {
+            "type": "string",
+            "title": "Priority",
+            "description": "工单优先级 (P0-P4)",
+            "default": "P3"
+          },
+          "requires_approval": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requires Approval",
+            "description": "是否需要审批流转"
+          }
+        },
+        "type": "object",
+        "required": [
+          "title",
+          "description"
+        ],
+        "title": "TicketCreatePayload"
+      },
       "TicketCreateRequest": {
         "properties": {
           "title": {
@@ -3019,6 +3589,67 @@
             "title": "Department",
             "description": "受理部门",
             "default": "IT"
+          },
+          "ticket_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ticket Type",
+            "description": "工单类型",
+            "default": "GENERAL"
+          },
+          "requires_approval": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requires Approval",
+            "description": "是否需要主管审批"
+          },
+          "applicant_username": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Applicant Username",
+            "description": "申请人账号"
+          },
+          "applicant_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Applicant Name",
+            "description": "申请人姓名"
+          },
+          "applicant_department": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Applicant Department",
+            "description": "申请人所属部门"
           }
         },
         "type": "object",

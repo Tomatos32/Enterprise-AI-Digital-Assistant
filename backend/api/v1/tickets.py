@@ -1,0 +1,543 @@
+"""Closed-Loop Multi-Department Service Ticket REST API Router."""
+
+import json
+import random
+from datetime import datetime
+from typing import Any, Dict, List, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from backend.core.departments import (
+    CANONICAL_DEPARTMENTS,
+    TICKET_STATUS_LABELS,
+    build_initial_workflow_logs,
+    default_requires_approval,
+    get_department_name,
+    get_ticket_type_meta,
+    list_departments_meta,
+    list_ticket_types_meta,
+    normalize_department_code,
+    normalize_ticket_type,
+    resolve_ticket_creation_fields,
+)
+from backend.core.exceptions import PermissionDeniedError
+from backend.core.rbac import MOCK_USERS_DB, RoleEnum, UserPayload, get_optional_current_user
+from backend.db.session import get_db
+from backend.models.ticket import Ticket
+
+router = APIRouter()
+
+VALID_TICKET_ACTIONS = {"approve", "reject", "start", "resolve", "close", "reopen", "cancel"}
+MANAGER_ONLY_ACTIONS = {"approve", "reject", "start", "resolve"}
+PARTICIPANT_ACTIONS = {"close", "reopen", "cancel"}
+
+TRANSITION_TABLE: Dict[str, Dict[str, str]] = {
+    "PENDING_APPROVAL": {"approve": "APPROVED", "reject": "REJECTED", "cancel": "CANCELLED"},
+    "OPEN": {"start": "IN_PROGRESS", "resolve": "RESOLVED", "cancel": "CANCELLED"},
+    "APPROVED": {"start": "IN_PROGRESS", "resolve": "RESOLVED", "cancel": "CANCELLED"},
+    "IN_PROGRESS": {"resolve": "RESOLVED", "cancel": "CANCELLED"},
+    "REOPENED": {"start": "IN_PROGRESS", "resolve": "RESOLVED", "cancel": "CANCELLED"},
+    "RESOLVED": {"close": "CLOSED", "reopen": "REOPENED", "cancel": "CANCELLED"},
+    "CLOSED": {"reopen": "REOPENED"},
+    "REJECTED": {},
+    "CANCELLED": {},
+}
+
+ACTIVE_TICKET_STATUSES = {"PENDING_APPROVAL", "OPEN", "APPROVED", "IN_PROGRESS", "REOPENED"}
+
+
+class TicketCreatePayload(BaseModel):
+    title: str = Field(..., min_length=1, max_length=200, description="工单标题")
+    description: str = Field(..., min_length=1, description="工单详情描述")
+    department: str = Field("IT", description="受理部门代码或名称")
+    ticket_type: str = Field("GENERAL", description="工单类型")
+    priority: str = Field("P3", description="工单优先级 (P0-P4)")
+    requires_approval: Optional[bool] = Field(None, description="是否需要审批流转")
+
+
+class TicketActionPayload(BaseModel):
+    action: str = Field(..., description="流转动作: approve|reject|start|resolve|close|reopen|cancel")
+    comment: str = Field("", description="处理意见或验收备注")
+    assignee_username: Optional[str] = Field(None, description="指定处理人账号")
+
+
+def _format_dt(dt: Optional[datetime]) -> Optional[str]:
+    if dt is None:
+        return None
+    return dt.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _user_dept_code(user: UserPayload) -> str:
+    return normalize_department_code(user.department_code or user.department)
+
+
+def _is_dept_manager_for_ticket(user: Optional[UserPayload], ticket: Ticket) -> bool:
+    if user is None:
+        return True
+    if user.role == RoleEnum.ADMIN:
+        return True
+    if user.role == RoleEnum.MANAGER:
+        return _user_dept_code(user) == normalize_department_code(ticket.department)
+    return False
+
+
+def _is_applicant_for_ticket(user: Optional[UserPayload], ticket: Ticket) -> bool:
+    if user is None:
+        return True
+    return bool(ticket.applicant_username and ticket.applicant_username == user.username)
+
+
+def _can_view_ticket(user: Optional[UserPayload], ticket: Ticket) -> bool:
+    if user is None:
+        return True
+    if user.role == RoleEnum.ADMIN:
+        return True
+    if user.role == RoleEnum.MANAGER:
+        return _is_dept_manager_for_ticket(user, ticket) or _is_applicant_for_ticket(user, ticket)
+    return _is_applicant_for_ticket(user, ticket)
+
+
+def _can_perform_action(user: Optional[UserPayload], ticket: Ticket, action: str) -> bool:
+    if user is None:
+        return True
+    if user.role == RoleEnum.ADMIN:
+        return True
+    if action in MANAGER_ONLY_ACTIONS:
+        return _is_dept_manager_for_ticket(user, ticket)
+    if action in PARTICIPANT_ACTIONS:
+        return _is_dept_manager_for_ticket(user, ticket) or _is_applicant_for_ticket(user, ticket)
+    return False
+
+
+def _compute_allowed_actions(user: Optional[UserPayload], ticket: Ticket) -> List[str]:
+    status_upper = str(ticket.status or "OPEN").upper()
+    possible = list(TRANSITION_TABLE.get(status_upper, {}).keys())
+    return [act for act in possible if _can_perform_action(user, ticket, act)]
+
+
+def _parse_workflow_logs(ticket: Ticket) -> List[Dict[str, Any]]:
+    raw = getattr(ticket, "workflow_logs", None)
+    if raw:
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, list):
+                return parsed
+        except (TypeError, ValueError):
+            pass
+
+    created_str = _format_dt(ticket.created_at) or datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+    status_upper = str(ticket.status or "OPEN").upper()
+    return [
+        {
+            "action": "create",
+            "from_status": None,
+            "to_status": status_upper,
+            "actor_username": ticket.applicant_username or "system",
+            "actor_name": ticket.applicant_name or "企业员工",
+            "actor_role": "employee",
+            "comment": "工单已创建",
+            "timestamp": created_str,
+        }
+    ]
+
+
+def _serialize_ticket(ticket: Ticket, current_user: Optional[UserPayload] = None) -> Dict[str, Any]:
+    dept_code = normalize_department_code(ticket.department)
+    t_type = normalize_ticket_type(getattr(ticket, "ticket_type", None), department=dept_code)
+    type_meta = get_ticket_type_meta(t_type)
+    status_upper = str(ticket.status or "OPEN").upper()
+    req_approval_raw = getattr(ticket, "requires_approval", None)
+    req_approval = bool(req_approval_raw) if req_approval_raw is not None else default_requires_approval(t_type)
+    created_str = _format_dt(ticket.created_at) or datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+    updated_str = _format_dt(getattr(ticket, "updated_at", None)) or created_str
+
+    return {
+        "ticket_id": ticket.ticket_id,
+        "title": ticket.title,
+        "description": ticket.description,
+        "ticket_type": t_type,
+        "ticket_type_label": type_meta["label"],
+        "requires_approval": req_approval,
+        "priority": str(ticket.priority or "P3").upper(),
+        "department": dept_code,
+        "department_name": get_department_name(dept_code),
+        "status": status_upper,
+        "status_label": TICKET_STATUS_LABELS.get(status_upper, status_upper),
+        "applicant_username": ticket.applicant_username,
+        "applicant_name": ticket.applicant_name,
+        "applicant_department": ticket.applicant_department,
+        "assignee_username": ticket.assignee_username,
+        "assignee_name": ticket.assignee_name,
+        "reviewer_username": ticket.reviewer_username,
+        "reviewer_name": ticket.reviewer_name,
+        "review_comment": ticket.review_comment,
+        "resolution_note": ticket.resolution_note,
+        "response_sla": ticket.response_sla or "< 4 小时",
+        "resolution_sla": ticket.resolution_sla or "< 24 小时",
+        "action_taken": ticket.action_taken or "标准工单队列处理",
+        "workflow_logs": _parse_workflow_logs(ticket),
+        "allowed_actions": _compute_allowed_actions(current_user, ticket),
+        "approved_at": _format_dt(getattr(ticket, "approved_at", None)),
+        "started_at": _format_dt(getattr(ticket, "started_at", None)),
+        "resolved_at": _format_dt(getattr(ticket, "resolved_at", None)),
+        "closed_at": _format_dt(getattr(ticket, "closed_at", None)),
+        "created_at": created_str,
+        "updated_at": updated_str,
+    }
+
+
+def _filter_tickets_by_scope(
+    tickets: List[Ticket],
+    current_user: Optional[UserPayload],
+    scope: str,
+) -> List[Ticket]:
+    norm_scope = (scope or "auto").strip().lower()
+    if norm_scope not in ("auto", "mine", "department", "all"):
+        norm_scope = "auto"
+
+    if current_user is None:
+        return tickets
+
+    if current_user.role == RoleEnum.EMPLOYEE:
+        return [t for t in tickets if _is_applicant_for_ticket(current_user, t)]
+
+    if current_user.role == RoleEnum.MANAGER:
+        if norm_scope == "mine":
+            return [t for t in tickets if _is_applicant_for_ticket(current_user, t)]
+        if norm_scope == "department":
+            return [t for t in tickets if _is_dept_manager_for_ticket(current_user, t)]
+        return [
+            t
+            for t in tickets
+            if _is_dept_manager_for_ticket(current_user, t) or _is_applicant_for_ticket(current_user, t)
+        ]
+
+    # ADMIN role
+    if norm_scope == "mine":
+        return [t for t in tickets if _is_applicant_for_ticket(current_user, t)]
+    if norm_scope == "department":
+        admin_dept = _user_dept_code(current_user)
+        return [t for t in tickets if normalize_department_code(t.department) == admin_dept]
+    return tickets
+
+
+def _generate_unique_ticket_id(db: Session) -> str:
+    today_str = datetime.now().strftime("%Y%m%d")
+    for _ in range(10):
+        candidate = f"TICK-{today_str}-{random.randint(1000, 9999)}"
+        if db.query(Ticket.id).filter(Ticket.ticket_id == candidate).first() is None:
+            return candidate
+    return f"TICK-{today_str}-{random.randint(10000, 99999)}"
+
+
+@router.get("")
+def list_tickets(
+    scope: str = Query("auto", description="视图范围: auto|mine|department|all"),
+    status: Optional[str] = Query(None, description="状态筛选"),
+    department: Optional[str] = Query(None, description="部门代码或名称筛选"),
+    ticket_type: Optional[str] = Query(None, description="工单类型筛选"),
+    priority: Optional[str] = Query(None, description="优先级筛选 (P0-P4)"),
+    q: Optional[str] = Query(None, description="关键词搜索"),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    db: Session = Depends(get_db),
+    current_user: Optional[UserPayload] = Depends(get_optional_current_user),
+) -> Dict[str, Any]:
+    """Lists service tickets scoped strictly by RBAC role and department."""
+    all_rows = db.query(Ticket).order_by(Ticket.created_at.desc(), Ticket.id.desc()).all()
+    scoped = _filter_tickets_by_scope(all_rows, current_user, scope)
+
+    if status:
+        allowed_statuses = {s.strip().upper() for s in status.split(",") if s.strip()}
+        if allowed_statuses:
+            scoped = [t for t in scoped if str(t.status or "OPEN").upper() in allowed_statuses]
+
+    if department:
+        target_dept = normalize_department_code(department)
+        scoped = [t for t in scoped if normalize_department_code(t.department) == target_dept]
+
+    if ticket_type:
+        target_type = ticket_type.strip().upper()
+        scoped = [
+            t
+            for t in scoped
+            if normalize_ticket_type(getattr(t, "ticket_type", None), department=t.department) == target_type
+        ]
+
+    if priority:
+        target_p = priority.strip().upper()
+        scoped = [t for t in scoped if str(t.priority or "P3").upper() == target_p]
+
+    if q and q.strip():
+        kw = q.strip().lower()
+        scoped = [
+            t
+            for t in scoped
+            if kw in str(t.ticket_id or "").lower()
+            or kw in str(t.title or "").lower()
+            or kw in str(t.description or "").lower()
+            or kw in str(t.applicant_name or "").lower()
+            or kw in str(t.applicant_username or "").lower()
+        ]
+
+    total = len(scoped)
+    page = scoped[offset : offset + limit]
+    serialized = [_serialize_ticket(t, current_user) for t in page]
+
+    return {
+        "status": "SUCCESS",
+        "count": len(serialized),
+        "total": total,
+        "data": serialized,
+        "departments": list_departments_meta(),
+        "ticket_types": list_ticket_types_meta(),
+    }
+
+
+@router.get("/stats")
+def get_ticket_stats(
+    scope: str = Query("auto", description="统计范围: auto|mine|department|all"),
+    db: Session = Depends(get_db),
+    current_user: Optional[UserPayload] = Depends(get_optional_current_user),
+) -> Dict[str, Any]:
+    """Returns scoped ticket counts grouped by lifecycle status and canonical department."""
+    all_rows = db.query(Ticket).order_by(Ticket.created_at.desc(), Ticket.id.desc()).all()
+    scoped = _filter_tickets_by_scope(all_rows, current_user, scope)
+
+    counts: Dict[str, int] = {
+        "PENDING_APPROVAL": 0,
+        "OPEN": 0,
+        "APPROVED": 0,
+        "IN_PROGRESS": 0,
+        "REOPENED": 0,
+        "RESOLVED": 0,
+        "CLOSED": 0,
+        "REJECTED": 0,
+        "CANCELLED": 0,
+    }
+    by_department: Dict[str, int] = {code: 0 for code in CANONICAL_DEPARTMENTS}
+
+    for t in scoped:
+        st = str(t.status or "OPEN").upper()
+        if st in counts:
+            counts[st] += 1
+        elif st in ("DONE", "COMPLETED"):
+            counts["CLOSED"] += 1
+        dept_code = normalize_department_code(t.department)
+        if dept_code in by_department:
+            by_department[dept_code] += 1
+
+    active_count = sum(counts[s] for s in ACTIVE_TICKET_STATUSES)
+
+    return {
+        "status": "SUCCESS",
+        "data": {
+            "total": len(scoped),
+            "pending_approval": counts["PENDING_APPROVAL"],
+            "open": counts["OPEN"],
+            "approved": counts["APPROVED"],
+            "in_progress": counts["IN_PROGRESS"],
+            "reopened": counts["REOPENED"],
+            "resolved": counts["RESOLVED"],
+            "closed": counts["CLOSED"],
+            "rejected": counts["REJECTED"],
+            "cancelled": counts["CANCELLED"],
+            "active_count": active_count,
+            "by_department": by_department,
+        },
+    }
+
+
+@router.get("/{ticket_id}")
+def get_ticket_detail(
+    ticket_id: str,
+    db: Session = Depends(get_db),
+    current_user: Optional[UserPayload] = Depends(get_optional_current_user),
+) -> Dict[str, Any]:
+    """Retrieves a single ticket with visibility enforcement."""
+    ticket = db.query(Ticket).filter(Ticket.ticket_id == ticket_id).first()
+    if not ticket:
+        raise HTTPException(status_code=404, detail=f"未找到工单 '{ticket_id}'")
+    if not _can_view_ticket(current_user, ticket):
+        raise PermissionDeniedError("当前身份无权查看该工单详情")
+
+    return {"status": "SUCCESS", "data": _serialize_ticket(ticket, current_user)}
+
+
+@router.post("")
+def create_ticket_api(
+    req: TicketCreatePayload,
+    db: Session = Depends(get_db),
+    current_user: Optional[UserPayload] = Depends(get_optional_current_user),
+) -> Dict[str, Any]:
+    """Creates a new closed-loop service ticket bound to the authenticated applicant."""
+    clean_title = req.title.strip()
+    clean_desc = req.description.strip()
+    if not clean_title or not clean_desc:
+        raise HTTPException(status_code=400, detail="工单标题和详细描述不能为空")
+
+    p_code, dept_code, t_type, req_app, initial_status, sla = resolve_ticket_creation_fields(
+        priority=req.priority,
+        department=req.department,
+        ticket_type=req.ticket_type,
+        requires_approval=req.requires_approval,
+    )
+
+    now_utc = datetime.utcnow()
+    ticket_id = _generate_unique_ticket_id(db)
+
+    if current_user is not None:
+        applicant_username: Optional[str] = current_user.username
+        applicant_name: Optional[str] = current_user.display_name or current_user.username
+        applicant_dept: Optional[str] = current_user.department
+        actor_role = current_user.role.value
+    else:
+        applicant_username = None
+        applicant_name = "系统提交"
+        applicant_dept = None
+        actor_role = "system"
+
+    workflow_logs = build_initial_workflow_logs(
+        initial_status=initial_status,
+        department_code=dept_code,
+        ticket_type=t_type,
+        actor_username=applicant_username or "system",
+        actor_name=applicant_name,
+        actor_role=actor_role,
+        created_at=now_utc,
+    )
+
+    t_obj = Ticket(
+        ticket_id=ticket_id,
+        title=clean_title,
+        description=clean_desc,
+        ticket_type=t_type,
+        requires_approval=req_app,
+        priority=p_code,
+        department=dept_code,
+        status=initial_status,
+        applicant_username=applicant_username,
+        applicant_name=applicant_name,
+        applicant_department=applicant_dept,
+        workflow_logs=workflow_logs,
+        response_sla=sla["response_sla"],
+        resolution_sla=sla["resolution_sla"],
+        action_taken=sla["action"],
+        created_at=now_utc,
+        updated_at=now_utc,
+    )
+    db.add(t_obj)
+    db.commit()
+    db.refresh(t_obj)
+
+    return {"status": "SUCCESS", "data": _serialize_ticket(t_obj, current_user)}
+
+
+@router.post("/{ticket_id}/action")
+def perform_ticket_action(
+    ticket_id: str,
+    req: TicketActionPayload,
+    db: Session = Depends(get_db),
+    current_user: Optional[UserPayload] = Depends(get_optional_current_user),
+) -> Dict[str, Any]:
+    """Executes a closed-loop state transition on a ticket with strict department & role RBAC."""
+    action = req.action.strip().lower()
+    if action not in VALID_TICKET_ACTIONS:
+        raise HTTPException(status_code=400, detail=f"不支持的工单动作 '{req.action}'")
+
+    ticket = db.query(Ticket).filter(Ticket.ticket_id == ticket_id).first()
+    if not ticket:
+        raise HTTPException(status_code=404, detail=f"未找到工单 '{ticket_id}'")
+
+    if not _can_perform_action(current_user, ticket, action):
+        raise PermissionDeniedError("当前身份无权对该工单执行此操作，请确认部门归口与角色权限")
+
+    prev_status = str(ticket.status or "OPEN").upper()
+    next_status = TRANSITION_TABLE.get(prev_status, {}).get(action)
+    if not next_status:
+        raise HTTPException(
+            status_code=400,
+            detail=f"工单当前处于 '{prev_status}' 状态，无法执行 '{action}' 操作",
+        )
+
+    now_utc = datetime.utcnow()
+    comment = (req.comment or "").strip()
+    actor_username = current_user.username if current_user else "system"
+    actor_name = (current_user.display_name or current_user.username) if current_user else "系统管理员"
+    actor_role = current_user.role.value if current_user else "admin"
+
+    if action == "approve":
+        ticket.reviewer_username = actor_username
+        ticket.reviewer_name = actor_name
+        ticket.review_comment = comment or "审批通过，准予流转处理"
+        ticket.approved_at = now_utc
+    elif action == "reject":
+        ticket.reviewer_username = actor_username
+        ticket.reviewer_name = actor_name
+        ticket.review_comment = comment or "主管审核驳回"
+    elif action == "start":
+        if req.assignee_username:
+            assignee_key = req.assignee_username.strip()
+            seed_assignee = MOCK_USERS_DB.get(assignee_key, {})
+            ticket.assignee_username = assignee_key
+            ticket.assignee_name = str(seed_assignee.get("display_name") or assignee_key)
+        elif not ticket.assignee_username:
+            ticket.assignee_username = actor_username
+            ticket.assignee_name = actor_name
+        ticket.started_at = now_utc
+    elif action == "resolve":
+        if req.assignee_username:
+            assignee_key = req.assignee_username.strip()
+            seed_assignee = MOCK_USERS_DB.get(assignee_key, {})
+            ticket.assignee_username = assignee_key
+            ticket.assignee_name = str(seed_assignee.get("display_name") or assignee_key)
+        elif not ticket.assignee_username:
+            ticket.assignee_username = actor_username
+            ticket.assignee_name = actor_name
+        ticket.resolution_note = comment or ticket.resolution_note or "问题已处理完成，请申请人确认关闭"
+        ticket.resolved_at = now_utc
+    elif action == "close":
+        ticket.closed_at = now_utc
+    elif action == "reopen":
+        ticket.closed_at = None
+
+    logs = _parse_workflow_logs(ticket)
+    default_comments = {
+        "approve": "审批通过",
+        "reject": "审批驳回",
+        "start": "开始受理处置",
+        "resolve": "处理完成，待确认关闭",
+        "close": "申请人确认并关闭工单",
+        "reopen": "退回重开处置",
+        "cancel": "取消工单",
+    }
+    logs.append(
+        {
+            "action": action,
+            "from_status": prev_status,
+            "to_status": next_status,
+            "actor_username": actor_username,
+            "actor_name": actor_name,
+            "actor_role": actor_role,
+            "comment": comment or default_comments.get(action, action),
+            "timestamp": now_utc.strftime("%Y-%m-%d %H:%M:%S"),
+        }
+    )
+
+    ticket.status = next_status
+    ticket.workflow_logs = json.dumps(logs, ensure_ascii=False)
+    ticket.updated_at = now_utc
+
+    db.commit()
+    db.refresh(ticket)
+
+    return {
+        "status": "SUCCESS",
+        "ticket_id": ticket.ticket_id,
+        "action": action,
+        "previous_status": prev_status,
+        "current_status": next_status,
+        "data": _serialize_ticket(ticket, current_user),
+    }

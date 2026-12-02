@@ -36,6 +36,17 @@ const routes = [
     },
   },
   {
+    path: '/tickets',
+    name: 'Tickets',
+    component: () => import('../views/TicketCenterView.vue'),
+    meta: {
+      title: '工单协同中心 - 企业数字员工',
+      navLabel: '工单协同中心',
+      requiresAuth: true,
+      roles: ['employee', 'manager', 'admin'],
+    },
+  },
+  {
     path: '/knowledge',
     name: 'Knowledge',
     component: () => import('../views/KnowledgeView.vue'),

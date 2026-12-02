@@ -10,6 +10,24 @@ const ROLE_LABEL_MAP = {
   admin: '系统管理员',
 };
 
+const ROLE_GROUP_META = [
+  { key: 'employee', label: '普通员工' },
+  { key: 'manager', label: '业务部门主管' },
+  { key: 'admin', label: '系统管理员' },
+];
+
+const inferDepartmentCode = (dept) => {
+  const text = String(dept || '').trim();
+  if (!text) return 'IT';
+  if (text.includes('研发')) return 'RD';
+  if (text.includes('人事') || text.includes('行政') || text.includes('HR')) return 'HR';
+  if (text.includes('采购')) return 'PROCUREMENT';
+  if (text.includes('财务')) return 'FINANCE';
+  if (text.includes('安全') || text.includes('合规')) return 'SECURITY';
+  if (text.includes('客户') || text.includes('售后') || text.includes('客服')) return 'CS';
+  return 'IT';
+};
+
 const FALLBACK_DEMO_IDENTITIES = [
   {
     username: 'employee',
@@ -17,6 +35,31 @@ const FALLBACK_DEMO_IDENTITIES = [
     role: 'employee',
     role_label: '普通员工',
     department: '人力资源部',
+    department_code: 'HR',
+  },
+  {
+    username: 'emp_rd',
+    display_name: '李娜',
+    role: 'employee',
+    role_label: '普通员工',
+    department: '研发部',
+    department_code: 'RD',
+  },
+  {
+    username: 'mgr_it',
+    display_name: '张伟',
+    role: 'manager',
+    role_label: 'IT运维主管',
+    department: 'IT运维部',
+    department_code: 'IT',
+  },
+  {
+    username: 'mgr_hr',
+    display_name: '赵敏',
+    role: 'manager',
+    role_label: '行政人事主管',
+    department: '行政人事部',
+    department_code: 'HR',
   },
   {
     username: 'manager',
@@ -24,6 +67,31 @@ const FALLBACK_DEMO_IDENTITIES = [
     role: 'manager',
     role_label: '部门主管',
     department: '采购管理部',
+    department_code: 'PROCUREMENT',
+  },
+  {
+    username: 'mgr_finance',
+    display_name: '陈明',
+    role: 'manager',
+    role_label: '财务主管',
+    department: '财务部',
+    department_code: 'FINANCE',
+  },
+  {
+    username: 'mgr_security',
+    display_name: '陆沉',
+    role: 'manager',
+    role_label: '信息安全主管',
+    department: '信息安全与合规部',
+    department_code: 'SECURITY',
+  },
+  {
+    username: 'mgr_cs',
+    display_name: '苏晴',
+    role: 'manager',
+    role_label: '客户服务主管',
+    department: '客户服务部',
+    department_code: 'CS',
   },
   {
     username: 'admin',
@@ -31,6 +99,7 @@ const FALLBACK_DEMO_IDENTITIES = [
     role: 'admin',
     role_label: '系统管理员',
     department: 'IT 系统管理部',
+    department_code: 'IT',
   },
 ];
 
@@ -83,6 +152,15 @@ export const useAuthStore = defineStore('auth', () => {
   const currentUsername = computed(() => user.value?.username || '');
   const displayName = computed(() => user.value?.display_name || user.value?.username || '未登录访客');
   const department = computed(() => user.value?.department || '综合事务部');
+  const departmentCode = computed(
+    () => user.value?.department_code || inferDepartmentCode(user.value?.department)
+  );
+  const groupedDemoIdentities = computed(() =>
+    ROLE_GROUP_META.map((group) => ({
+      ...group,
+      items: demoIdentities.value.filter((item) => item.role === group.key),
+    })).filter((group) => group.items.length > 0)
+  );
   const roleLabel = computed(
     () => user.value?.role_label || ROLE_LABEL_MAP[currentRole.value] || '普通员工'
   );
@@ -123,6 +201,7 @@ export const useAuthStore = defineStore('auth', () => {
       role: payload.role,
       role_label: payload.role_label || ROLE_LABEL_MAP[payload.role] || payload.role,
       department: payload.department || '综合事务部',
+      department_code: payload.department_code || inferDepartmentCode(payload.department),
     };
     try {
       localStorage.removeItem(EXPLICIT_LOGOUT_KEY);
@@ -231,6 +310,7 @@ export const useAuthStore = defineStore('auth', () => {
           role_label:
             json.data.role_label || ROLE_LABEL_MAP[json.data.role] || json.data.role,
           department: json.data.department || '综合事务部',
+          department_code: json.data.department_code || inferDepartmentCode(json.data.department),
         };
         persistAuth();
         return true;
@@ -315,6 +395,8 @@ export const useAuthStore = defineStore('auth', () => {
     currentUsername,
     displayName,
     department,
+    departmentCode,
+    groupedDemoIdentities,
     roleLabel,
     avatarInitial,
     canApprove,

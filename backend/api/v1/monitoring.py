@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 import backend.tools.impl  # noqa: F401  # Ensure all built-in tools are registered in ToolRegistry
 from backend.api.v1.mock.oa_mock import SLA_METRICS
+from backend.core.departments import get_department_name, normalize_department_code, normalize_ticket_type
 from backend.core.exceptions import StandardResponse
 from backend.core.knowledge_ledger import list_task_records
 from backend.core.llm import get_llm_info
@@ -47,7 +48,7 @@ PRIORITY_META: Dict[str, Dict[str, Any]] = {
     "P4": {"label": "咨询", "limit_minutes": 2880},
 }
 ACTIVE_TASK_STATUSES = {"PENDING", "PROGRESS", "STARTED", "RETRY"}
-CLOSED_TICKET_STATUSES = {"RESOLVED", "CLOSED", "DONE", "COMPLETED"}
+CLOSED_TICKET_STATUSES = {"RESOLVED", "CLOSED", "DONE", "COMPLETED", "REJECTED", "CANCELLED"}
 
 
 def _collect_prometheus_snapshot(audit_limit: int) -> Dict[str, Any]:
@@ -311,13 +312,20 @@ def _collect_business_and_sla_stats(db: Session, ticket_limit: int) -> Dict[str,
 
         if idx < ticket_limit:
             sla_baseline = SLA_METRICS.get(p_code, SLA_METRICS["P3"])
+            dept_code = normalize_department_code(t.department)
+            t_type = normalize_ticket_type(getattr(t, "ticket_type", None), department=dept_code)
             recent_tickets.append(
                 {
                     "ticket_id": t.ticket_id,
                     "title": t.title,
+                    "ticket_type": t_type,
+                    "requires_approval": bool(getattr(t, "requires_approval", False)),
                     "priority": p_code,
-                    "department": t.department,
+                    "department": dept_code,
+                    "department_name": get_department_name(dept_code),
                     "status": status_upper,
+                    "applicant_name": getattr(t, "applicant_name", None) or getattr(t, "applicant_username", None),
+                    "assignee_name": getattr(t, "assignee_name", None) or getattr(t, "assignee_username", None),
                     "response_sla": t.response_sla or sla_baseline["response_sla"],
                     "resolution_sla": t.resolution_sla or sla_baseline["resolution_sla"],
                     "action_taken": t.action_taken or sla_baseline["action"],

@@ -55,23 +55,40 @@ erDiagram
     }
 
     tickets {
-        bigint ticket_id PK
+        int id PK
+        varchar ticket_id UK
         varchar title
         text description
+        varchar ticket_type
+        boolean requires_approval
+        varchar priority
+        varchar department
         varchar status
-        bigint creator_id FK
-        bigint assignee_id FK
+        varchar applicant_username
+        varchar assignee_username
+        varchar reviewer_username
+        text workflow_logs
+        datetime approved_at
+        datetime started_at
+        datetime resolved_at
+        datetime closed_at
         datetime created_at
         datetime updated_at
     }
 
     approvals {
-        bigint approval_id PK
-        bigint ticket_id FK
-        bigint reviewer_id FK
+        int id PK
+        varchar approval_id UK
+        varchar thread_id
+        varchar purchase_id
+        varchar item_name
+        int quantity
+        float total_price
+        varchar department
         varchar status
-        text comments
-        varchar langgraph_thread_id
+        varchar applicant_username
+        varchar approver_username
+        varchar comment
         datetime created_at
         datetime updated_at
     }
@@ -204,71 +221,136 @@ CREATE TABLE `chat_messages` (
 
 ---
 
-#### 2.2.4 企业工单表 (`tickets`)
-记录由 Agent 协助用户创建的待办事项。
+#### 2.2.4 企业闭环服务工单表 (`tickets`)
+记录由 Agent 对话工具或工单协同中心 (`/tickets`) 创建并流转的多部门闭环工单实体（对应 `backend/models/ticket.py` `Ticket` ORM，共 28 列）。
 
 | 字段名 | 数据类型 | 约束 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- | :--- |
-| `ticket_id` | `BIGINT` | PRIMARY KEY, AUTO_INCREMENT | - | 工单自增唯一主键 |
-| `title` | `VARCHAR(128)` | NOT NULL | - | 工单标题 |
+| `id` | `INTEGER` | PRIMARY KEY, AUTO_INCREMENT | - | 内部自增主键 |
+| `ticket_id` | `VARCHAR(50)` | UNIQUE, INDEX, NOT NULL | - | 工单业务编号 (`TICK-YYYYMMDD-NNNN`) |
+| `title` | `VARCHAR(200)` | NOT NULL | - | 工单标题 |
 | `description` | `TEXT` | NOT NULL | - | 工单详细描述 |
-| `status` | `VARCHAR(32)` | NOT NULL | 'PENDING' | 状态: `PENDING`, `APPROVED`, `PROCESSING`, `CLOSED` |
-| `creator_id` | `BIGINT` | FOREIGN KEY | - | 创建者用户 ID |
-| `assignee_id` | `BIGINT` | FOREIGN KEY, NULL | NULL | 被分配的审批人/处理人 ID |
+| `ticket_type` | `VARCHAR(50)` | - | `'GENERAL'` | 类型：`ASSET_LOAN`, `REPAIR`, `HR_SERVICE`, `FINANCE_REQUEST`, `SECURITY_REVIEW`, `CS_SUPPORT`, `PROCUREMENT_SERVICE`, `GENERAL` |
+| `requires_approval` | `BOOLEAN` | - | `0` (`False`) | 是否需要主管审批前置流转 |
+| `priority` | `VARCHAR(20)` | - | `'P3'` | 优先级：`P0` ~ `P4` |
+| `department` | `VARCHAR(50)` | - | `'IT'` | 规范受理部门代码：`IT`, `HR`, `PROCUREMENT`, `FINANCE`, `SECURITY`, `CS` |
+| `status` | `VARCHAR(30)` | - | `'OPEN'` | 状态：`PENDING_APPROVAL`, `OPEN`, `APPROVED`, `REJECTED`, `IN_PROGRESS`, `RESOLVED`, `CLOSED`, `REOPENED`, `CANCELLED` |
+| `applicant_username` | `VARCHAR(64)` | INDEX, NULL | `NULL` | 申请人账号（归属与 RBAC 隔离键） |
+| `applicant_name` | `VARCHAR(100)` | NULL | `NULL` | 申请人显示姓名 |
+| `applicant_department` | `VARCHAR(100)` | NULL | `NULL` | 申请人所属部门 |
+| `assignee_username` | `VARCHAR(64)` | NULL | `NULL` | 当前受理/处理人账号 |
+| `assignee_name` | `VARCHAR(100)` | NULL | `NULL` | 当前受理/处理人姓名 |
+| `reviewer_username` | `VARCHAR(64)` | NULL | `NULL` | 主管审批人账号 |
+| `reviewer_name` | `VARCHAR(100)` | NULL | `NULL` | 主管审批人姓名 |
+| `review_comment` | `TEXT` | NULL | `NULL` | 主管审批/驳回批注 |
+| `resolution_note` | `TEXT` | NULL | `NULL` | 解决说明 / 处置结果备注 |
+| `workflow_logs` | `TEXT` | NULL | `NULL` | JSON 数组格式全生命周期审计轨迹 |
+| `response_sla` | `VARCHAR(50)` | NULL | `NULL` | 响应 SLA 目标（如 `< 1 小时`） |
+| `resolution_sla` | `VARCHAR(50)` | NULL | `NULL` | 解决 SLA 目标（如 `< 8 小时`） |
+| `action_taken` | `VARCHAR(200)` | NULL | `NULL` | SLA 处置队列动作说明 |
+| `approved_at` | `DATETIME` | NULL | `NULL` | 主管审批通过时间戳 |
+| `started_at` | `DATETIME` | NULL | `NULL` | 开始受理处置时间戳 |
+| `resolved_at` | `DATETIME` | NULL | `NULL` | 标记已解决时间戳 |
+| `closed_at` | `DATETIME` | NULL | `NULL` | 确认关闭时间戳（重开时置空） |
 | `created_at` | `DATETIME` | NOT NULL | CURRENT_TIMESTAMP | 创建时间 |
-| `updated_at` | `DATETIME` | NOT NULL | CURRENT_TIMESTAMP | 修改时间 |
+| `updated_at` | `DATETIME` | NULL | CURRENT_TIMESTAMP | 最近更新时间戳 |
 
 **SQL 定义：**
 ```sql
 CREATE TABLE `tickets` (
-    `ticket_id` BIGINT AUTO_INCREMENT COMMENT '工单ID',
-    `title` VARCHAR(128) NOT NULL COMMENT '工单标题',
+    `id` INT AUTO_INCREMENT COMMENT '内部主键',
+    `ticket_id` VARCHAR(50) NOT NULL COMMENT '工单业务编号',
+    `title` VARCHAR(200) NOT NULL COMMENT '工单标题',
     `description` TEXT NOT NULL COMMENT '工单描述',
-    `status` VARCHAR(32) NOT NULL DEFAULT 'PENDING' COMMENT 'PENDING, APPROVED, PROCESSING, CLOSED',
-    `creator_id` BIGINT NOT NULL COMMENT '发起人ID',
-    `assignee_id` BIGINT DEFAULT NULL COMMENT '负责人ID',
+    `ticket_type` VARCHAR(50) DEFAULT 'GENERAL' COMMENT '工单类型',
+    `requires_approval` BOOLEAN DEFAULT 0 COMMENT '是否需要主管审批',
+    `priority` VARCHAR(20) DEFAULT 'P3' COMMENT '优先级 P0-P4',
+    `department` VARCHAR(50) DEFAULT 'IT' COMMENT '规范受理部门代码',
+    `status` VARCHAR(30) DEFAULT 'OPEN' COMMENT '闭环状态机状态',
+    `applicant_username` VARCHAR(64) DEFAULT NULL COMMENT '申请人账号',
+    `applicant_name` VARCHAR(100) DEFAULT NULL COMMENT '申请人姓名',
+    `applicant_department` VARCHAR(100) DEFAULT NULL COMMENT '申请人部门',
+    `assignee_username` VARCHAR(64) DEFAULT NULL COMMENT '处理人账号',
+    `assignee_name` VARCHAR(100) DEFAULT NULL COMMENT '处理人姓名',
+    `reviewer_username` VARCHAR(64) DEFAULT NULL COMMENT '审批人账号',
+    `reviewer_name` VARCHAR(100) DEFAULT NULL COMMENT '审批人姓名',
+    `review_comment` TEXT DEFAULT NULL COMMENT '审批批注',
+    `resolution_note` TEXT DEFAULT NULL COMMENT '解决备注',
+    `workflow_logs` TEXT DEFAULT NULL COMMENT 'JSON 闭环流转审计日志',
+    `response_sla` VARCHAR(50) DEFAULT NULL COMMENT '响应SLA',
+    `resolution_sla` VARCHAR(50) DEFAULT NULL COMMENT '解决SLA',
+    `action_taken` VARCHAR(200) DEFAULT NULL COMMENT 'SLA处置动作',
+    `approved_at` DATETIME DEFAULT NULL COMMENT '审批时间',
+    `started_at` DATETIME DEFAULT NULL COMMENT '开始受理时间',
+    `resolved_at` DATETIME DEFAULT NULL COMMENT '解决时间',
+    `closed_at` DATETIME DEFAULT NULL COMMENT '关闭时间',
     `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
-    `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '修改时间',
-    PRIMARY KEY (`ticket_id`),
-    INDEX `idx_ticket_status` (`status`),
-    CONSTRAINT `fk_tickets_creator` FOREIGN KEY (`creator_id`) REFERENCES `users` (`id`),
-    CONSTRAINT `fk_tickets_assignee` FOREIGN KEY (`assignee_id`) REFERENCES `users` (`id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='企业业务工单表';
+    `updated_at` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_tickets_ticket_id` (`ticket_id`),
+    INDEX `idx_tickets_applicant` (`applicant_username`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='企业闭环服务工单表';
 ```
 
 ---
 
 #### 2.2.5 审批表 (`approvals`)
-针对关键敏感工具调用的中途拦截与审批流实体。
+针对大额采购等关键敏感工具调用的人机协同拦截与审批流水实体（对应 `backend/models/approval.py` `Approval` ORM，共 18 列）。
 
 | 字段名 | 数据类型 | 约束 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- | :--- |
-| `approval_id` | `BIGINT` | PRIMARY KEY, AUTO_INCREMENT | - | 审批单 ID |
-| `ticket_id` | `BIGINT` | FOREIGN KEY | - | 关联工单 ID |
-| `reviewer_id` | `BIGINT` | FOREIGN KEY | - | 主管/审批人 ID |
-| `status` | `VARCHAR(32)` | NOT NULL | 'PENDING' | 状态: `PENDING`, `APPROVED`, `REJECTED` |
-| `comments` | `TEXT` | NULL | - | 审批评语 / 驳回理由 |
-| `langgraph_thread_id` | `VARCHAR(128)` | NOT NULL | - | 当审批完成后唤醒状态机所需的 Thread ID |
+| `id` | `INTEGER` | PRIMARY KEY, AUTO_INCREMENT | - | 内部自增主键 |
+| `approval_id` | `VARCHAR(50)` | UNIQUE, INDEX, NOT NULL | - | 审批单唯一编号 (`APP-YYYYMMDD-NNNN`) |
+| `thread_id` | `VARCHAR(100)` | INDEX, NOT NULL | - | LangGraph 中途唤醒 Thread ID |
+| `purchase_id` | `VARCHAR(50)` | NULL | `NULL` | 关联采购订单号 |
+| `item_name` | `VARCHAR(100)` | NOT NULL | - | 采购物料名称 |
+| `quantity` | `INTEGER` | NOT NULL | - | 采购数量 |
+| `unit_price` | `FLOAT` | NOT NULL | - | 单价 |
+| `total_price` | `FLOAT` | NOT NULL | - | 总价 |
+| `department` | `VARCHAR(100)` | NOT NULL | - | 归口部门 |
+| `reason` | `VARCHAR(200)` | NULL | `NULL` | 申请事由 |
+| `status` | `VARCHAR(50)` | NOT NULL | `'PENDING'` | 状态：`PENDING`, `APPROVED`, `REJECTED` |
+| `applicant_username` | `VARCHAR(64)` | INDEX, NULL | `NULL` | 申请人账号（支撑 `GET /api/v1/approval/mine`） |
+| `applicant_name` | `VARCHAR(100)` | NULL | `NULL` | 申请人姓名 |
+| `approver_username` | `VARCHAR(64)` | NULL | `NULL` | 审批主管账号 |
+| `approver_name` | `VARCHAR(100)` | NULL | `NULL` | 审批主管姓名 |
+| `comment` | `VARCHAR(500)` | NULL | `NULL` | 主管审批批注 / 驳回原因 |
 | `created_at` | `DATETIME` | NOT NULL | CURRENT_TIMESTAMP | 创建时间 |
-| `updated_at` | `DATETIME` | NOT NULL | CURRENT_TIMESTAMP | 审批处理时间 |
+| `updated_at` | `DATETIME` | NULL | CURRENT_TIMESTAMP | 审批处理时间 |
 
 **SQL 定义：**
 ```sql
 CREATE TABLE `approvals` (
-    `approval_id` BIGINT AUTO_INCREMENT COMMENT '审批ID',
-    `ticket_id` BIGINT NOT NULL COMMENT '关联工单ID',
-    `reviewer_id` BIGINT NOT NULL COMMENT '主管/审核人ID',
-    `status` VARCHAR(32) NOT NULL DEFAULT 'PENDING' COMMENT 'PENDING, APPROVED, REJECTED',
-    `comments` TEXT DEFAULT NULL COMMENT '审核批注/驳回意见',
-    `langgraph_thread_id` VARCHAR(128) NOT NULL COMMENT '中途唤醒对应的线程',
+    `id` INT AUTO_INCREMENT COMMENT '内部主键',
+    `approval_id` VARCHAR(50) NOT NULL COMMENT '审批单编号',
+    `thread_id` VARCHAR(100) NOT NULL COMMENT '中途唤醒线程ID',
+    `purchase_id` VARCHAR(50) DEFAULT NULL COMMENT '关联采购单号',
+    `item_name` VARCHAR(100) NOT NULL COMMENT '物料名称',
+    `quantity` INT NOT NULL COMMENT '数量',
+    `unit_price` DOUBLE NOT NULL COMMENT '单价',
+    `total_price` DOUBLE NOT NULL COMMENT '总金额',
+    `department` VARCHAR(100) NOT NULL COMMENT '归口部门',
+    `reason` VARCHAR(200) DEFAULT NULL COMMENT '申请事由',
+    `status` VARCHAR(50) NOT NULL DEFAULT 'PENDING' COMMENT 'PENDING, APPROVED, REJECTED',
+    `applicant_username` VARCHAR(64) DEFAULT NULL COMMENT '申请人账号',
+    `applicant_name` VARCHAR(100) DEFAULT NULL COMMENT '申请人姓名',
+    `approver_username` VARCHAR(64) DEFAULT NULL COMMENT '审批人账号',
+    `approver_name` VARCHAR(100) DEFAULT NULL COMMENT '审批人姓名',
+    `comment` VARCHAR(500) DEFAULT NULL COMMENT '审批批注',
     `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '发起时间',
-    `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '审批处理时间',
-    PRIMARY KEY (`approval_id`),
-    INDEX `idx_approval_status` (`status`),
-    CONSTRAINT `fk_approvals_ticket` FOREIGN KEY (`ticket_id`) REFERENCES `tickets` (`ticket_id`) ON DELETE CASCADE,
-    CONSTRAINT `fk_approvals_reviewer` FOREIGN KEY (`reviewer_id`) REFERENCES `users` (`id`)
+    `updated_at` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '审批处理时间',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_approvals_approval_id` (`approval_id`),
+    INDEX `idx_approvals_thread` (`thread_id`),
+    INDEX `idx_approvals_applicant` (`applicant_username`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='审批决策流水表';
 ```
+
+> **幂等增量表结构升级机制 (`ensure_schema_columns()`, `backend/db/session.py`)**：
+> 由于本仓库未引入 Alembic 迁移脚本目录（`backend/migrations/`），`backend/db/session.py` 提供 `ensure_schema_columns(target_engine=None)` 并在 `_create_db_engine()`（同时覆盖主 SQLite/MySQL 与回退本地 `enterprise_ai_demo.db`）及 `seed_initial_data()` 启动时自动执行：
+> 1. 通过 `sqlalchemy.inspect(eng)` 实时探测已存在的 `tickets` 与 `approvals` 表列名；
+> 2. 仅针对缺失的扩展列（`_SCHEMA_COLUMN_MIGRATIONS` 静态白名单 DDL 元组，无任何用户输入拼接）执行幂等 `ALTER TABLE <table> ADD COLUMN <col> <ddl>`，并捕获 `duplicate column` / `already exists` 并发异常；
+> 3. 保障历史存量 `enterprise_ai_demo.db` 与 MySQL 库零停机、零数据丢失无缝升级至 28 列 `tickets` 与 18 列 `approvals`。
 
 ---
 

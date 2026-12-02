@@ -2,7 +2,7 @@
 
 import random
 from datetime import datetime
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, List
 
 from backend.adapters.base import (
     BaseHRAdapter,
@@ -10,6 +10,14 @@ from backend.adapters.base import (
     BaseOAAdapter,
     AdapterHealthStatus,
 )
+from backend.core.departments import (
+    TICKET_STATUS_LABELS,
+    build_initial_workflow_logs,
+    get_department_name,
+    get_ticket_type_meta,
+    resolve_ticket_creation_fields,
+)
+from backend.core.rbac import MOCK_USERS_DB
 from backend.db.session import SessionLocal
 from backend.models.user import User
 from backend.models.inventory import Inventory
@@ -18,7 +26,7 @@ from backend.models.purchase import Purchase
 from backend.db.seed import seed_initial_data
 
 # In-memory fallbacks
-MOCK_EMPLOYEES_DATA = [
+MOCK_EMPLOYEES_DATA: List[Dict[str, Any]] = [
     {
         "employee_id": "EMP-1001",
         "name": "张伟",
@@ -41,7 +49,7 @@ MOCK_EMPLOYEES_DATA = [
     }
 ]
 
-MOCK_INVENTORY_DATA = [
+MOCK_INVENTORY_DATA: List[Dict[str, Any]] = [
     {
         "item_id": "DEV-001",
         "item_name": "MacBook Pro 16",
@@ -341,16 +349,44 @@ class MockOAAdapter(BaseOAAdapter):
         title: str,
         description: str,
         priority: str = "P3",
-        department: str = "IT"
+        department: str = "IT",
+        ticket_type: str = "GENERAL",
+        requires_approval: Optional[bool] = None,
+        applicant_username: Optional[str] = None,
+        applicant_name: Optional[str] = None,
+        applicant_department: Optional[str] = None,
     ) -> Dict[str, Any]:
-        p_code = priority.upper()
-        if p_code not in SLA_METRICS:
-            p_code = "P3"
+        p_code, dept_code, t_type, req_app, initial_status, sla = resolve_ticket_creation_fields(
+            priority=priority,
+            department=department,
+            ticket_type=ticket_type,
+            requires_approval=requires_approval,
+        )
+
+        clean_username = str(applicant_username or "").strip()
+        if clean_username == "u_ws_default" or not clean_username:
+            clean_username = ""
+        seed_user = MOCK_USERS_DB.get(clean_username, {}) if clean_username else {}
+        clean_name = str(applicant_name or seed_user.get("display_name") or "").strip() or None
+        clean_dept = str(applicant_department or seed_user.get("department") or "").strip() or None
+        actor_role_obj = seed_user.get("role")
+        actor_role = actor_role_obj.value if actor_role_obj is not None else "employee"
 
         ticket_num = random.randint(1000, 9999)
         today_str = datetime.now().strftime("%Y%m%d")
         ticket_id = f"TICK-{today_str}-{ticket_num}"
-        sla = SLA_METRICS[p_code]
+        now_utc = datetime.utcnow()
+        workflow_logs = build_initial_workflow_logs(
+            initial_status=initial_status,
+            department_code=dept_code,
+            ticket_type=t_type,
+            actor_username=clean_username or "system",
+            actor_name=clean_name or "企业员工",
+            actor_role=actor_role,
+            created_at=now_utc,
+        )
+        type_meta = get_ticket_type_meta(t_type)
+        dept_name = get_department_name(dept_code)
 
         try:
             with SessionLocal() as db:
@@ -358,13 +394,20 @@ class MockOAAdapter(BaseOAAdapter):
                     ticket_id=ticket_id,
                     title=title,
                     description=description,
+                    ticket_type=t_type,
+                    requires_approval=req_app,
                     priority=p_code,
-                    department=department.upper(),
-                    status="OPEN",
+                    department=dept_code,
+                    status=initial_status,
+                    applicant_username=clean_username or None,
+                    applicant_name=clean_name,
+                    applicant_department=clean_dept,
+                    workflow_logs=workflow_logs,
                     response_sla=sla["response_sla"],
                     resolution_sla=sla["resolution_sla"],
                     action_taken=sla["action"],
-                    created_at=datetime.utcnow()
+                    created_at=now_utc,
+                    updated_at=now_utc,
                 )
                 db.add(t_obj)
                 db.commit()
@@ -374,13 +417,20 @@ class MockOAAdapter(BaseOAAdapter):
                     "ticket_id": t_obj.ticket_id,
                     "title": t_obj.title,
                     "description": t_obj.description,
+                    "ticket_type": t_obj.ticket_type,
+                    "ticket_type_label": type_meta["label"],
+                    "requires_approval": bool(t_obj.requires_approval),
                     "priority": t_obj.priority,
                     "department": t_obj.department,
+                    "department_name": dept_name,
                     "ticket_status": t_obj.status,
+                    "status_label": TICKET_STATUS_LABELS.get(t_obj.status, t_obj.status),
+                    "applicant_username": t_obj.applicant_username,
+                    "applicant_name": t_obj.applicant_name,
                     "response_sla": t_obj.response_sla,
                     "resolution_sla": t_obj.resolution_sla,
                     "action_taken": t_obj.action_taken,
-                    "created_at": t_obj.created_at.strftime("%Y-%m-%d %H:%M:%S")
+                    "created_at": t_obj.created_at.strftime("%Y-%m-%d %H:%M:%S"),
                 }
         except Exception:
             pass
@@ -390,13 +440,20 @@ class MockOAAdapter(BaseOAAdapter):
             "ticket_id": ticket_id,
             "title": title,
             "description": description,
+            "ticket_type": t_type,
+            "ticket_type_label": type_meta["label"],
+            "requires_approval": req_app,
             "priority": p_code,
-            "department": department.upper(),
-            "ticket_status": "OPEN",
+            "department": dept_code,
+            "department_name": dept_name,
+            "ticket_status": initial_status,
+            "status_label": TICKET_STATUS_LABELS.get(initial_status, initial_status),
+            "applicant_username": clean_username or None,
+            "applicant_name": clean_name,
             "response_sla": sla["response_sla"],
             "resolution_sla": sla["resolution_sla"],
             "action_taken": sla["action"],
-            "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         }
 
     def send_email(self, to_email: str, subject: str, body: str) -> Dict[str, Any]:

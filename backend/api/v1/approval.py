@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from langgraph.types import Command
 from backend.core.exceptions import PermissionDeniedError
-from backend.core.rbac import RoleEnum, UserPayload, get_optional_current_user
+from backend.core.rbac import RoleEnum, UserPayload, get_current_user, get_optional_current_user
 from backend.db.session import get_db
 from backend.models.approval import Approval
 from backend.graph.workflow import graph
@@ -66,6 +66,11 @@ async def process_approval_action(
 
     # 1. Update DB Record
     app_obj.status = "APPROVED" if act == "approve" else "REJECTED"
+    app_obj.approver_username = current_user.username if current_user else "system"
+    app_obj.approver_name = (
+        (current_user.display_name or current_user.username) if current_user else "系统主管"
+    )
+    app_obj.comment = (req.comment or "").strip() or ("主管审核通过" if act == "approve" else "主管审核驳回")
     db.commit()
     db.refresh(app_obj)
 
@@ -115,6 +120,9 @@ async def process_approval_action(
 
 def _serialize_approval(a: Approval) -> Dict[str, Any]:
     """Serializes Approval ORM row into standardized JSON dict."""
+    created_str = a.created_at.strftime("%Y-%m-%d %H:%M:%S")
+    updated_dt = getattr(a, "updated_at", None) or a.created_at
+    updated_str = updated_dt.strftime("%Y-%m-%d %H:%M:%S")
     return {
         "approval_id": a.approval_id,
         "thread_id": a.thread_id,
@@ -125,7 +133,33 @@ def _serialize_approval(a: Approval) -> Dict[str, Any]:
         "department": a.department,
         "reason": a.reason,
         "status": a.status,
-        "created_at": a.created_at.strftime("%Y-%m-%d %H:%M:%S"),
+        "applicant_username": getattr(a, "applicant_username", None),
+        "applicant_name": getattr(a, "applicant_name", None),
+        "approver_username": getattr(a, "approver_username", None),
+        "approver_name": getattr(a, "approver_name", None),
+        "comment": getattr(a, "comment", None),
+        "created_at": created_str,
+        "updated_at": updated_str,
+    }
+
+
+@router.get("/mine")
+def list_my_approvals(
+    db: Session = Depends(get_db),
+    current_user: UserPayload = Depends(get_current_user),
+) -> Dict[str, Any]:
+    """Lists approval requests submitted by the currently authenticated user."""
+    items = (
+        db.query(Approval)
+        .filter(Approval.applicant_username == current_user.username)
+        .order_by(Approval.created_at.desc())
+        .all()
+    )
+    data = [_serialize_approval(a) for a in items]
+    return {
+        "status": "SUCCESS",
+        "count": len(data),
+        "data": data,
     }
 
 

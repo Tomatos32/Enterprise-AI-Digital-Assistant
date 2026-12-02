@@ -44,7 +44,7 @@
           </h2>
 
           <p class="text-xs sm:text-sm text-text-secondary leading-relaxed">
-            支持普通员工、部门主管与系统管理员三类身份，会话历史与接口权限严格边界隔离。
+            支持普通员工、六大制度域部门主管与系统管理员身份，工单流转、会话历史与接口权限严格边界隔离。
           </p>
         </div>
 
@@ -159,34 +159,69 @@
         </form>
 
         <!-- Quick Demo Role Switch Cards (No Plaintext Passwords) -->
-        <div class="pt-5 border-t border-border-subtle space-y-3">
-          <div>
-            <h4 class="text-xs font-semibold text-text-main">快捷演示身份</h4>
-            <p class="text-[11px] text-text-muted mt-0.5">选择角色一键切换上下文</p>
+        <div class="pt-5 border-t border-border-subtle space-y-4">
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <h4 class="text-xs font-semibold text-text-main">快捷演示身份</h4>
+              <p class="text-[11px] text-text-muted mt-0.5">按角色与六大制度域分组，点击即可切换身份上下文</p>
+            </div>
+            <span class="px-2 py-0.5 rounded-md bg-bg-surface border border-border-subtle text-[10px] font-mono text-text-muted shrink-0">
+              {{ authStore.demoIdentities.length }} 账号
+            </span>
           </div>
 
-          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-            <button
-              v-for="identity in authStore.demoIdentities"
-              :key="identity.username"
-              type="button"
-              :disabled="authStore.isLoading"
-              @click="handleQuickSwitch(identity.username)"
-              class="btn-pressable p-3 rounded-lg border border-border-subtle bg-bg-surface hover:bg-bg-hover hover:border-border-strong text-left cursor-pointer group flex flex-col justify-between gap-2.5 disabled:opacity-50"
+          <div class="space-y-3.5">
+            <div
+              v-for="group in groupedLoginIdentities"
+              :key="group.key"
+              class="space-y-2"
             >
-              <div class="flex items-center justify-between">
-                <div class="w-7 h-7 rounded-md bg-bg-card border border-border-subtle text-text-main flex items-center justify-center">
-                  <component :is="getRoleIcon(identity.role)" class="w-3.5 h-3.5" />
-                </div>
-                <ArrowRight class="w-3.5 h-3.5 text-text-muted group-hover:text-text-main group-hover:translate-x-0.5 transition-[transform,color] duration-150" />
+              <div class="flex items-center justify-between text-[11px] font-medium text-text-muted">
+                <span>{{ group.displayLabel }}</span>
+                <span class="font-mono text-[10px]">{{ group.items.length }}</span>
               </div>
 
-              <div>
-                <div class="text-xs font-semibold text-text-main">{{ identity.display_name }}</div>
-                <div class="text-[11px] text-text-secondary mt-0.5">{{ identity.role_label }}</div>
-                <div class="text-[10px] text-text-muted mt-0.5 truncate">{{ identity.department }}</div>
+              <div
+                class="grid gap-2"
+                :class="group.key === 'manager' ? 'grid-cols-1 sm:grid-cols-2 md:grid-cols-3' : 'grid-cols-1 sm:grid-cols-2'"
+              >
+                <button
+                  v-for="identity in group.items"
+                  :key="identity.username"
+                  type="button"
+                  :disabled="authStore.isLoading"
+                  @click="handleQuickSwitch(identity.username)"
+                  class="btn-pressable p-2.5 rounded-lg border border-border-subtle bg-bg-surface hover:bg-bg-hover hover:border-border-strong text-left cursor-pointer group flex flex-col justify-between gap-2 disabled:opacity-50"
+                >
+                  <div class="flex items-center justify-between gap-2">
+                    <div class="w-6 h-6 rounded-md bg-bg-card border border-border-subtle text-text-main flex items-center justify-center shrink-0">
+                      <component :is="getRoleIcon(identity.role)" class="w-3.5 h-3.5" />
+                    </div>
+                    <div class="flex items-center gap-1.5">
+                      <span
+                        v-if="identity.department_code"
+                        class="px-1.5 py-0.5 rounded bg-bg-card border border-border-subtle text-[9px] font-mono text-text-muted"
+                      >
+                        {{ identity.department_code }}
+                      </span>
+                      <ArrowRight class="w-3.5 h-3.5 text-text-muted group-hover:text-text-main group-hover:translate-x-0.5 transition-[transform,color] duration-150" />
+                    </div>
+                  </div>
+
+                  <div class="min-w-0">
+                    <div class="text-xs font-semibold text-text-main truncate">
+                      {{ identity.display_name }}
+                    </div>
+                    <div class="text-[11px] text-text-secondary mt-0.5 truncate">
+                      {{ identity.role_label }}
+                    </div>
+                    <div class="text-[10px] text-text-muted mt-0.5 truncate">
+                      {{ identity.department }} · {{ identity.username }}
+                    </div>
+                  </div>
+                </button>
               </div>
-            </button>
+            </div>
           </div>
         </div>
       </section>
@@ -228,6 +263,14 @@ const errorMessage = ref('');
 const isDark = computed(() => preferencesStore.isDark);
 
 const noticeMessage = computed(() => authStore.permissionNotice);
+
+const groupedLoginIdentities = computed(() =>
+  authStore.groupedDemoIdentities.map((group) => ({
+    ...group,
+    displayLabel:
+      group.key === 'manager' ? '业务部门主管 · 六大制度域' : group.label,
+  }))
+);
 
 const toggleTheme = () => {
   preferencesStore.toggleTheme();

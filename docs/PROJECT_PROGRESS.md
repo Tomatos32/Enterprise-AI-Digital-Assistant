@@ -2,10 +2,10 @@
 # Project Progress, RBAC & Admin Control Plane Roadmap
 
 > **项目名称**：基于 LangGraph + RAG + 混合检索的企业级 AI 数字员工平台  
-> **当前运行模式**：**PRAGMATIC REALIZATION & COGNITIVE ROUTING MODE (Sprint R-05 管理员控制面、Sprint R-06 认知意图路由专项与 Sprint R-07 / Issue-0064~0066 LLM-First 认知改写、口语检索召回根治与通栏对话重构已 100% 全量闭环)**  
-> **模式说明**：已完成底层数据库持久化、真实向量底座、Ollama/OpenAI 流式推理、Vuebits 原生交互、RBAC 三大管理员控制面、Sprint R-06「多轮认知路由、语境改写、语义槽位提取、黄金评测与全链路可观测」全量闭环，以及 Sprint R-07（`Issue-0064` ~ `Issue-0066`）「HyDE 架构落地、动态知识库目录 H1-H3 可见性（`<= 400` tokens）、LLM-First 路由与融合单次 Rewriter+HyDE 通道、口语前导词与前提+诉求保真改写、BM25/Reranker 二元组与章节标题语义匹配及员工无边框通栏对话重构」全部交付  
+> **当前运行模式**：**PRAGMATIC REALIZATION & COGNITIVE ROUTING MODE (Sprint R-05 管理员控制面、Sprint R-06 认知意图路由专项与 Sprint R-07 / Issue-0064~0067 LLM-First 认知改写、通栏对话重构、9 账号多部门矩阵与六大制度域工单全闭环已 100% 全量闭环)**  
+> **模式说明**：已完成底层数据库持久化、真实向量底座、Ollama/OpenAI 流式推理、Vuebits 原生交互、RBAC 三大管理员控制面、Sprint R-06「多轮认知路由、语境改写、语义槽位提取、黄金评测与全链路可观测」全量闭环，以及 Sprint R-07（`Issue-0064` ~ `Issue-0067`）「HyDE 架构落地、动态知识库目录 H1-H3 可见性、LLM-First 融合单次通道、口语检索召回根治、员工无边框通栏对话重构、9 账号多部门 RBAC 体系、幂等表列升级与六大制度域闭环工单协同中心 (`/tickets`)」全部交付  
 > **基准规范**：[AGENTS.md](file:///g:/LLM_Learning/product/AGENTS.md) · [docs/FRONTEND_PROGRESS.md](file:///g:/LLM_Learning/product/docs/FRONTEND_PROGRESS.md) · [docs/MOCK_INVENTORY.md](file:///g:/LLM_Learning/product/docs/MOCK_INVENTORY.md) · [Runtime.md](file:///g:/LLM_Learning/product/docs/harness/Runtime.md)  
-> **系统最后更新**：2026-12-01
+> **系统最后更新**：2026-12-02
 
 ---
 
@@ -18,18 +18,18 @@
 【真实化链路 R-01~R-04】   ████████████████████████████████ 100% (Issue-0038~0055 会话/向量/RAG/CoT全闭环)
 【RBAC 基座与管理员后台】  ████████████████████████████████ 100% (Issue-0056~0059 全部闭环)
 【认知路由与改写 R-06】    ████████████████████████████████ 100% (Issue-0060~0063 全部闭环 · Sprint R-06 Closed)
-【LLM-First与融合HyDE R-07】███████████████████████████████ 100% (Issue-0064~0066 全部闭环 · Sprint R-07 Closed)
+【LLM-First与多部门闭环 R-07】████████████████████████████ 100% (Issue-0064~0067 全部闭环 · Sprint R-07 Closed)
 ====================================================================================================
 ```
 
-| 治理维度 | 当前物理基线状态 (2026-12-01 实测核验) | 现存业务差距与下阶段决策 |
+| 治理维度 | 当前物理基线状态 (2026-12-02 实测核验) | 现存业务差距与下阶段决策 |
 | :--- | :--- | :--- |
-| **数据库与会话持久化** | **[DONE] 已全量闭环 (`Issue-0038`, `Issue-0054`, `Issue-0056`)**：`chat_sessions` 与 `chat_messages`（含 `thought`、`duration_seconds`、`thought_steps`）已持久化，且已按 JWT Bearer Token / WS Token 实现 `employee`/`manager`/`admin` 会话归属隔离 | `[READY]` `chatStore.js` 与 WebSocket 已彻底移除 `u_vue3_user`，按当前认证用户名严格隔离 |
-| **认知路由与语境改写** | **[DONE] Sprint R-06 & R-07 全量闭环 (`Issue-0060` ~ `Issue-0066`)**：LLM-First 三层混合认知路由（`router_node.py` Tier 2 注入动态知识库目录摘要 + `safety_guard_policy_over_tool` 制度不误判工具/审批护栏）+ 融合单次认知改写与 HyDE 通道（`query_rewriter.py` 扩展口语 `FILLER_PREFIX_RE`、泛化 `_split_clauses()` 前提+诉求单意图守卫、目录章节动态对齐 `_align_with_kb_catalog()` 与核心诉求优先 Prompt，联动 `hyde.py` 与 `retrieve_node.py`）+ 双层混合语义槽位提取（`slot_extractor.py`）+ `runtime_config` / `monitoring` 融合命中率与目录可观测联动 (`Issue-0066` ReviewScore `100/100 APPROVED`) | `[READY]` 仅管理员可配置/观测认知策略、融合单次率与脱敏样本，普通员工视图保持零黑话与零泄露 |
-| **向量库与真实 RAG** | **[DONE] 已全量闭环 (`Issue-0039`, `Issue-0040`, `Issue-0048~0051`, `Issue-0058`, `Issue-0061`, `Issue-0064` ~ `Issue-0066`)**：`fastembed` / BGE / LocalSemantic + Qdrant UUID5 幂等入库 + `KBCatalogManager` 动态知识库目录提取（`backend/rag/kb_catalog.py`，支持 `#{1,3}` H1-H3 提取、`max_len=36` 消除 H1 重复占坑与英文括号压缩，上传优先且 `<= 400` tokens，入库/同步热刷新）+ `HyDEGenerator` 瞬态假设文档增强（[docs/HYDE_DESIGN.md](file:///g:/LLM_Learning/product/docs/HYDE_DESIGN.md)，融合单次 `adopt_unified_result()` / 离线 `generate_fallback()` 含 IT 入职设备矩阵语义，`L2(alpha*v_q + (1-alpha)*v_hyde)` 向量融合 + `0.5` 权重 BM25 RRF + 零上下文泄露）+ `BM25Retriever` / `Reranker`（`retriever.py` 保留 `tokenize_text()` 兼容并新增 `_tokenize_for_matching()` 停用词过滤/CJK 二元组与 `_doc_indexable_text()` 章节标题元数据匹配） | `[READY]` `get_qdrant_info()` 实测：`status=healthy`，`client_mode=in_memory`（本地 `qdrant_storage` 被实时实例占用时回退内存态），`collection_name=enterprise_knowledge`，`vector_size=1024`，`embedding_engine=local-semantic-ngram-v1` |
-| **大模型推理与思考流** | **[DONE] 已全量闭环 (`Issue-0043~0053`, `Issue-0057`, `Issue-0059`, `Issue-0063~0066`)**：`NativeOllamaChatModel` + `EnterpriseChatOpenAI` + `LLM_THINKING` 思考开关，支持 Vue Bits `<ThoughtLine />` 真实推理流，已落地 `/api/v1/admin/config` 热调配台（4 项认知超时默认升至 `5.0s`、新增 `unified_cognitive_pass_enabled` 融合单次开关、`internal_rewriter` / `internal_hyde` 流隔离）与全链路 TTFT/Token/Cache/Tool/`telemetry.cognitive`（含 `unified_pass_count`/`unified_pass_rate_percent`/`llm_hit_rate_percent`/`fallback_rate_percent` 与 `catalog`）遥测采集 | `[READY]` 管理员可通过 `/admin/settings` 动态调配推理与认知/融合 HyDE 参数，并通过 `/admin/monitoring` 实时观测首字响应分桶、融合命中率、LLM 命中/回退率及目录摘要状态 |
-| **前端工作台与双主题** | **[DONE] Sprint R-05 ~ R-07 控制面与对话体验全量就绪 (`Issue-0056~0066`)**：已上线 `authStore`、`/login`、角色切换器、`router.beforeEach` 守卫、`/admin/settings`、`/admin/tasks`、`/admin/monitoring`；`Issue-0066` 移除 `Header.vue` 助手模式切换下拉按钮并在 `chatStore.js` 锁定 `selectedMode='general'`（忽略旧 `localStorage` 残留），并将 `ChatContainer.vue` + `ChatInput.vue` + `ChatView.vue` 重构为无边框通栏一体化 `--bg-main` 画布（居中空态、`max-w-4xl` 消息列、底部悬浮 `ChatInput`、`DotGridBackdrop` 铺底与双主题 WCAG 对比度） | `[READY]` 侧边栏与移动端抽屉按 `employee`/`manager`/`admin` 严格隔离展示，50 文件 `verify_frontend_dejargon.py` 0 违规、0 系统 Emoji |
-| **工程质量与测试基线** | **[DONE] 全仓测试与静态门禁 100% 全绿**：`ruff check backend/ benchmark/` 0 错误；`Issue-0066` 涉及的 6 个后端修改/新增 `.py` 文件 `mypy` (`--follow-imports=skip`) 0 错误（全仓基线 0 新增错误，29 项历史遗留分布于 12 个未改动文件）；`vite build` `7,923` 模块 0 错误（`8.68s`）；`verify_frontend_dejargon.py` 50 文件 0 违规、0 Emoji；`PROTECTED_COUNT=0`、`EMOJI_HITS=[]`、`PRINT_HITS=[]`；定向套件 `144 passed, 0 failed`；**全仓 `pytest backend/tests/` 实测 `447 passed, 0 failed`**；OpenAPI 38 paths (`86,286` bytes, SHA-256 `93BAECD431B892BB5357F0DFBF7B8A0885230ABDA415D66199D23AA92E79EC74`) `IN_SYNC=True`（Issue-0066 无 API/ORM 变更）；Mock 台账 `docs/MOCK_INVENTORY.md` 已同步 | `[DONE]` Sprint R-07 / Issue-0066 已以 ReviewScore `100/100 APPROVED`（Critical=0, Warning=0, Info=2）正式闭环 |
+| **数据库与会话持久化** | **[DONE] 已全量闭环 (`Issue-0038`, `Issue-0054`, `Issue-0056`, `Issue-0067`)**：`chat_sessions` 与 `chat_messages`（含 `thought`、`duration_seconds`、`thought_steps`）已持久化并按 JWT 实现跨角色隔离；`Issue-0067` 扩展 `Ticket`（28 列含 `ticket_type`、`requires_approval`、`applicant_*`、`assignee_*`、`reviewer_*`、`workflow_logs`）与 `Approval`（18 列含 `applicant_*`、`approver_*`、`comment`），并通过 `session.py` `ensure_schema_columns()` 幂等升级存量 SQLite/MySQL 与 `seed.py`（10 员工档案） | `[READY]` `chatStore.js` 与 WebSocket 已按认证用户名及 `department_code` 严格绑定，零伪造 `applicant_username` 风险 |
+| **认知路由与语境改写** | **[DONE] Sprint R-06 & R-07 全量闭环 (`Issue-0060` ~ `Issue-0067`)**：LLM-First 三层混合认知路由（`router_node.py` 扩展六大部门及设备借用/故障报修/行政人事/财务特批/安全合规/客户售后/采购验收识别并由 `not _is_policy_inquiry` 严格护栏）+ 融合单次认知改写与 HyDE 通道（`query_rewriter.py` + `hyde.py` + `retrieve_node.py`）+ 六大部门语义抽槽（`slot_extractor.py` 自动推断 `ticket_type` / `requires_approval` 并优先绑定服务端的 `state.user_id`）+ `runtime_config` / `monitoring` 可观测联动 (`Issue-0067` ReviewScore `100/100 APPROVED`) | `[READY]` 仅管理员可配置/观测认知策略与脱敏样本，普通员工视图保持零黑话与零泄露 |
+| **向量库与真实 RAG** | **[DONE] 已全量闭环 (`Issue-0039`, `Issue-0040`, `Issue-0048~0051`, `Issue-0058`, `Issue-0061`, `Issue-0064` ~ `Issue-0067`)**：`fastembed` / BGE / LocalSemantic + Qdrant UUID5 幂等入库 + `KBCatalogManager` 动态知识库目录提取（`backend/rag/kb_catalog.py`，`#{1,3}` H1-H3 提取、`<= 400` tokens）+ `HyDEGenerator` 瞬态假设文档增强（[docs/HYDE_DESIGN.md](file:///g:/LLM_Learning/product/docs/HYDE_DESIGN.md)）+ `BM25Retriever` / `Reranker`（`retriever.py`） | `[READY]` `get_qdrant_info()` 实测：`status=healthy`，`client_mode=local_storage`，`collection_name=enterprise_knowledge`，`points_count=7452`（Wave 4 验证快照；实时复核 `7454`），`vector_size=1024`，`embedding_engine=local-semantic-ngram-v1` |
+| **大模型推理与思考流** | **[DONE] 已全量闭环 (`Issue-0043~0053`, `Issue-0057`, `Issue-0059`, `Issue-0063~0067`)**：`NativeOllamaChatModel` + `EnterpriseChatOpenAI` + `LLM_THINKING` 思考开关，支持 Vue Bits `<ThoughtLine />` 真实推理流，`/api/v1/admin/config` 热调配台、TTFT/Token/Cache/Tool/`telemetry.cognitive` 遥测与 `monitoring.py` 工单闭环状态聚合（`CLOSED_TICKET_STATUSES` 含 `REJECTED`/`CANCELLED`） | `[READY]` 管理员可通过 `/admin/settings` 动态调配推理与认知参数，并通过 `/admin/monitoring` 实时观测首字响应、融合命中率及工单 SLA 台账 |
+| **前端工作台与双主题** | **[DONE] Sprint R-05 ~ R-07 全量就绪 (`Issue-0056~0067`)**：已上线 9 账号分组登录与角色切换（`authStore.js`、`LoginView.vue`、`RoleSwitcherPopover.vue`、`Sidebar.vue`、`MobileDrawer.vue`）、`ChatContainer.vue` 无边框通栏一体化画布、`TicketCenterView.vue`（`/tickets` 多角色工单协同中心 + `workflow_logs` 时间线 + 动态 `allowed_actions` + 个人采购审批追踪 `/api/v1/approval/mine`）及管理员三大控制台 | `[READY]` 侧边栏与移动端抽屉按 `employee`/`manager`/`admin` 及六大部门严格隔离展示，`52` 文件 `verify_frontend_dejargon.py` 0 违规、0 系统 Emoji |
+| **工程质量与测试基线** | **[DONE] `Issue-0067` 全仓测试与静态门禁 100% 全绿**：`ruff check backend/ benchmark/` 0 错误；`Issue-0067` 涉及的 22 个后端修改/新增 `.py` 文件 `mypy` (`--follow-imports=skip`) 0 错误（全仓基线 0 新增错误，27 项历史遗留分布于 11 个未改动文件）；`vite build` `7,925` 模块 0 错误（`8.27s`）；`verify_frontend_dejargon.py` `52` 文件 0 违规、0 Emoji；`PROTECTED_COUNT=0`、`EMOJI_HITS=[]`、`PRINT_HITS=[]`；定向套件 `188 passed, 0 failed`；**全仓 `pytest backend/tests/` 实测 `466 passed, 0 failed`**；OpenAPI `43` paths（`103,450` bytes，SHA-256 `F4DDB99B061FF4A34918C5479CC49BFDF8F0ECC15547A78DF627481DA1B241C6`）`IN_SYNC=True`；Qdrant `7,452` points；Mock 台账 `docs/MOCK_INVENTORY.md` 已同步 | `[DONE]` Sprint R-07 / Issue-0067 已以 ReviewScore `100/100 APPROVED`（Critical=0, Warning=0, Info=3）正式闭环 |
 
 ---
 
@@ -98,13 +98,13 @@ flowchart TD
 └───────────────────────────┴───────────────────────────┴───────────────────────────┴──────────────────────┘
 ```
 
-### 角色权限隔离矩阵 (Role-Based Access Matrix — 无安全密级)
+### 角色权限隔离矩阵 (Role-Based Access Matrix — 9 账号六大制度域闭环，无安全密级)
 
-| 角色 (`RoleEnum`) | 默认演示账号 (参考 `backend/core/rbac.py`) | 可访问工作台与路由 | 禁用与隐藏模块 |
+| 角色 (`RoleEnum`) | 演示账号 (参考 `backend/core/rbac.py`) | 可访问工作台与路由 | 禁用与隐藏模块 |
 | :--- | :--- | :--- | :--- |
-| **`employee` (普通员工)** | `employee` / `emp123` (HR) | `/` (AI 对话工作台)、`/knowledge` (规章制度阅读)、个人主题外观偏好弹窗 | 隐藏 `/approvals` 审批操作或仅看个人申请；**完全隐藏并禁止访问** `/admin/settings`、`/admin/tasks`、`/admin/monitoring` |
-| **`manager` (部门主管)** | `manager` / `manager123` (Procurement) | `/` (AI 对话工作台)、`/approvals` (待我审批与批量核准)、`/knowledge` (规章制度阅读)、个人主题外观偏好弹窗 | **禁止访问**管理员级大模型参数调配、知识库入库运维与全局遥测看板 |
-| **`admin` (系统管理员)** | `admin` / `admin123` (IT Management) | **全部工作台** + 管理员控制域：`/admin/settings` (模型与节点配置)、`/admin/tasks` (文档上传与任务中心)、`/admin/monitoring` (系统遥测与 SLA 监控) | — |
+| **`employee` (普通员工)** | `employee` (`HR`)、`emp_rd` (`RD`) / `emp123` | `/` (AI 对话工作台)、`/tickets` (本人提交工单闭环确认/重开/取消与个人采购审批追踪 `/api/v1/approval/mine`)、`/knowledge` (规章制度阅读)、个人主题外观偏好弹窗 | 禁止访问 `/approvals` 与 `/api/v1/approval/{pending,list,action}`；**完全隐藏并禁止访问** `/admin/settings`、`/admin/tasks`、`/admin/monitoring` |
+| **`manager` (部门主管)** | `mgr_it` (`IT`)、`mgr_hr` (`HR`)、`manager` (`PROCUREMENT`)、`mgr_finance` (`FINANCE`)、`mgr_security` (`SECURITY`)、`mgr_cs` (`CS`) / `manager123` | `/` (AI 对话工作台)、`/tickets` (本部门工单审批/受理/解决与本人提交工单追踪，跨部门返回 `403`)、`/approvals` (待我审批与批量核准)、`/knowledge` (规章制度阅读)、个人主题外观偏好弹窗 | **禁止访问**管理员级大模型参数调配、知识库入库运维与全局遥测看板 |
+| **`admin` (系统管理员)** | `admin` (`IT`) / `admin123` | **全部工作台** + `/tickets` (跨六大部门全局工单管控) + 管理员控制域：`/admin/settings` (模型与节点配置)、`/admin/tasks` (文档上传与任务中心)、`/admin/monitoring` (系统遥测与 SLA 监控) | — |
 
 ---
 

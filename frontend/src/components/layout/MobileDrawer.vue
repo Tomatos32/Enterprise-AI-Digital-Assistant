@@ -98,6 +98,27 @@
 
               <nav class="space-y-0.5">
                 <router-link
+                  to="/tickets"
+                  @click="closeDrawer"
+                  class="flex items-center justify-between px-2.5 h-10 rounded-lg text-xs text-text-secondary hover:text-text-main hover:bg-bg-hover transition-colors duration-150 cursor-pointer"
+                  active-class="bg-bg-card border border-border-card text-text-main font-semibold"
+                >
+                  <div class="flex items-center gap-2.5 truncate">
+                    <Ticket class="w-4 h-4 shrink-0" />
+                    <span class="truncate">工单协同中心</span>
+                  </div>
+                  <div class="flex items-center gap-1.5">
+                    <span
+                      v-if="activeTicketsCount > 0"
+                      class="px-1.5 py-0.5 text-[10px] font-mono rounded-md bg-bg-surface text-text-main border border-border-card"
+                    >
+                      {{ activeTicketsCount }}
+                    </span>
+                    <ChevronRight class="w-3.5 h-3.5 text-text-muted" />
+                  </div>
+                </router-link>
+
+                <router-link
                   v-if="authStore.canApprove"
                   to="/approvals"
                   @click="closeDrawer"
@@ -217,21 +238,42 @@
               </div>
             </div>
 
-            <div class="grid grid-cols-3 gap-1.5">
-              <button
-                v-for="identity in authStore.demoIdentities"
-                :key="identity.username"
-                type="button"
-                @click="handleRoleSwitch(identity.username)"
-                class="btn-pressable py-1.5 px-1.5 rounded-lg text-[11px] font-medium text-center border cursor-pointer truncate"
-                :class="
-                  identity.username === authStore.currentUsername
-                    ? 'bg-action-primary border-action-primary text-action-primary-fg'
-                    : 'bg-bg-card border-border-card text-text-secondary hover:text-text-main'
-                "
+            <div class="max-h-[190px] overflow-y-auto pr-0.5 space-y-2 overscroll-contain">
+              <div
+                v-for="group in authStore.groupedDemoIdentities"
+                :key="group.key"
+                class="space-y-1"
               >
-                {{ identity.role_label }}
-              </button>
+                <div class="px-0.5 text-[10px] font-medium text-text-muted">
+                  {{ group.label }}
+                </div>
+                <div class="grid grid-cols-2 gap-1.5">
+                  <button
+                    v-for="identity in group.items"
+                    :key="identity.username"
+                    type="button"
+                    @click="handleRoleSwitch(identity.username)"
+                    class="btn-pressable py-1.5 px-2 rounded-lg text-left border cursor-pointer min-w-0"
+                    :class="
+                      identity.username === authStore.currentUsername
+                        ? 'bg-action-primary border-action-primary text-action-primary-fg'
+                        : 'bg-bg-card border-border-card text-text-secondary hover:text-text-main'
+                    "
+                  >
+                    <div class="text-[11px] font-medium truncate">{{ identity.display_name }}</div>
+                    <div
+                      class="text-[10px] truncate"
+                      :class="
+                        identity.username === authStore.currentUsername
+                          ? 'opacity-85'
+                          : 'text-text-muted'
+                      "
+                    >
+                      {{ identity.department }}
+                    </div>
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
         </aside>
@@ -248,6 +290,7 @@ import {
   Plus,
   MessageSquare,
   ClipboardList,
+  Ticket,
   BookOpen,
   Trash2,
   ChevronRight,
@@ -259,6 +302,7 @@ import {
 } from 'lucide-vue-next';
 import { useChatStore } from '../../stores/chatStore';
 import { useApprovalStore } from '../../stores/approvalStore';
+import { useTicketStore } from '../../stores/ticketStore';
 import { useAuthStore } from '../../stores/authStore';
 import { usePreferencesStore } from '../../stores/preferencesStore';
 import { useRouter, useRoute } from 'vue-router';
@@ -274,6 +318,7 @@ const emit = defineEmits(['update:modelValue', 'newSession', 'selectSession']);
 
 const chatStore = useChatStore();
 const approvalStore = useApprovalStore();
+const ticketStore = useTicketStore();
 const authStore = useAuthStore();
 const preferencesStore = usePreferencesStore();
 const router = useRouter();
@@ -282,6 +327,7 @@ const route = useRoute();
 const isAnimating = ref(false);
 
 const pendingApprovalsCount = computed(() => approvalStore.pendingApprovals.length);
+const activeTicketsCount = computed(() => ticketStore.activeCount);
 
 const sessionGroups = computed(() => {
   const groups = [

@@ -68,7 +68,11 @@ async def approval_node(state: AgentState) -> Dict[str, Any]:
     unit_price = round(float(extraction.slots["unit_price"]), 2)
     department = str(extraction.slots.get("department") or metadata.get("department") or "未指定部门")
     reason = str(extraction.slots.get("reason") or "办公设备采购")
-    applicant = str(metadata.get("display_name") or state.get("user_id") or "当前申请人")
+    state_uid = str(state.get("user_id") or "").strip()
+    meta_uid = str(metadata.get("applicant_username") or "").strip()
+    raw_user_id = state_uid if (state_uid and state_uid != "u_ws_default") else meta_uid
+    applicant_username = raw_user_id if raw_user_id and raw_user_id != "u_ws_default" else None
+    applicant = str(metadata.get("display_name") or applicant_username or "当前申请人")
     total_price = round(quantity * unit_price, 2)
 
     thread_id = str(metadata.get("thread_id") or "thread_default")
@@ -91,6 +95,8 @@ async def approval_node(state: AgentState) -> Dict[str, Any]:
                 department=department,
                 reason=reason,
                 status="PENDING",
+                applicant_username=applicant_username,
+                applicant_name=applicant,
                 created_at=datetime.utcnow(),
             )
             db.add(app_obj)

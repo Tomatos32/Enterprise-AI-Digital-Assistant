@@ -2,8 +2,8 @@
 # Global Asset Inventory & Feasible Realization Specification
 
 > **文档性质**：面向用户视角的真实化落地、可及性边界与 Mock 割接规范  
-> **版本定义**：V2.4 (V2.0 真实化割接规范 + Sprint R-05 / Issue-0056~0059 全仓 Mock 与演示数据登记台账)  
-> **最后维护**：2026-11-19  
+> **版本定义**：V2.5 (V2.0 真实化割接规范 + Sprint R-05 ~ R-07 / Issue-0056~0067 全仓 Mock 与多部门演示数据登记台账)  
+> **最后维护**：2026-12-02  
 
 ---
 
@@ -177,27 +177,27 @@ WECOM_WEBHOOK_URL=
 
 ## 6. Sprint R-05 / Issue-0056 全仓 Mock 与演示数据登记台账 (Complete Mock & Demo Registry)
 
-为确保项目内所有内存模拟数据、演示身份、离线降级桩及静态展示数据集**100% 登记在案、可审计、可按环境开关隔离**，特建立本全仓台账（最后审计基线：`2026-12-01` / `Issue-0065`）。
+为确保项目内所有内存模拟数据、演示身份、离线降级桩及静态展示数据集**100% 登记在案、可审计、可按环境开关隔离**，特建立本全仓台账（最后审计基线：`2026-12-02` / `Issue-0067`）。
 
-### 6.1 认证与角色切换演示资产（Issue-0056 ~ Issue-0059）
+### 6.1 认证与角色切换演示资产（Issue-0056 ~ Issue-0067）
 
 | 资产名称 / 标识符 | 代码物理位置 | 数据内容与用途说明 | 生产隔离开关与安全约束 |
 | :--- | :--- | :--- | :--- |
-| **`MOCK_USERS_DB`** | `backend/core/rbac.py` | 内存三角色演示用户目录：`employee`（林小晴 · 人力资源部）、`manager`（陈志远 · 采购管理部）、`admin`（周明辉 · IT 系统管理部），后端仅存 `get_password_hash()` 哈希值。 | `get_demo_identities()` 与 `/api/v1/auth/identities` 严格剔除 `hashed_password` / 明文密码，仅返回非敏感展示属性；后续接入数据库用户表时可直接替换。 |
-| **`/identities` & `/switch-role`** | `backend/api/v1/auth.py` | 开发/演示态免密快捷角色上下文切换接口（`GET /api/v1/auth/identities`、`POST /api/v1/auth/switch-role`）。 | 由 `_ensure_demo_switching_enabled()` 强门禁守卫：当 `ENVIRONMENT not in ("development", "test")` 且 `USE_MOCK_SYSTEMS=False` 时强制返回 HTTP `403`。 |
-| **`FALLBACK_DEMO_IDENTITIES`** | `frontend/src/stores/authStore.js` | 前端首屏在后端 `/auth/identities` 未响应时的兜底展示名单（3 个角色姓名、部门与角色标签，**无密码、无 Token**）。 | 真实 JWT Token 与认证状态完全以服务端 `/auth/login` 或 `/auth/switch-role` 签发结果为准，兜底数组不可绕过鉴权。 |
+| **`MOCK_USERS_DB`** | `backend/core/rbac.py` | 内存 9 账号多部门演示用户目录（覆盖普通员工 `employee` 林小晴/HR、`emp_rd` 李娜/RD；六大制度域部门主管 `mgr_it` 张伟/IT、`mgr_hr` 赵敏/HR、`manager` 陈志远/PROCUREMENT、`mgr_finance` 陈明/FINANCE、`mgr_security` 陆沉/SECURITY、`mgr_cs` 苏晴/CS；系统管理员 `admin` 周明辉/IT），均绑定规范 `department_code`，后端仅存 `get_password_hash()` 哈希值。 | `get_demo_identities()` 与 `/api/v1/auth/identities` 严格剔除 `hashed_password` / 明文密码，仅返回非敏感展示属性；后续接入数据库用户表时可直接替换。 |
+| **`/identities` & `/switch-role`** | `backend/api/v1/auth.py` | 开发/演示态免密快捷角色上下文切换接口（`GET /api/v1/auth/identities`、`POST /api/v1/auth/switch-role`），支持按 `username` 精确切换至 9 个演示账号之一并透传 `department_code`。 | 由 `_ensure_demo_switching_enabled()` 强门禁守卫：当 `ENVIRONMENT not in ("development", "test")` 且 `USE_MOCK_SYSTEMS=False` 时强制返回 HTTP `403`。 |
+| **`FALLBACK_DEMO_IDENTITIES`** | `frontend/src/stores/authStore.js` | 前端首屏在后端 `/auth/identities` 未响应时的兜底展示名单（9 个角色姓名、部门、`department_code` 与角色标签，按普通员工/部门主管/系统管理员分组展示，**无密码、无 Token**）。 | 真实 JWT Token 与认证状态完全以服务端 `/auth/login` 或 `/auth/switch-role` 签发结果为准，兜底数组不可绕过鉴权。 |
 | **`AdminSlotPlaceholderView` (已退役卸除)** | `frontend/src/views/AdminSlotPlaceholderView.vue` | 原 `Issue-0056` 预留的管理员静态插槽占位组件；`/admin/settings`（`Issue-0057` `AdminSettingsView.vue`）、`/admin/tasks`（`Issue-0058` `AdminTasksView.vue`）与 `/admin/monitoring`（`Issue-0059` `AdminMonitoringView.vue`）三大管理路由现已全部接通真实后端控制面，`router/index.js` 中不再挂载该占位视图。 | 全部 `/admin/*` 路由受 `router.beforeEach` (`meta.roles: ['admin']`) 拦截保护。 |
 | **`get_available_providers()` & `FALLBACK_READY` 探针** | `backend/core/runtime_config.py`, `backend/api/v1/admin_config.py` | 为管理员配置台提供 6 大引擎推荐模型与默认端口预设，并在本地 Ollama / 远程网关未启动时于 `/admin/config/probe` 返回诚实的 `FALLBACK_READY` 状态（不伪造在线连通）。 | 强制 `Depends(require_role([RoleEnum.ADMIN]))` 拦截；`runtime_config.json` 仅持久化非密钥白名单参数，严禁落盘或回传 `LLM_API_KEY` / `SECRET_KEY`。 |
-| **`knowledge_tasks_ledger` & `async_fallback`** | `backend/core/knowledge_ledger.py`, `backend/api/v1/knowledge.py`, `backend/api/v1/tasks.py` | 持久化真实文档上传与入库任务台账至 `logs/knowledge_tasks_ledger.json`；当 Redis/Celery Worker 未在线时，异步上传自动降级至 FastAPI `BackgroundTasks` 真实执行解析切片与向量入库并如实标注 `execution_mode="async_fallback"`（绝不伪造虚构进度）。 | 所有上传、同步、文档台账与任务接口强制 `Depends(require_role([RoleEnum.ADMIN]))` 鉴权；单文件严格限制白名单后缀与 ≤ 20 MB。 |
-| **`GET /admin/monitoring/overview` 实时遥测与 SLA 聚合** | `backend/api/v1/monitoring.py`, `backend/core/metrics.py` | 从 `prometheus_client.REGISTRY`（非累积 TTFT 分桶、Token、Prompt Cache、WS、Celery 队列、Tool 计数）、线程安全工具审计环形缓冲、SQLAlchemy ORM（`ChatSession`、`ChatMessage`、`Approval`、`Ticket`）及 `knowledge_tasks_ledger` 实时聚合；不捏造虚假监控曲线（无调用时如实返回 `0`），P0~P4 基准响应/解决时效沿用 `SLA_METRICS` 协议定义，Redis 离线时如实标记 `redis: DOWN` 与 `overall_status: DEGRADED`。 | 强制 `Depends(require_role([RoleEnum.ADMIN]))` 拦截（401/403）；严禁回传明文 `LLM_API_KEY` / `SECRET_KEY`，并自动将工具审计摘要中的 `sk-*` / `Bearer *` 凭据脱敏为 `[REDACTED]`。 |
+| **`knowledge_tasks_ledger` & `async_fallback`** | `backend/core/knowledge_ledger.py`, `backend/api/v1/knowledge.py`, `backend/api/v1/tasks.py` | 持久化真实文档上传与入库任务台账至 `logs/knowledge_tasks_ledger.json`；当 Redis/Celery Worker 未在线时，异步上传自动降级至 FastAPI `BackgroundTasks` 真实执行解析切片与向量入库并如实标注 `execution_mode="async_fallback"`（绝不伪造虚构进度）。 | 所有上传、同步、文档台账与任务接口强制 `Depends(require_role([RoleEnum.ADMIN]))` 鉴权；单文件严格限制白名单后缀与 <= 20 MB。 |
+| **`GET /admin/monitoring/overview` 实时遥测与 SLA 聚合** | `backend/api/v1/monitoring.py`, `backend/core/metrics.py` | 从 `prometheus_client.REGISTRY`（非累积 TTFT 分桶、Token、Prompt Cache、WS、Celery 队列、Tool 计数）、线程安全工具审计环形缓冲、SQLAlchemy ORM（`ChatSession`、`ChatMessage`、`Approval`、`Ticket`）及 `knowledge_tasks_ledger` 实时聚合；`CLOSED_TICKET_STATUSES` 纳入 `REJECTED`/`CANCELLED`，`recent_tickets` 返回 `ticket_type`、`requires_approval`、`applicant_name`、`assignee_name`、`department_name`；P0~P4 基准响应/解决时效沿用 `TICKET_SLA_METRICS` 协议定义，Redis 离线时如实标记 `redis: DOWN` 与 `overall_status: DEGRADED`。 | 强制 `Depends(require_role([RoleEnum.ADMIN]))` 拦截（401/403）；严禁回传明文 `LLM_API_KEY` / `SECRET_KEY`，并自动将工具审计摘要中的 `sk-*` / `Bearer *` 凭据脱敏为 `[REDACTED]`。 |
 
 ### 6.2 业务系统模拟桩、种子数据与工作流/工具 Stub
 
 | 模块分类 | 资产 / 函数名 | 代码物理位置 | 模拟行为说明 | 控制开关 / 真实化状态 |
 | :--- | :--- | :--- | :--- | :--- |
-| **数据库种子** | `DEFAULT_USERS`, `DEFAULT_INVENTORY` | `backend/db/seed.py` | 5 名预设员工（`EMP-1001`~`EMP-1005`）与 5 类 IT 资产库存（`DEV-001`~`DEV-005`），空库冷启动时写入 SQLite/MySQL。 | 由 `seed_initial_data(db)` 幂等初始化。 |
-| **系统适配器模拟桩** | `MockHRAdapter`, `MockERPAdapter`, `MockOAAdapter`, `MOCK_EMPLOYEES_DATA`, `MOCK_INVENTORY_DATA`, `SLA_METRICS` | `backend/adapters/mock_impl.py` | 读写本地数据库（异常时回退内存样例），`MockOAAdapter.send_email()` 返回 `Mock Mail Relay` 模拟投递回执 (`MSG-EML-*`)。 | 由 `backend/adapters/factory.py` 根据 `settings.USE_MOCK_SYSTEMS` 切换 Mock / `Production*Adapter`。 |
-| **Mock REST 路由** | `hr_mock`, `erp_mock`, `oa_mock` | `backend/api/v1/mock/{hr,erp,oa}_mock.py` | 暴露 `/api/v1/mock/{hr,erp,oa}/*` 供本地测试与独立演示调用（含 `POST /api/v1/mock/oa/email` 模拟邮件）。 | 个人/本地演练保留标准化模拟桩（对应表 2 #08~#11）。 |
+| **数据库种子** | `DEFAULT_USERS`, `DEFAULT_INVENTORY` | `backend/db/seed.py` | 10 名预设员工（保留 `EMP-1001`~`EMP-1005` 并新增 `EMP-1006`~`EMP-1010` 与 9 账号体系对齐）与 5 类 IT 资产库存（`DEV-001`~`DEV-005`），先调用 `ensure_schema_columns()` 升级表列再按 `employee_id`/`item_id` 幂等补齐。 | 由 `seed_initial_data(db)` 幂等初始化。 |
+| **系统适配器模拟桩** | `MockHRAdapter`, `MockERPAdapter`, `MockOAAdapter`, `MOCK_EMPLOYEES_DATA`, `MOCK_INVENTORY_DATA`, `SLA_METRICS` | `backend/adapters/mock_impl.py`, `backend/core/departments.py` | 读写本地数据库（异常时回退内存样例）；`MockOAAdapter.create_ticket()` 支持六大规范部门归一化（`IT`/`HR`/`PROCUREMENT`/`FINANCE`/`SECURITY`/`CS`）、8 类 `ticket_type`、`requires_approval` 自动判定初始状态（`PENDING_APPROVAL` / `OPEN`）、申请人归属绑定与初始 `workflow_logs` 落库；`send_email()` 返回 `Mock Mail Relay` 模拟投递回执 (`MSG-EML-*`)。 | 由 `backend/adapters/factory.py` 根据 `settings.USE_MOCK_SYSTEMS` 切换 Mock / `Production*Adapter`，与 `/api/v1/tickets` 闭环工作台持久化打通。 |
+| **Mock REST 路由** | `hr_mock`, `erp_mock`, `oa_mock` | `backend/api/v1/mock/{hr,erp,oa}_mock.py` | 暴露 `/api/v1/mock/{hr,erp,oa}/*` 供本地测试与独立演示调用；`POST /api/v1/mock/oa/tickets` 对齐六大部门、8 类工单、`requires_approval`、`applicant_*` 与 `workflow_logs` 落库（与真实 `/api/v1/tickets` 共用 `resolve_ticket_creation_fields`）。 | 个人/本地演练保留标准化模拟桩（对应表 2 #08~#11）。 |
 | **邮件发送工具** | `send_email()` | `backend/tools/impl/email_tools.py` | 校验邮箱格式后本地模拟生成 `MSG-EML-*` 发送回执，不连接外部 SMTP 服务器。 | 仅用于工具链调用演示与单测。 |
 | **HR 领域 Subgraph** | `query_attendance()`, `query_salary_slip()` | `backend/graph/subgraphs/hr_subgraph.py` | 返回固定示例月度考勤（22 天全勤）与示例薪资条明细（底薪/绩效/扣除项）；节点无 `user_id` 时回退 `EMP-1001`。 | 本地演示桩，后续可对接真实 HR API。 |
 | **财务领域 Subgraph** | `verify_invoice()`, `check_budget()`, `submit_reimbursement()` | `backend/graph/subgraphs/finance_subgraph.py` | 返回模拟发票验真结果与固定部门年度预算样例（总额 50 万 / 可用 31.5 万）。 | 本地演示桩，后续可对接真实财务/预算系统。 |

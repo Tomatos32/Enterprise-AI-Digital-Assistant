@@ -5,6 +5,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import Depends, Header
 from pydantic import BaseModel
 
+from backend.core.departments import resolve_user_department_code
 from backend.core.security import decode_access_token, get_password_hash
 from backend.core.exceptions import AuthenticationError, PermissionDeniedError
 
@@ -27,10 +28,11 @@ class UserPayload(BaseModel):
     display_name: str = ""
     role: RoleEnum
     department: str = "Engineering"
+    department_code: str = "IT"
     role_label: str = ""
 
 
-# Initial Bootstrap Seed Users (In-Memory Demo/Dev User Directory)
+# Initial Bootstrap Seed Users (In-Memory Demo/Dev User Directory - 9 Accounts)
 MOCK_USERS_DB: Dict[str, Dict[str, Any]] = {
     "employee": {
         "username": "employee",
@@ -39,6 +41,34 @@ MOCK_USERS_DB: Dict[str, Dict[str, Any]] = {
         "role": RoleEnum.EMPLOYEE,
         "role_label": ROLE_LABELS[RoleEnum.EMPLOYEE],
         "department": "人力资源部",
+        "department_code": "HR",
+    },
+    "emp_rd": {
+        "username": "emp_rd",
+        "display_name": "李娜",
+        "hashed_password": get_password_hash("emp123"),
+        "role": RoleEnum.EMPLOYEE,
+        "role_label": ROLE_LABELS[RoleEnum.EMPLOYEE],
+        "department": "研发部",
+        "department_code": "RD",
+    },
+    "mgr_it": {
+        "username": "mgr_it",
+        "display_name": "张伟",
+        "hashed_password": get_password_hash("manager123"),
+        "role": RoleEnum.MANAGER,
+        "role_label": "IT运维主管",
+        "department": "IT运维部",
+        "department_code": "IT",
+    },
+    "mgr_hr": {
+        "username": "mgr_hr",
+        "display_name": "赵敏",
+        "hashed_password": get_password_hash("manager123"),
+        "role": RoleEnum.MANAGER,
+        "role_label": "行政人事主管",
+        "department": "行政人事部",
+        "department_code": "HR",
     },
     "manager": {
         "username": "manager",
@@ -47,6 +77,34 @@ MOCK_USERS_DB: Dict[str, Dict[str, Any]] = {
         "role": RoleEnum.MANAGER,
         "role_label": ROLE_LABELS[RoleEnum.MANAGER],
         "department": "采购管理部",
+        "department_code": "PROCUREMENT",
+    },
+    "mgr_finance": {
+        "username": "mgr_finance",
+        "display_name": "陈明",
+        "hashed_password": get_password_hash("manager123"),
+        "role": RoleEnum.MANAGER,
+        "role_label": "财务主管",
+        "department": "财务部",
+        "department_code": "FINANCE",
+    },
+    "mgr_security": {
+        "username": "mgr_security",
+        "display_name": "陆沉",
+        "hashed_password": get_password_hash("manager123"),
+        "role": RoleEnum.MANAGER,
+        "role_label": "信息安全主管",
+        "department": "信息安全与合规部",
+        "department_code": "SECURITY",
+    },
+    "mgr_cs": {
+        "username": "mgr_cs",
+        "display_name": "苏晴",
+        "hashed_password": get_password_hash("manager123"),
+        "role": RoleEnum.MANAGER,
+        "role_label": "客户服务主管",
+        "department": "客户服务部",
+        "department_code": "CS",
     },
     "admin": {
         "username": "admin",
@@ -55,6 +113,7 @@ MOCK_USERS_DB: Dict[str, Dict[str, Any]] = {
         "role": RoleEnum.ADMIN,
         "role_label": ROLE_LABELS[RoleEnum.ADMIN],
         "department": "IT 系统管理部",
+        "department_code": "IT",
     },
 }
 
@@ -68,6 +127,7 @@ def get_demo_identities() -> List[Dict[str, str]]:
             "role": user["role"].value,
             "role_label": user["role_label"],
             "department": user["department"],
+            "department_code": str(user.get("department_code") or resolve_user_department_code(user["department"])),
         }
         for user in MOCK_USERS_DB.values()
     ]
@@ -88,6 +148,11 @@ def resolve_user_from_token(token: str) -> UserPayload:
     seed_user = MOCK_USERS_DB.get(username, {})
     display_name = payload.get("display_name") or seed_user.get("display_name") or username
     department = payload.get("department") or seed_user.get("department") or "General"
+    department_code = (
+        payload.get("department_code")
+        or seed_user.get("department_code")
+        or resolve_user_department_code(department)
+    )
     role_label = payload.get("role_label") or seed_user.get("role_label") or ROLE_LABELS.get(role_enum, role_enum.value)
 
     return UserPayload(
@@ -95,6 +160,7 @@ def resolve_user_from_token(token: str) -> UserPayload:
         display_name=display_name,
         role=role_enum,
         department=department,
+        department_code=str(department_code),
         role_label=role_label,
     )
 

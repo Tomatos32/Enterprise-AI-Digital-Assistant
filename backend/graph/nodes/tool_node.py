@@ -61,7 +61,50 @@ def _resolve_target_tool(query: str, tool_hint: str) -> str:
             "打不开",
             "报错",
             "无信号",
+            "设备借用",
+            "设备租借",
+            "借用备用机",
+            "租借备用机",
+            "借备用机",
+            "借用电脑",
+            "借用笔记本",
+            "在职证明",
+            "收入证明",
+            "补打卡",
+            "补卡",
+            "工牌补办",
+            "门禁开通",
+            "报销特批",
+            "超标住宿",
+            "超标报销",
+            "住宿超标",
+            "费用特批",
+            "财务特批",
+            "差旅特批",
+            "预算调整",
+            "安全审查",
+            "数据导出",
+            "安全漏洞",
+            "弱口令",
+            "高危权限",
+            "开源商用",
+            "客诉",
+            "客户投诉",
+            "售后升级",
+            "客户售后",
+            "退款补偿",
+            "到货验收",
+            "采购验收",
+            "资产入库",
+            "固定资产入库",
+            "供应商准入",
         )
+    ):
+        return "create_ticket"
+    if (
+        any(k in q_lower for k in ("备用机", "测试机", "笔记本", "macbook", "thinkpad"))
+        and any(k in q_lower for k in ("借用", "租借", "外借", "借一台"))
+        and not any(k in q_lower for k in ("库存", "inventory", "余量", "现货", "有货"))
     ):
         return "create_ticket"
     if any(k in q_lower for k in ("采购", "purchase", "申购", "下单")):
@@ -148,11 +191,16 @@ async def tool_node(state: AgentState) -> Dict[str, Any]:
     tool_hint = str(metadata.get("tool_hint") or "").strip()
     tool_name = _resolve_target_tool(query, tool_hint)
 
+    state_uid = str(state.get("user_id") or "").strip()
+    slot_meta = dict(metadata)
+    if state_uid and state_uid != "u_ws_default":
+        slot_meta["_authenticated_user_id"] = state_uid
+
     extraction = await extract_slots_for_tool(
         tool_name=tool_name,
         query=query,
         messages=messages,
-        metadata=metadata,
+        metadata=slot_meta,
     )
     metadata["slot_extraction_method"] = extraction.extraction_method
     metadata["slot_merged_from_history"] = extraction.merged_from_history
@@ -212,6 +260,18 @@ async def tool_node(state: AgentState) -> Dict[str, Any]:
         for k, v in extraction.slots.items()
         if not k.startswith("_") and k != "total_price" and v is not None
     }
+    if tool_name == "create_ticket":
+        meta_uid = str(metadata.get("applicant_username") or "").strip()
+        if state_uid and state_uid != "u_ws_default":
+            exec_args["applicant_username"] = state_uid
+        elif meta_uid and meta_uid != "u_ws_default" and "applicant_username" not in exec_args:
+            exec_args["applicant_username"] = meta_uid
+        raw_name = str(metadata.get("display_name") or metadata.get("applicant_name") or "").strip()
+        if raw_name and "applicant_name" not in exec_args:
+            exec_args["applicant_name"] = raw_name
+        raw_dept = str(metadata.get("department") or metadata.get("applicant_department") or "").strip()
+        if raw_dept and "applicant_department" not in exec_args:
+            exec_args["applicant_department"] = raw_dept
     metadata["tool_executed"] = True
     metadata["extracted_tool_args"] = exec_args
     metadata.pop("escalate_to_approval", None)

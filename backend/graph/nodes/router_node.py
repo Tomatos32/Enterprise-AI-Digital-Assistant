@@ -81,7 +81,7 @@ SOP_STRONG_NOUNS = (
 )
 
 POLICY_INQUIRY_PHRASES = (
-    "怎么审批", "如何审批", "审批流程", "审批标准", "审批权限", "谁来审批",
+    "怎么审批", "如何审批", "怎么批", "如何批", "怎么审", "谁批", "审批流程", "审批标准", "审批权限", "谁来审批",
     "需要谁审批", "需要谁签字", "需要谁批", "要谁批", "走什么流程", "什么流程",
     "怎么申请", "如何申请", "怎么报销", "如何报销", "怎么办理", "如何办理",
     "怎么借", "期限是多久", "最长多久", "能借几天", "最多几天", "有几天",
@@ -106,6 +106,23 @@ TICKET_EXPLICIT_PHRASES = (
     "提交工单", "开个工单", "建个工单", "拉个工单", "拉个单子", "报修", "报障",
     "create_ticket", "加急开通",
 )
+
+_TICKET_WITH_MODIFIER_RE = re.compile(
+    r"(?:创建|新建|提交|发起|提个|提一个|开个|开一个|拉个|拉一个|建个|建一个|申请|登记)"
+    r"\s*(?:一个|一份|个|张)?\s*[一-龥A-Za-z0-9]{0,12}(?:工单|报修单|借用单|特批单)",
+    re.IGNORECASE,
+)
+
+_POLICY_QUESTION_CUES = (
+    "怎么", "如何", "什么", "哪些", "哪几", "多久", "几天", "多少", "谁来",
+    "需要谁", "要谁", "是否", "能否", "可否", "能不能", "可以吗", "能借吗",
+    "扣款", "扣钱", "押金", "规定", "制度", "规范", "条例", "细则",
+    "条款", "标准是", "有什么", "有何", "？", "?",
+)
+
+
+def _has_policy_question_cue(q_lower: str) -> bool:
+    return any(cue in q_lower for cue in _POLICY_QUESTION_CUES)
 
 INCIDENT_SYMPTOM_WORDS = (
     "蓝屏", "宕机", "打满", "断网", "连不上", "崩溃", "挂了", "坏了",
@@ -203,9 +220,10 @@ ENTERPRISE_KNOWLEDGE_KEYWORDS = (
     # Procurement & Purchasing (02_PROCUREMENT)
     "采购", "供应商", "询价", "招标", "验收", "领用", "固定资产", "审批", "签字",
     # HR, Attendance & Welfare (01_HR)
-    "人事", "考勤", "打卡", "请假", "年假", "事假", "病假", "产假", "育儿假", "婚假", "丧假",
+    "人事", "考勤", "打卡", "补卡", "请假", "年假", "事假", "病假", "产假", "育儿假", "婚假", "丧假",
     "迟到", "早退", "旷工", "加班", "调休", "社保", "公积金", "薪酬", "工资", "调薪",
     "绩效", "年终奖", "离职", "交接", "试用期", "转正", "福利", "招聘", "录用", "入职", "实习生",
+    "在职证明", "收入证明", "离职证明", "工牌",
     # Finance & Travel (04_FINANCE)
     "财务", "报销", "出差", "差旅", "住宿", "酒店", "机票", "高铁", "交通补贴", "餐补",
     "借款", "发票", "税号", "预算", "额度", "单价", "超额", "一线城市", "二线城市", "三线城市",
@@ -376,9 +394,63 @@ def _detect_tool_intent(q_lower: str, query: str) -> Tuple[bool, Optional[str], 
     if any(kw in q_lower for kw in ("调用工具", "执行工具", "execute_tool")):
         return True, None, True
 
-    # 2. Ticket creation / incident reporting
+    # 2. Ticket creation / incident reporting / 6-department service & loan requests
     if any(kw in q_lower for kw in TICKET_EXPLICIT_PHRASES):
         if not (is_policy and not any(v in q_lower for v in ("帮我", "请", "创建", "新建", "提交", "提个", "提一个", "开个", "拉个", "报修"))):
+            if not _has_policy_question_cue(q_lower):
+                return True, "create_ticket", True
+
+    if _TICKET_WITH_MODIFIER_RE.search(q_lower) and not _has_policy_question_cue(q_lower):
+        if any(v in q_lower for v in ("帮我", "我要", "我想", "请", "申请", "提交", "发起", "创建", "新建", "提个", "提一个", "开个", "拉个", "建个", "登记")):
+            return True, "create_ticket", True
+
+    if not is_policy and not _has_policy_question_cue(q_lower):
+        has_action_verb = any(
+            v in q_lower
+            for v in ("申请", "帮我", "我要", "我想", "提交", "发起", "登记", "办理", "补办", "补签", "开具", "安排", "组织", "升级", "创建", "新建", "提个", "报备")
+        )
+        # 2A. Equipment / backup laptop loan (ASSET_LOAN -> IT)
+        if (
+            has_action_verb
+            and any(b in q_lower for b in ("借用", "租借", "外借", "借一台", "借个"))
+            and any(d in q_lower for d in ("备用机", "电脑", "笔记本", "macbook", "thinkpad", "ipad", "显示器", "设备", "测试机", "投影仪"))
+            and not any(s in q_lower for s in ("库存", "inventory", "余量", "现货", "有货", "采购", "购买"))
+        ):
+            return True, "create_ticket", True
+
+        # 2B. HR Service (HR_SERVICE -> HR)
+        if has_action_verb and any(
+            k in q_lower
+            for k in ("在职证明", "收入证明", "离职证明", "补打卡", "补卡", "考勤修正", "工牌补办", "门禁开通", "人事工单", "行政工单")
+        ):
+            return True, "create_ticket", True
+
+        # 2C. Finance Special Approval (FINANCE_REQUEST -> FINANCE)
+        if has_action_verb and any(
+            k in q_lower
+            for k in ("报销特批", "超标住宿", "超标报销", "住宿超标", "费用特批", "财务特批", "差旅特批", "预算调整", "专项付款")
+        ):
+            return True, "create_ticket", True
+
+        # 2D. Security Review (SECURITY_REVIEW -> SECURITY)
+        if has_action_verb and any(
+            k in q_lower
+            for k in ("安全审查", "数据导出", "安全漏洞", "弱口令", "高危权限", "安全报备", "开源商用")
+        ):
+            return True, "create_ticket", True
+
+        # 2E. Customer Service Escalation (CS_SUPPORT -> CS)
+        if has_action_verb and any(
+            k in q_lower
+            for k in ("客诉", "客户投诉", "售后升级", "客户售后", "退款补偿", "客户退款", "客户赔付", "vip客户")
+        ):
+            return True, "create_ticket", True
+
+        # 2F. Procurement Acceptance (PROCUREMENT_SERVICE -> PROCUREMENT)
+        if has_action_verb and any(
+            k in q_lower
+            for k in ("到货验收", "采购验收", "资产入库", "固定资产入库", "供应商准入")
+        ):
             return True, "create_ticket", True
 
     if not is_policy and any(sym in q_lower for sym in INCIDENT_SYMPTOM_WORDS):
@@ -498,8 +570,8 @@ def _detect_compound_intent(q_lower: str, query: str, amount: Optional[float]) -
 
     has_policy_part = any(
         w in q_lower
-        for w in ("制度", "标准", "规章", "规范", "政策", "sop", "细则", "条款", "核对", "sla")
-    )
+        for w in ("制度", "规章", "规范", "政策", "sop", "细则", "条款", "核对", "sla")
+    ) or ("标准" in q_lower and "超出标准" not in q_lower and "超标准" not in q_lower)
     if not has_policy_part:
         return None, None, None
 
@@ -653,7 +725,7 @@ _ROUTER_SYSTEM_PROMPT = """你是企业级 AI 助手的意图路由器。请根�
 
 可选主意图 (intent):
 - "retrieve": 查询企业规章制度、SOP流程、审批权限规定、报销/差旅/休假/考勤/借用/安全/SLA标准、入职各岗位/角色设备配发标准、制度追问（如"采购超过5万需要谁审批？"、"入职各角色会分配什么设备？"、"P1工单SLA多久？"、"如果超过这个天数呢？"）。
-- "tool": 执行实时业务查询或操作——查具体员工电话/邮箱/部门/职级(query_employee)、查仓库实时设备库存/余量/现货台数(query_inventory，仅限问库存/余量/有没有现货)、创建报修/运维/网络卡顿或故障报备工单(create_ticket，如"我的网络很卡，帮我报备"、"Wi-Fi掉线帮我反馈")、发送邮件(send_email)、提交<=5000元小额采购(create_purchase)。
+- "tool": 执行实时业务查询或操作——查具体员工电话/邮箱/部门/职级(query_employee)、查仓库实时设备库存/余量/现货台数(query_inventory，仅限问库存/余量/有没有现货)、创建企业协同工单(create_ticket，覆盖 IT 报修/备用机借用、行政人事、采购验收、财务报销特批、安全合规审查、客户售后升级；注意：询问借用几天/超标怎么批/SLA等规则属于 "retrieve"，不是 "tool")、发送邮件(send_email)、提交<=5000元小额采购(create_purchase)。
 - "approval": 发起或提交大额采购审批（总金额>5000元）或明确要求发起人机协同审批申请（如"帮我买2台3500元显示器"、"那帮我提交一个吧"承接前文采购）。注意：仅询问审批规定/流程属于 "retrieve"，不是 "approval"。
 - "chat": 寒暄问候、闲聊、翻译、文本润色/摘要、编程问答等与企业制度和业务操作无关的通用对话。
 
@@ -828,7 +900,7 @@ async def _classify_with_llm(
         parsed["secondary_intent"] = ""
         parsed["reason"] = "safety_guard_policy_over_approval"
 
-    # Safety Guard: Prevent LLM from misfiring inventory/employee lookup on general policy inquiries
+    # Safety Guard: Prevent LLM from misfiring inventory/employee/ticket lookup on general policy inquiries
     if (
         parsed["intent"] == "tool"
         and parsed.get("tool_hint") in ("query_inventory", "query_employee", None)
@@ -842,6 +914,31 @@ async def _classify_with_llm(
         parsed["secondary_intent"] = ""
         parsed["tool_hint"] = None
         parsed["reason"] = "safety_guard_policy_over_tool"
+    elif (
+        parsed["intent"] == "tool"
+        and parsed.get("tool_hint") == "create_ticket"
+        and (_is_policy_inquiry(q_lower) or _has_policy_question_cue(q_lower))
+        and (
+            _has_policy_question_cue(q_lower)
+            or not _has_explicit_action_submission(q_lower)
+        )
+    ):
+        logger.info("[RouterNode] Safety guard overrode LLM 'create_ticket' -> 'retrieve' for policy inquiry.")
+        parsed["intent"] = "retrieve"
+        parsed["secondary_intent"] = ""
+        parsed["tool_hint"] = None
+        parsed["reason"] = "safety_guard_policy_over_ticket"
+    elif (
+        parsed["intent"] == "chat"
+        and _is_policy_inquiry(q_lower)
+        and any(kw in q_lower for kw in ENTERPRISE_KNOWLEDGE_KEYWORDS)
+        and not _is_general_chat_utility(q_lower)
+    ):
+        logger.info("[RouterNode] Safety guard overrode LLM 'chat' -> 'retrieve' for enterprise policy inquiry.")
+        parsed["intent"] = "retrieve"
+        parsed["secondary_intent"] = ""
+        parsed["tool_hint"] = None
+        parsed["reason"] = "safety_guard_policy_over_chat"
 
     # Deterministic tool_hint backfill if Tier 2 LLM emitted intent="tool" with null tool_hint
     if parsed["intent"] == "tool" and not parsed.get("tool_hint"):
@@ -1179,7 +1276,7 @@ async def router_node(state: AgentState) -> Dict[str, Any]:
         if not detected_hint:
             if any(w in q_lower for w in ("员工", "同事", "部门", "职级", "电话", "邮箱", "联系方式")):
                 detected_hint = "query_employee"
-            elif any(w in q_lower for w in ("工单", "故障", "报修", "报备", "反馈", "掉线", "卡顿", "很卡")):
+            elif any(w in q_lower for w in ("工单", "故障", "报修", "报备", "反馈", "掉线", "卡顿", "很卡", "借用", "特批", "验收", "客诉")):
                 detected_hint = "create_ticket"
             else:
                 detected_hint = "query_inventory"

@@ -41,7 +41,7 @@
 
 #### 2.1.1 用户登录
 - **接口路径**：`POST /auth/login`
-- **功能描述**：输入账号密码，验证成功后返回 JWT Access Token 及标准化身份元数据（`username`、`display_name`、`role`、`role_label`、`department`）。
+- **功能描述**：输入账号密码，验证成功后返回 JWT Access Token 及标准化身份元数据（`username`、`display_name`、`role`、`role_label`、`department`、`department_code`）。
 - **请求 Body (JSON)**:
   ```json
   {
@@ -61,6 +61,7 @@
       "username": "manager",
       "display_name": "陈志远",
       "department": "采购管理部",
+      "department_code": "PROCUREMENT",
       "role_label": "部门主管"
     }
   }
@@ -79,6 +80,7 @@
       "display_name": "陈志远",
       "role": "manager",
       "department": "采购管理部",
+      "department_code": "PROCUREMENT",
       "role_label": "部门主管"
     }
   }
@@ -86,48 +88,36 @@
 
 #### 2.1.3 获取演示身份列表（仅限开发/测试或 Mock 模式）
 - **接口路径**：`GET /auth/identities`
-- **功能描述**：返回用于角色上下文切换的非敏感身份列表（绝不包含密码或密码哈希）；在 `ENVIRONMENT=production` 且 `USE_MOCK_SYSTEMS=False` 时返回 `403`。
+- **功能描述**：返回 9 个预设演示账号的非敏感身份列表（覆盖 `employee`、`emp_rd`、六大制度域部门主管 `mgr_it`/`mgr_hr`/`manager`/`mgr_finance`/`mgr_security`/`mgr_cs` 与 `admin`，均携带标准化 `department_code`，绝不包含密码或密码哈希）；在 `ENVIRONMENT=production` 且 `USE_MOCK_SYSTEMS=False` 时返回 `403`。
 - **响应 Data**:
   ```json
   {
     "code": 200,
     "message": "success",
     "data": [
-      {
-        "username": "employee",
-        "display_name": "林小晴",
-        "role": "employee",
-        "role_label": "普通员工",
-        "department": "人力资源部"
-      },
-      {
-        "username": "manager",
-        "display_name": "陈志远",
-        "role": "manager",
-        "role_label": "部门主管",
-        "department": "采购管理部"
-      },
-      {
-        "username": "admin",
-        "display_name": "周明辉",
-        "role": "admin",
-        "role_label": "系统管理员",
-        "department": "IT 系统管理部"
-      }
+      { "username": "employee", "display_name": "林小晴", "role": "employee", "role_label": "普通员工", "department": "人力资源部", "department_code": "HR" },
+      { "username": "emp_rd", "display_name": "李娜", "role": "employee", "role_label": "普通员工", "department": "研发部", "department_code": "RD" },
+      { "username": "mgr_it", "display_name": "张伟", "role": "manager", "role_label": "IT运维主管", "department": "IT运维部", "department_code": "IT" },
+      { "username": "mgr_hr", "display_name": "赵敏", "role": "manager", "role_label": "行政人事主管", "department": "行政人事部", "department_code": "HR" },
+      { "username": "manager", "display_name": "陈志远", "role": "manager", "role_label": "部门主管", "department": "采购管理部", "department_code": "PROCUREMENT" },
+      { "username": "mgr_finance", "display_name": "陈明", "role": "manager", "role_label": "财务主管", "department": "财务部", "department_code": "FINANCE" },
+      { "username": "mgr_security", "display_name": "陆沉", "role": "manager", "role_label": "信息安全主管", "department": "信息安全与合规部", "department_code": "SECURITY" },
+      { "username": "mgr_cs", "display_name": "苏晴", "role": "manager", "role_label": "客户服务主管", "department": "客户服务部", "department_code": "CS" },
+      { "username": "admin", "display_name": "周明辉", "role": "admin", "role_label": "系统管理员", "department": "IT 系统管理部", "department_code": "IT" }
     ]
   }
   ```
 
 #### 2.1.4 快捷角色上下文切换（仅限开发/测试或 Mock 模式）
 - **接口路径**：`POST /auth/switch-role`
-- **功能描述**：在开发/演示模式下签发目标身份的真实 JWT Access Token；生产环境禁用并返回 `403`。
+- **功能描述**：在开发/演示模式下签发目标身份的真实 JWT Access Token；支持按 `username` 精确切换至 9 个演示账号之一，或在仅传 `role` 时优先回落至规范账号（`employee` / `manager` / `admin`）。生产环境禁用并返回 `403`。
 - **请求 Body (JSON)**:
   ```json
   {
-    "username": "admin"
+    "username": "mgr_it"
   }
   ```
-- **响应 Data**：与 `POST /auth/login` 保持一致。
+- **响应 Data**：与 `POST /auth/login` 保持一致（含 `department_code`）。
 
 ---
 
@@ -404,11 +394,11 @@
 
 ### 2.5 流程与审批控制 (Workflow & Approval)
 
-> **角色权限边界**：当请求携带 `Authorization: Bearer <access_token>` 时，审批查询与审批决策接口严格限制 `manager`（部门主管）或 `admin`（系统管理员）访问；普通员工（`employee`）越权访问返回 HTTP `403`。
+> **角色权限边界**：当请求携带 `Authorization: Bearer <access_token>` 时，全局审批查询（`/approval/pending`、`/approval/list`）与审批决策接口（`/approval/action`）严格限制 `manager`（部门主管）或 `admin`（系统管理员）访问；普通员工（`employee`）越权访问返回 HTTP `403`。普通员工可通过专属只读端点 `GET /approval/mine` 追踪本人提交的大额采购审批进度。
 
 #### 2.5.1 获取待审批与全量审批列表
 - **接口路径**：`GET /approval/pending`、`GET /approval/list`
-- **功能描述**：部门主管或系统管理员获取待处理（`PENDING`）或全部历史审批单据列表。
+- **功能描述**：部门主管或系统管理员获取待处理（`PENDING`）或全部历史审批单据列表，序列化结果包含申请人与审批人署名及审批意见。
 - **响应 Data**:
   ```json
   {
@@ -425,7 +415,13 @@
         "department": "采购管理部",
         "reason": "AI 数字人研发高配置要求",
         "status": "PENDING",
-        "created_at": "2026-11-16 15:53:00"
+        "applicant_username": "emp_rd",
+        "applicant_name": "李娜",
+        "approver_username": null,
+        "approver_name": null,
+        "comment": null,
+        "created_at": "2026-11-16 15:53:00",
+        "updated_at": "2026-11-16 15:53:00"
       }
     ]
   }
@@ -433,7 +429,7 @@
 
 #### 2.5.2 处理审批单 (批准/拒绝)
 - **接口路径**：`POST /approval/action`
-- **功能描述**：主管或管理员审批同意或驳回，唤醒对应的 LangGraph 挂起线程并附带动态审批人署名（`<姓名> (<部门> · <角色>)`）推送通知。
+- **功能描述**：主管或管理员审批同意或驳回，持久化 `approver_username`、`approver_name`、`comment` 至 `approvals` 表，唤醒对应的 LangGraph 挂起线程并附带动态审批人署名（`<姓名> (<部门> · <角色>)`）推送通知。
 - **请求 Body (JSON)**:
   ```json
   {
@@ -452,6 +448,37 @@
     "approver": "陈志远 (采购管理部 · 部门主管)",
     "db_status": "APPROVED",
     "graph_output": "Resumed"
+  }
+  ```
+
+#### 2.5.3 获取个人采购审批追踪列表
+- **接口路径**：`GET /approval/mine`（完整路径：`GET /api/v1/approval/mine`）
+- **鉴权要求**：强制要求有效 JWT Bearer Token（`get_current_user`），对 `employee`、`manager`、`admin` 全角色开放，且仅返回 `applicant_username == current_user.username` 的本人审批单据（按 `created_at` 倒序）。
+- **响应 Data**:
+  ```json
+  {
+    "status": "SUCCESS",
+    "count": 1,
+    "data": [
+      {
+        "approval_id": "APP-20261202-1002",
+        "thread_id": "sess_9a1b2c3d4e5f",
+        "item_name": "工作站主机",
+        "quantity": 1,
+        "unit_price": 12000.0,
+        "total_price": 12000.0,
+        "department": "采购管理部",
+        "reason": "研发算力扩容",
+        "status": "APPROVED",
+        "applicant_username": "emp_rd",
+        "applicant_name": "李娜",
+        "approver_username": "manager",
+        "approver_name": "陈志远",
+        "comment": "预算内准予采购",
+        "created_at": "2026-12-02 10:12:00",
+        "updated_at": "2026-12-02 10:15:30"
+      }
+    ]
   }
   ```
 
@@ -748,6 +775,162 @@
     }
   }
   ```
+
+---
+
+### 2.10 多部门闭环工单协同中心 (Multi-Department Closed-Loop Tickets)
+
+> **六大规范制度域与严格 RBAC 隔离约定 (`Issue-0067`)**：
+> - **规范受理部门 (`CANONICAL_DEPARTMENTS`)**：`IT`（IT运维部）、`HR`（行政人事部）、`PROCUREMENT`（采购管理部）、`FINANCE`（财务部）、`SECURITY`（信息安全与合规部）、`CS`（客户服务部）。
+> - **8 类工单类型 (`TICKET_TYPE_REGISTRY`)**：`ASSET_LOAN`（设备借用，`requires_approval=True`）、`REPAIR`（故障报修，`False`）、`HR_SERVICE`（行政人事，`False`）、`FINANCE_REQUEST`（财务特批，`True`）、`SECURITY_REVIEW`（安全合规，`True`）、`CS_SUPPORT`（客户售后，`False`）、`PROCUREMENT_SERVICE`（采购验收，`True`）、`GENERAL`（通用工单，`False`）。
+> - **闭环状态机 (`TRANSITION_TABLE`)**：
+>   - `PENDING_APPROVAL` --(`approve`/`reject`/`cancel`)--> `APPROVED` / `REJECTED` / `CANCELLED`
+>   - `OPEN` / `APPROVED` / `REOPENED` --(`start`/`resolve`/`cancel`)--> `IN_PROGRESS` / `RESOLVED` / `CANCELLED`
+>   - `IN_PROGRESS` --(`resolve`/`cancel`)--> `RESOLVED` / `CANCELLED`
+>   - `RESOLVED` --(`close`/`reopen`/`cancel`)--> `CLOSED` / `REOPENED` / `CANCELLED`
+>   - `CLOSED` --(`reopen`)--> `REOPENED`（`REJECTED` 与 `CANCELLED` 为终态）
+> - **权限边界**：`employee` 仅可查看与操作本人发起的工单（允许 `close`/`reopen`/`cancel`，执行 `approve`/`reject`/`start`/`resolve` 返回 HTTP `403`）；`manager` 仅可审批/受理本部门工单及追踪本人提交工单，跨部门查询详情或执行操作返回 HTTP `403`；`admin` 拥有跨部门全量只读与操作权限；未携带 Bearer Token 的无头测试保持向后兼容。
+
+#### 2.10.1 获取闭环工单列表
+- **接口路径**：`GET /tickets`（完整路径：`GET /api/v1/tickets`）
+- **请求 Query 参数**:
+  - `scope`：视图范围（`auto|mine|department|all`，默认 `auto`）
+  - `status`：状态筛选（支持逗号分隔多状态，如 `PENDING_APPROVAL,OPEN`）
+  - `department`：部门代码或别名筛选（如 `IT`、`FINANCE`）
+  - `ticket_type`：工单类型筛选（如 `ASSET_LOAN`、`REPAIR`）
+  - `priority`：优先级筛选（`P0`~`P4`）
+  - `q`：关键词检索（匹配 `ticket_id`、`title`、`description`、`applicant_name`、`applicant_username`）
+  - `limit`（`1~200`，默认 `50`）、`offset`（`>= 0`，默认 `0`）
+- **响应 Data**:
+  ```json
+  {
+    "status": "SUCCESS",
+    "count": 1,
+    "total": 1,
+    "data": [
+      {
+        "ticket_id": "TICK-20261202-1001",
+        "title": "申请借用备用笔记本电脑",
+        "description": "出差参会需要借用备用 MacBook 一台，预计使用 5 天",
+        "ticket_type": "ASSET_LOAN",
+        "ticket_type_label": "设备借用",
+        "requires_approval": true,
+        "priority": "P2",
+        "department": "IT",
+        "department_name": "IT运维部",
+        "status": "PENDING_APPROVAL",
+        "status_label": "待审批",
+        "applicant_username": "emp_rd",
+        "applicant_name": "李娜",
+        "applicant_department": "研发部",
+        "assignee_username": null,
+        "assignee_name": null,
+        "reviewer_username": null,
+        "reviewer_name": null,
+        "review_comment": null,
+        "resolution_note": null,
+        "response_sla": "< 1 小时",
+        "resolution_sla": "< 8 小时",
+        "action_taken": "分配至值班工程师工单池",
+        "workflow_logs": [
+          {
+            "action": "create",
+            "from_status": null,
+            "to_status": "PENDING_APPROVAL",
+            "actor_username": "emp_rd",
+            "actor_name": "李娜",
+            "actor_role": "employee",
+            "comment": "已提交设备借用申请至IT运维部，等待主管审批",
+            "timestamp": "2026-12-02 10:00:00"
+          }
+        ],
+        "allowed_actions": ["cancel"],
+        "approved_at": null,
+        "started_at": null,
+        "resolved_at": null,
+        "closed_at": null,
+        "created_at": "2026-12-02 10:00:00",
+        "updated_at": "2026-12-02 10:00:00"
+      }
+    ],
+    "departments": [],
+    "ticket_types": []
+  }
+  ```
+
+#### 2.10.2 获取工单统计看板
+- **接口路径**：`GET /tickets/stats`（完整路径：`GET /api/v1/tickets/stats`）
+- **请求 Query 参数**: `scope`（`auto|mine|department|all`，默认 `auto`）
+- **响应 Data**:
+  ```json
+  {
+    "status": "SUCCESS",
+    "data": {
+      "total": 12,
+      "pending_approval": 2,
+      "open": 3,
+      "approved": 1,
+      "in_progress": 2,
+      "reopened": 0,
+      "resolved": 1,
+      "closed": 2,
+      "rejected": 1,
+      "cancelled": 0,
+      "active_count": 8,
+      "by_department": {
+        "IT": 4,
+        "HR": 2,
+        "PROCUREMENT": 2,
+        "FINANCE": 2,
+        "SECURITY": 1,
+        "CS": 1
+      }
+    }
+  }
+  ```
+
+#### 2.10.3 获取工单详情
+- **接口路径**：`GET /tickets/{ticket_id}`（完整路径：`GET /api/v1/tickets/{ticket_id}`）
+- **功能描述**：按 `_can_view_ticket` 校验可见性（未找到返回 `404`，跨部门或非本人无权查看返回 `403`），返回包含完整 `workflow_logs` 与动态 `allowed_actions` 的工单对象。
+
+#### 2.10.4 创建闭环服务工单
+- **接口路径**：`POST /tickets`（完整路径：`GET/POST /api/v1/tickets`）
+- **请求 Body (JSON)**:
+  ```json
+  {
+    "title": "申请借用备用笔记本电脑",
+    "description": "出差参会需要借用备用笔记本一台，周期 5 天",
+    "department": "IT",
+    "ticket_type": "ASSET_LOAN",
+    "priority": "P2",
+    "requires_approval": null
+  }
+  ```
+- **功能描述**：结合 `resolve_ticket_creation_fields()` 规范化六大部门代码与工单类型，自动绑定当前认证用户 `applicant_username`/`applicant_name`/`applicant_department`，按 `requires_approval` 决定初始状态为 `PENDING_APPROVAL` 或 `OPEN` 并初始化 `workflow_logs` 审计轨迹。
+
+#### 2.10.5 执行工单闭环状态流转
+- **接口路径**：`POST /tickets/{ticket_id}/action`（完整路径：`POST /api/v1/tickets/{ticket_id}/action`）
+- **请求 Body (JSON)**:
+  ```json
+  {
+    "action": "approve",
+    "comment": "同意借用备用机，请按期归还",
+    "assignee_username": "mgr_it"
+  }
+  ```
+  - `action` 支持：`approve`、`reject`、`start`、`resolve`、`close`、`reopen`、`cancel`（非法状态流转返回 `400`，无权角色或跨部门操作返回 `403`）。
+- **响应 Data**:
+  ```json
+  {
+    "status": "SUCCESS",
+    "ticket_id": "TICK-20261202-1001",
+    "action": "approve",
+    "previous_status": "PENDING_APPROVAL",
+    "current_status": "APPROVED",
+    "data": { "...": "更新后的完整 TicketItem（含最新 workflow_logs 与 allowed_actions）" }
+  }
+  ```
+
 
 
 

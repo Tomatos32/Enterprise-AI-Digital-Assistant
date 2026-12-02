@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
 from backend.core.config import settings
+from backend.core.departments import resolve_user_department_code
 from backend.core.security import verify_password, create_access_token
 from backend.core.rbac import (
     MOCK_USERS_DB,
@@ -36,6 +37,7 @@ class TokenResponse(BaseModel):
     username: str
     display_name: str
     department: str
+    department_code: str
     role_label: str
 
 
@@ -47,10 +49,12 @@ def _ensure_demo_switching_enabled() -> None:
 
 def _issue_token_response(user: Dict[str, Any]) -> TokenResponse:
     """Builds signed JWT access token and standardized user identity payload."""
+    department_code = str(user.get("department_code") or resolve_user_department_code(user.get("department")))
     token_data = {
         "sub": user["username"],
         "role": user["role"].value,
         "department": user["department"],
+        "department_code": department_code,
         "display_name": user["display_name"],
         "role_label": user["role_label"],
     }
@@ -62,6 +66,7 @@ def _issue_token_response(user: Dict[str, Any]) -> TokenResponse:
         username=user["username"],
         display_name=user["display_name"],
         department=user["department"],
+        department_code=department_code,
         role_label=user["role_label"],
     )
 
@@ -93,10 +98,14 @@ async def switch_demo_role(body: RoleSwitchRequest):
     if body.username:
         target_user = MOCK_USERS_DB.get(body.username)
     elif body.role:
-        target_user = next(
-            (u for u in MOCK_USERS_DB.values() if u["role"] == body.role),
-            None,
-        )
+        canonical = MOCK_USERS_DB.get(body.role.value)
+        if canonical and canonical["role"] == body.role:
+            target_user = canonical
+        else:
+            target_user = next(
+                (u for u in MOCK_USERS_DB.values() if u["role"] == body.role),
+                None,
+            )
 
     if not target_user:
         raise AppException("Requested demo identity not found", code=404)

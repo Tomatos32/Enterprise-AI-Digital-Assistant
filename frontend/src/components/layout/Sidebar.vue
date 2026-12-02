@@ -175,6 +175,29 @@
 
         <nav class="space-y-0.5">
           <router-link
+            to="/tickets"
+            class="relative flex items-center rounded-lg h-9 text-xs text-text-secondary hover:text-text-main hover:bg-bg-hover transition-colors duration-150 cursor-pointer"
+            :class="isCollapsed ? 'w-9 mx-auto justify-center' : 'justify-between px-2.5'"
+            active-class="bg-bg-card border border-border-card text-text-main font-semibold"
+            :title="isCollapsed ? `工单协同中心 (${activeTicketsCount})` : ''"
+          >
+            <div class="flex items-center gap-2.5 truncate">
+              <Ticket class="w-4 h-4 shrink-0" />
+              <span v-if="!isCollapsed" class="truncate">工单协同中心</span>
+            </div>
+            <span
+              v-if="!isCollapsed && activeTicketsCount > 0"
+              class="px-1.5 py-0.5 text-[10px] font-mono font-medium rounded-md bg-bg-surface text-text-main border border-border-card"
+            >
+              {{ activeTicketsCount }}
+            </span>
+            <span
+              v-else-if="isCollapsed && activeTicketsCount > 0"
+              class="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-text-main"
+            ></span>
+          </router-link>
+
+          <router-link
             v-if="authStore.canApprove"
             to="/approvals"
             class="relative flex items-center rounded-lg h-9 text-xs text-text-secondary hover:text-text-main hover:bg-bg-hover transition-colors duration-150 cursor-pointer"
@@ -263,31 +286,42 @@
       <transition name="popover-up">
         <div
           v-if="showQuickSwitch"
-          class="origin-bottom-left absolute bottom-14 left-2.5 right-2.5 rounded-xl bg-bg-card border border-border-card shadow-sm p-1.5 z-50 space-y-1"
+          class="origin-bottom-left absolute bottom-14 left-2.5 right-2.5 rounded-xl bg-bg-card border border-border-card shadow-sm p-1.5 z-50 space-y-1.5"
         >
           <div class="px-2 py-1 text-[11px] font-medium text-text-muted flex items-center justify-between">
-            <span>切换身份</span>
+            <span>切换身份 ({{ authStore.demoIdentities.length }})</span>
             <ArrowLeftRight class="w-3 h-3" />
           </div>
 
-          <button
-            v-for="identity in authStore.demoIdentities"
-            :key="identity.username"
-            type="button"
-            @click="handleRoleSwitch(identity.username)"
-            class="w-full px-2 py-1.5 rounded-lg text-left text-xs flex items-center justify-between transition-colors duration-150 cursor-pointer"
-            :class="
-              identity.username === authStore.currentUsername
-                ? 'bg-bg-surface text-text-main font-semibold'
-                : 'text-text-secondary hover:text-text-main hover:bg-bg-hover'
-            "
-          >
-            <div class="truncate">
-              <div class="truncate">{{ identity.display_name }} · {{ identity.role_label }}</div>
-              <div class="text-[10px] text-text-muted truncate">{{ identity.department }}</div>
+          <div class="max-h-[340px] overflow-y-auto pr-0.5 space-y-2">
+            <div
+              v-for="group in authStore.groupedDemoIdentities"
+              :key="group.key"
+              class="space-y-0.5"
+            >
+              <div class="px-2 py-0.5 text-[10px] font-semibold text-text-muted">
+                {{ group.label }}
+              </div>
+              <button
+                v-for="identity in group.items"
+                :key="identity.username"
+                type="button"
+                @click="handleRoleSwitch(identity.username)"
+                class="w-full px-2 py-1.5 rounded-lg text-left text-xs flex items-center justify-between transition-colors duration-150 cursor-pointer"
+                :class="
+                  identity.username === authStore.currentUsername
+                    ? 'bg-bg-surface text-text-main font-semibold'
+                    : 'text-text-secondary hover:text-text-main hover:bg-bg-hover'
+                "
+              >
+                <div class="truncate">
+                  <div class="truncate">{{ identity.display_name }} · {{ identity.role_label }}</div>
+                  <div class="text-[10px] text-text-muted truncate">{{ identity.department }}</div>
+                </div>
+                <Check v-if="identity.username === authStore.currentUsername" class="w-3.5 h-3.5 text-text-main shrink-0" />
+              </button>
             </div>
-            <Check v-if="identity.username === authStore.currentUsername" class="w-3.5 h-3.5 text-text-main shrink-0" />
-          </button>
+          </div>
 
           <div class="pt-1 border-t border-border-subtle flex items-center gap-1">
             <button
@@ -390,6 +424,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ClipboardList,
+  Ticket,
   BookOpen,
   SlidersHorizontal,
   ListTodo,
@@ -400,12 +435,13 @@ import {
 } from 'lucide-vue-next';
 import { useChatStore } from '../../stores/chatStore';
 import { useApprovalStore } from '../../stores/approvalStore';
+import { useTicketStore } from '../../stores/ticketStore';
 import { useAuthStore } from '../../stores/authStore';
 import { usePreferencesStore } from '../../stores/preferencesStore';
 import { useRouter, useRoute } from 'vue-router';
 import LineSidebar from '../ui/LineSidebar.vue';
 
-defineProps({
+const props = defineProps({
   isCollapsed: {
     type: Boolean,
     default: false,
@@ -416,6 +452,7 @@ const emit = defineEmits(['update:isCollapsed', 'newSession', 'selectSession']);
 
 const chatStore = useChatStore();
 const approvalStore = useApprovalStore();
+const ticketStore = useTicketStore();
 const authStore = useAuthStore();
 const preferencesStore = usePreferencesStore();
 const router = useRouter();
@@ -425,8 +462,15 @@ const showQuickSwitch = ref(false);
 const profileMenuRef = ref(null);
 
 const pendingApprovalsCount = computed(() => approvalStore.pendingApprovals.length);
+const activeTicketsCount = computed(() => ticketStore.activeCount);
 
 const toggleQuickSwitch = () => {
+  if (props.isCollapsed) {
+    emit('update:isCollapsed', false);
+    showQuickSwitch.value = true;
+    authStore.fetchDemoIdentities();
+    return;
+  }
   showQuickSwitch.value = !showQuickSwitch.value;
   if (showQuickSwitch.value) {
     authStore.fetchDemoIdentities();

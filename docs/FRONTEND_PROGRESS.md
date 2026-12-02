@@ -1,10 +1,10 @@
 # Enterprise AI Digital Assistant - 前端现代化与 ChatGPT/Gemini 范式重构全景背书白皮书
 
 > **项目名称**：企业级 AI 数字员工平台 - 现代化终端体验重塑与 Copilot 架构升级  
-> **当前运行模式**：**PRAGMATIC REALIZATION & COGNITIVE ROUTING MODE (Sprint F-01~F-09、R-01~R-05、R-06 与 Sprint R-07 / Issue-0064~0066 已 100% 全量闭环)**  
+> **当前运行模式**：**PRAGMATIC REALIZATION & COGNITIVE ROUTING MODE (Sprint F-01~F-09、R-01~R-05、R-06 与 Sprint R-07 / Issue-0064~0067 已 100% 全量闭环)**  
 > **设计范式标准**：**ChatGPT / Gemini 极简沉浸式 Web 范式 + UI/UX Pro Max 企业级生产力标准**  
 > **基准规范**：[Summary.md](file:///g:/LLM_Learning/product/Summary.md) · [docs/PROJECT_PROGRESS.md](file:///g:/LLM_Learning/product/docs/PROJECT_PROGRESS.md) · [docs/SPEC.MD](file:///g:/LLM_Learning/product/docs/SPEC.MD) · [AGENTS.md](file:///g:/LLM_Learning/product/AGENTS.md) · `ui-ux-pro-max`  
-> **系统最后更新**：2026-12-01  
+> **系统最后更新**：2026-12-02  
 
 ---
 
@@ -20,6 +20,7 @@
 [PHASE 6: RBAC与管理员控制面]   ████████████████████████████████ 100% (Sprint R-05: Issue-0056~0059 全部闭环)
 [PHASE 7: 认知路由与槽位净化]   ████████████████████████████████ 100% (Sprint R-06: Issue-0060~0063 全部闭环)
 [PHASE 8: LLM-First与融合HyDE]  ████████████████████████████████ 100% (Sprint R-07: Issue-0064~0066 全部闭环)
+[PHASE 9: 9账号与闭环工单中心]   ████████████████████████████████ 100% (Sprint R-07: Issue-0067 全部闭环)
 ====================================================================================================
 ```
 
@@ -725,15 +726,15 @@ npx shadcn@latest add @vue-bits/PromptBar @vue-bits/ThoughtLine @vue-bits/CallCh
 
 ---
 
-### 三、当前运行验证与健康度状态 (2026-12-01 实测基线 · Sprint R-07 / Issue-0066 收尾闭环)
+### 三、当前运行验证与健康度状态 (2026-12-02 实测基线 · Sprint R-07 / Issue-0067 收尾闭环)
 
-- 单元测试套件：`backend/.venv/Scripts/python.exe -m pytest backend/tests/ -q --tb=short --no-header` -> 实测 `447 passed, 0 failed`（100% PASS；`Issue-0066` 定向套件 `144 passed, 0 failed`；ReviewScore `100/100 APPROVED`，Critical=0, Warning=0, Info=2）
-- 代码静态质量：`backend/.venv/Scripts/python.exe -m ruff check backend/ benchmark/` -> `0` errors (`All checks passed!`)；`Issue-0066` 改动/新增 6 个后端 `.py` 文件 `mypy` (`--follow-imports=skip`) 检查 `0` errors（全仓基线 0 新增错误，29 项历史遗留位于 12 个未改动文件）
-- 前端生产构建与通栏精简交付：`frontend/` `npm run build` (`vite build`) -> `7923` modules transformed，`0` errors (`8.68s`)；`scripts/verify_frontend_dejargon.py` 扫描 `50` 源文件 `0` violations、`0` 系统 Emoji。`Issue-0066` 已移除 `Header.vue` 助手模式切换下拉按钮与冗余状态、在 `chatStore.js` 锁定 `selectedMode='general'`（忽略旧 `localStorage` 非 `'general'` 残留并保留会话 CRUD 与 WebSocket），并将 `ChatContainer.vue`、`ChatInput.vue` 与 `ChatView.vue` 重构为无边框通栏一体化 `--bg-main` 画布（居中空态、`max-w-4xl` 消息列、`DotGridBackdrop` 铺底、底部悬浮 `ChatInput`、双主题 WCAG 对比度与 `visualViewport` 移动端适配）
-- 契约与向量库：`docs/generated/openapi-spec.json` 保持同步 38 条 API 路径 (`86,286` bytes, `IN_SYNC=True`, SHA-256: `93BAECD431B892BB5357F0DFBF7B8A0885230ABDA415D66199D23AA92E79EC74`，Issue-0066 零 API/ORM 变更)；`get_qdrant_info()` 实测：`status=healthy`, `client_mode=in_memory`（`qdrant_storage` 被实时实例占用时回退内存态）, `collection_name=enterprise_knowledge`, `vector_size=1024`, `embedding_engine=local-semantic-ngram-v1`
-- 当前工程态：`PRAGMATIC REALIZATION & COGNITIVE ROUTING MODE`（Sprint R-06 `Issue-0060` ~ `Issue-0063` 与 Sprint R-07 `Issue-0064` ~ `Issue-0066` 已 100% 闭环）
+- 单元测试套件：`backend/.venv/Scripts/python.exe -m pytest backend/tests/ -q --tb=short --no-header` -> 实测 `466 passed, 0 failed`（100% PASS；`Issue-0067` 定向 11 套件 `188 passed, 0 failed`；ReviewScore `100/100 APPROVED`，Critical=0, Warning=0, Info=3）
+- 代码静态质量：`backend/.venv/Scripts/python.exe -m ruff check backend/ benchmark/` -> `0` errors (`All checks passed!`)；`Issue-0067` 改动/新增 22 个后端 `.py` 文件 `mypy` (`--follow-imports=skip`) 检查 `0` errors（全仓基线 0 新增错误，27 项历史遗留位于 11 个未改动文件）
+- 前端生产构建与多部门工单闭环交付：`frontend/` `npm run build` (`vite build`) -> `7,925` modules transformed，`0` errors（`8.27s`）；`scripts/verify_frontend_dejargon.py` 扫描 `52` 源文件 `0` violations、`0` 系统 Emoji。`Issue-0067` 已完成 `authStore.js` 与 `LoginView.vue` / `RoleSwitcherPopover.vue` / `Sidebar.vue` / `MobileDrawer.vue` 9 账号按角色分组切换（零明文密码）、`useChatStream.js` 透传 `department_code`、`App.vue` 身份切换同步，以及新建 `ticketStore.js` 与 `TicketCenterView.vue`（`/tickets` 多角色工单协同中心：角色视角队列、六大部门筛选、无硬编码建单弹窗、`workflow_logs` 审计时间线、动态 `allowed_actions` 状态闭环按钮与 `/api/v1/approval/mine` 个人采购审批追踪，严格遵循双主题与零 Emoji 规范）
+- 契约与向量库：`docs/generated/openapi-spec.json` 同步至 `43` 条 API 路径 (`103,450` bytes, `IN_SYNC=True`, SHA-256: `F4DDB99B061FF4A34918C5479CC49BFDF8F0ECC15547A78DF627481DA1B241C6`)；`get_qdrant_info()` 实测：`status=healthy`, `client_mode=local_storage`, `collection_name=enterprise_knowledge`, `points_count=7452`（Wave 4 验证快照；实时复核 `7454`）, `vector_size=1024`, `embedding_engine=local-semantic-ngram-v1`
+- 当前工程态：`PRAGMATIC REALIZATION & COGNITIVE ROUTING MODE`（Sprint R-06 `Issue-0060` ~ `Issue-0063` 与 Sprint R-07 `Issue-0064` ~ `Issue-0067` 已 100% 闭环）
 
 ---
-*全景背书白皮书已于 2026-12-01 升级对齐，全面完成 Sprint R-07 / Issue-0066 全量闭环与实测基线归档。*
+*全景背书白皮书已于 2026-12-02 升级对齐，全面完成 Sprint R-07 / Issue-0067 全量闭环与实测基线归档。*
 
 

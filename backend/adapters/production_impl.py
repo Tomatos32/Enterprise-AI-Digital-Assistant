@@ -13,6 +13,7 @@ from backend.adapters.base import (
 )
 from backend.core.config import settings
 from backend.core.circuit_breaker import CircuitBreaker
+from backend.core.departments import normalize_department_code, normalize_ticket_type
 
 logger = logging.getLogger(__name__)
 
@@ -424,14 +425,29 @@ class ProductionOAAdapter(BaseOAAdapter):
         title: str,
         description: str,
         priority: str = "P3",
-        department: str = "IT"
+        department: str = "IT",
+        ticket_type: str = "GENERAL",
+        requires_approval: Optional[bool] = None,
+        applicant_username: Optional[str] = None,
+        applicant_name: Optional[str] = None,
+        applicant_department: Optional[str] = None,
     ) -> Dict[str, Any]:
-        payload = {
+        dept_code = normalize_department_code(department)
+        payload: Dict[str, Any] = {
             "title": title,
             "description": description,
             "priority": priority.upper(),
-            "department": department.upper()
+            "department": dept_code,
+            "ticket_type": normalize_ticket_type(ticket_type, department=dept_code),
         }
+        if requires_approval is not None:
+            payload["requires_approval"] = bool(requires_approval)
+        if applicant_username:
+            payload["applicant_username"] = applicant_username
+        if applicant_name:
+            payload["applicant_name"] = applicant_name
+        if applicant_department:
+            payload["applicant_department"] = applicant_department
         return self._request_with_retry("POST", "/rest/api/3/issue", json_data=payload)
 
     def send_email(self, to_email: str, subject: str, body: str) -> Dict[str, Any]:

@@ -214,6 +214,13 @@
   - [x] CP-4 [Track B]: 强化 `router_node.py` 政策问句识别与 Tier 2 安全护栏、`retriever.py`（保留 `tokenize_text()` 兼容，增加 `_tokenize_for_matching()` 停用词过滤/CJK 二元组及 `_doc_indexable_text()` 章节标题元数据匹配）与 `hyde.py` 通用 IT 入职设备配置语义
   - [x] CP-5 [Track B]: 新增 `backend/tests/unit/test_colloquial_retrieval_recall.py`（`QdrantClient(":memory:")` + `tmp_path`），完成定向 `pytest` (`144 passed, 0 failed`)、全仓 `pytest` (`447 passed, 0 failed`)、`ruff` (0 errors)、6 文件 `mypy` (0 errors)、`vite build` (`7923` modules, 0 errors)、`verify_frontend_dejargon.py` (`50` files, 0 violations, 0 emojis) 与 Reviewer 11 维审查 (`APPROVED 100/100`)
 
+- [x] **Sprint R-07 / Issue-0067: 多部门演示账号矩阵（9 身份）与六大制度域工单全闭环工作流 (`--eval`) - [100% COMPLETED · APPROVED (100/100)]**
+  - [x] CP-1 [Track A]: 新建 `backend/core/departments.py`（6 大规范部门与 8 类工单注册表），升级 `rbac.py` / `auth.py` 至 9 账号并透传 `department_code`，扩展 `Ticket`/`Approval` ORM 并通过 `session.py` `ensure_schema_columns()` 幂等升级 `enterprise_ai_demo.db` 及对齐 `seed.py`
+  - [x] CP-2 [Track A]: 新建 `backend/api/v1/tickets.py` 并挂载至 `main.py`（全闭环状态机、部门+发起人严格 RBAC、`workflow_logs` 审计线及无头兼容），升级 `approval.py`（新增 `GET /api/v1/approval/mine`）与 `approval_node.py` 署名落库，更新 `monitoring.py` `CLOSED_TICKET_STATUSES` 与台账字段
+  - [x] CP-3 [Track A]: 升级 `adapters/base.py`、`mock_impl.py`、`production_impl.py`、`oa_mock.py`、`ticket_tools.py`、`slot_extractor.py`、`tool_node.py` 与 `router_node.py`，实现六大部门及设备租借/报修智能识别、工单类型/审批标记自动推断及 `not _is_policy_inquiry` 防误触护栏
+  - [x] CP-4 [Track B]: 升级 `authStore.js`、`LoginView.vue`、`RoleSwitcherPopover.vue`、`Sidebar.vue`、`MobileDrawer.vue`、`useChatStream.js`、`router/index.js`、`App.vue`，新建 `ticketStore.js` 与 `TicketCenterView.vue`（`/tickets` 多角色工单协同中心与我的采购审批追踪）
+  - [x] CP-5 [Track A]: 更新 `test_auth_role_isolation.py`（9 身份与 `/approval/mine`），新建 `test_ticket_closed_loop.py` 验证幂等表升级、全闭环流转、跨部门 `403` 隔离、六部门路由抽槽及对话建单持久化一致性；通过 `ruff` (0 errors)、22 文件 `mypy` (`--follow-imports=skip` 0 errors, 全仓 0 新增错误)、定向 `pytest` (`188 passed, 0 failed`)、全仓 `pytest` (`466 passed, 0 failed`)、`vite build` (`7,925` modules, 0 errors)、`verify_frontend_dejargon.py` (`52` files, 0 violations, 0 emojis)、OpenAPI `43` paths (`103,450` bytes, `IN_SYNC=True`)、Qdrant (`7,452` points) 与 Reviewer 11 维审查 (`APPROVED 100/100`)
+
 ---
 
 ## Historical Achievements (已交付稳态资产):

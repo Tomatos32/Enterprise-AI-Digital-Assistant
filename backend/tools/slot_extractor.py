@@ -28,6 +28,11 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, System
 
 from backend.adapters.factory import get_hr_adapter
 from backend.core.config import settings
+from backend.core.departments import (
+    TICKET_TYPE_REGISTRY,
+    default_requires_approval,
+    normalize_department_code,
+)
 from backend.core.llm import get_slot_extractor_llm
 from backend.core.metrics import record_slot_extraction_event
 
@@ -972,19 +977,97 @@ def _infer_ticket_priority(text: str) -> str:
 
 def _infer_ticket_department(text: str) -> str:
     low = text.lower()
-    hr_hits = sum(1 for k in ("考勤", "薪资", "工资", "社保", "公积金", "入职", "离职", "休假", "请假", "人事", "hr", "在职证明") if k in low)
-    it_hits = sum(
-        1
-        for k in (
-            "网络", "vpn", "电脑", "系统", "服务器", "账号", "密码", "硬件", "软件", "邮箱",
-            "it", "网关", "交换机", "打印机", "报错", "故障", "wifi", "wi-fi", "无线网",
-            "闪退", "卡顿", "掉线", "延迟",
-        )
-        if k in low
+    scores: Dict[str, int] = {
+        "IT": 0,
+        "HR": 0,
+        "PROCUREMENT": 0,
+        "FINANCE": 0,
+        "SECURITY": 0,
+        "CS": 0,
+    }
+
+    dept_cues: Dict[str, Tuple[Tuple[str, int], ...]] = {
+        "SECURITY": (
+            ("信息安全与合规部", 3), ("信息安全", 2), ("安全合规", 2), ("安全审查", 2),
+            ("数据导出", 2), ("脱敏", 2), ("高危权限", 2), ("开源商用", 2),
+            ("开源协议", 2), ("安全漏洞", 2), ("弱口令", 2), ("安全事件", 2),
+            ("安全报备", 2), ("合规审查", 2), ("泄密", 2), ("渗透", 2),
+            ("病毒", 1), ("勒索", 1), ("防火墙", 1), ("u盘", 1), ("usb", 1),
+        ),
+        "FINANCE": (
+            ("财务部", 3), ("财务特批", 2), ("报销特批", 2), ("超标住宿", 2),
+            ("超标报销", 2), ("住宿超标", 2), ("费用特批", 2), ("差旅特批", 2),
+            ("预算调整", 2), ("专项付款", 2), ("报销", 1), ("超标", 1),
+            ("超支", 1), ("发票", 1), ("冲账", 1), ("垫付", 1), ("打款", 1), ("财务", 1),
+        ),
+        "PROCUREMENT": (
+            ("采购管理部", 3), ("到货验收", 2), ("采购验收", 2), ("资产入库", 2),
+            ("固定资产入库", 2), ("供应商准入", 2), ("验收单", 2), ("采购交付", 2),
+            ("供应商", 1), ("招标", 1), ("比价", 1), ("询价", 1), ("采购", 1),
+        ),
+        "CS": (
+            ("客户服务部", 3), ("售后升级", 2), ("客户售后", 2), ("客户投诉", 2),
+            ("客诉", 2), ("退款补偿", 2), ("客户退款", 2), ("客户赔付", 2),
+            ("vip客户", 2), ("客服", 1), ("客户满意", 1), ("客户交付", 1),
+        ),
+        "HR": (
+            ("行政人事部", 3), ("人力资源部", 3), ("在职证明", 2), ("收入证明", 2),
+            ("离职证明", 2), ("补打卡", 2), ("补卡", 2), ("考勤异常", 2),
+            ("考勤修正", 2), ("工牌补办", 2), ("人事工单", 2), ("行政工单", 2),
+            ("考勤", 1), ("薪资", 1), ("工资", 1), ("社保", 1), ("公积金", 1),
+            ("入职", 1), ("离职", 1), ("休假", 1), ("请假", 1), ("人事", 1), ("hr", 1), ("门禁", 1),
+        ),
+        "IT": (
+            ("it运维部", 3), ("备用机", 2), ("设备借用", 2), ("故障报修", 2),
+            ("网络", 1), ("vpn", 1), ("电脑", 1), ("系统", 1), ("服务器", 1),
+            ("账号", 1), ("密码", 1), ("硬件", 1), ("软件", 1), ("邮箱", 1),
+            ("it", 1), ("网关", 1), ("交换机", 1), ("打印机", 1), ("报错", 1),
+            ("故障", 1), ("wifi", 1), ("wi-fi", 1), ("无线网", 1), ("闪退", 1),
+            ("卡顿", 1), ("很卡", 1), ("掉线", 1), ("延迟", 1), ("蓝屏", 1),
+            ("黑屏", 1), ("死机", 1), ("macbook", 1), ("thinkpad", 1),
+            ("测试机", 1), ("扩展坞", 1), ("显示器", 1), ("租借", 1),
+        ),
+    }
+
+    for dept, cues in dept_cues.items():
+        for kw, weight in cues:
+            if kw in low:
+                scores[dept] += weight
+
+    best_dept = "IT"
+    best_score = 0
+    for dept in ("SECURITY", "FINANCE", "PROCUREMENT", "CS", "HR", "IT"):
+        if scores[dept] > best_score:
+            best_score = scores[dept]
+            best_dept = dept
+    return best_dept
+
+
+def _infer_ticket_type_and_approval(text: str, department: str) -> Tuple[str, bool]:
+    """Infers canonical ticket_type and default requires_approval flag from request semantics."""
+    low = text.lower()
+    explicit_repair_cues = (
+        "报修", "报障", "故障", "蓝屏", "黑屏", "死机", "闪退", "卡顿", "很卡",
+        "掉线", "断网", "连不上", "上不了网", "报错", "无法登录", "坏了", "网络延迟", "丢包",
     )
-    if hr_hits > 0 and it_hits == 0:
-        return "HR"
-    return "IT"
+    loan_cues = ("借用", "租借", "外借", "借一台", "借个", "备用机")
+
+    if any(k in low for k in loan_cues) and not any(r in low for r in explicit_repair_cues):
+        return "ASSET_LOAN", True
+    if department == "IT" and (any(r in low for r in explicit_repair_cues) or "延迟" in low):
+        return "REPAIR", False
+    if any(r in low for r in ("报修", "报障", "蓝屏", "黑屏", "死机", "断网")):
+        return "REPAIR", False
+
+    dept_defaults: Dict[str, Tuple[str, bool]] = {
+        "FINANCE": ("FINANCE_REQUEST", True),
+        "SECURITY": ("SECURITY_REVIEW", True),
+        "PROCUREMENT": ("PROCUREMENT_SERVICE", True),
+        "HR": ("HR_SERVICE", False),
+        "CS": ("CS_SUPPORT", False),
+        "IT": ("GENERAL", False),
+    }
+    return dept_defaults.get(department, ("GENERAL", False))
 
 
 def _strip_ticket_boilerplate(text: str) -> str:
@@ -997,7 +1080,7 @@ def _strip_ticket_boilerplate(text: str) -> str:
         cleaned,
     ).strip()
     cleaned = re.sub(
-        r"^(?:创建|新建|提交|发起|提个|提一个|开个|开一个|拉个|拉一个|建个|建一个|报一个|提)\s*(?:IT|HR|运维|报修|故障|服务|支持)?\s*(?:工单|报修单|报修|ticket)\s*",
+        r"^(?:创建|新建|提交|发起|提个|提一个|开个|开一个|拉个|拉一个|建个|建一个|报一个|申请|登记|提)\s*(?:一个|一份|个|张)?\s*(?:IT|HR|运维|人事|行政|财务|安全|合规|客服|售后|采购|设备|借用|报修|故障|服务|支持|特批|验收)?\s*(?:工单|报修单|借用单|特批单|报修|ticket)\s*",
         "",
         cleaned,
         flags=re.IGNORECASE,
@@ -1020,7 +1103,7 @@ def _strip_ticket_boilerplate(text: str) -> str:
 
 
 def _extract_ticket_slots_deterministic(turns: Sequence[str]) -> Dict[str, Any]:
-    """Extracts title, description, priority, and department for create_ticket."""
+    """Extracts title, description, priority, department, ticket_type & requires_approval for create_ticket."""
     substantive_parts: List[str] = []
     for t in turns:
         core = _strip_ticket_boilerplate(t)
@@ -1055,11 +1138,15 @@ def _extract_ticket_slots_deterministic(turns: Sequence[str]) -> Dict[str, Any]:
     title = title_cand[:32]
 
     combined_raw = "\n".join(turns)
+    dept = _infer_ticket_department(combined_raw)
+    ticket_type, req_approval = _infer_ticket_type_and_approval(combined_raw, dept)
     return {
         "title": title,
         "description": full_desc,
         "priority": _infer_ticket_priority(combined_raw),
-        "department": _infer_ticket_department(combined_raw),
+        "department": dept,
+        "ticket_type": ticket_type,
+        "requires_approval": req_approval,
     }
 
 
@@ -1370,7 +1457,7 @@ def _extract_kb_slots_deterministic(turns: Sequence[str]) -> Dict[str, Any]:
 _LLM_TOOL_SCHEMAS: Dict[str, str] = {
     "create_purchase": '{"item_name": string|null, "quantity": int|null, "unit_price": number|null, "total_price": number|null, "department": string|null, "reason": string|null}',
     "approval": '{"item_name": string|null, "quantity": int|null, "unit_price": number|null, "total_price": number|null, "department": string|null, "reason": string|null}',
-    "create_ticket": '{"title": string|null, "description": string|null, "priority": "P0"|"P1"|"P2"|"P3"|"P4"|null, "department": "IT"|"HR"|null}',
+    "create_ticket": '{"title": string|null, "description": string|null, "priority": "P0"|"P1"|"P2"|"P3"|"P4"|null, "department": "IT"|"HR"|"PROCUREMENT"|"FINANCE"|"SECURITY"|"CS"|null, "ticket_type": "ASSET_LOAN"|"REPAIR"|"HR_SERVICE"|"FINANCE_REQUEST"|"SECURITY_REVIEW"|"CS_SUPPORT"|"PROCUREMENT_SERVICE"|"GENERAL"|null}',
     "send_email": '{"to_email": string|null, "recipient_name": string|null, "recipient_department": string|null, "subject": string|null, "body": string|null}',
     "query_employee": '{"name": string|null, "department": string|null}',
     "query_inventory": '{"item_name": string|null, "category": string|null}',
@@ -1518,9 +1605,14 @@ def _merge_llm_slots_safely(
             if cand_p in ("P0", "P1", "P2", "P3", "P4"):
                 merged["priority"] = cand_p
         if "department" not in merged:
-            cand_d = str(llm_parsed.get("department") or "").strip().upper()
-            if cand_d in ("IT", "HR"):
-                merged["department"] = cand_d
+            cand_d = str(llm_parsed.get("department") or "").strip()
+            if cand_d:
+                merged["department"] = normalize_department_code(cand_d)
+        if "ticket_type" not in merged:
+            cand_t = str(llm_parsed.get("ticket_type") or "").strip().upper()
+            if cand_t in TICKET_TYPE_REGISTRY:
+                merged["ticket_type"] = cand_t
+                merged["requires_approval"] = default_requires_approval(cand_t)
 
     elif tool_name == "send_email":
         if not merged.get("to_email"):
@@ -1750,12 +1842,55 @@ def _validate_and_build_clarification(
             missing.append("description")
 
         if not missing:
+            dept_code = normalize_department_code(slots.get("department"), default="IT")
+            raw_type = str(slots.get("ticket_type") or "").strip().upper()
+            if raw_type in TICKET_TYPE_REGISTRY:
+                t_type = raw_type
+                inferred_req = default_requires_approval(t_type)
+            else:
+                t_type, inferred_req = _infer_ticket_type_and_approval(f"{title} {desc}", dept_code)
+            req_app = (
+                bool(slots["requires_approval"])
+                if slots.get("requires_approval") is not None
+                else inferred_req
+            )
             clean_slots = {
                 "title": title,
                 "description": desc,
                 "priority": str(slots.get("priority") or "P3").upper(),
-                "department": str(slots.get("department") or "IT").upper(),
+                "department": dept_code,
+                "ticket_type": t_type,
+                "requires_approval": req_app,
             }
+            raw_auth_uid = str(
+                metadata.get("_authenticated_user_id") or metadata.get("user_id") or ""
+            ).strip()
+            raw_meta_uid = str(
+                slots.get("applicant_username")
+                or metadata.get("applicant_username")
+                or metadata.get("username")
+                or ""
+            ).strip()
+            raw_app_user = raw_auth_uid if (raw_auth_uid and raw_auth_uid != "u_ws_default") else raw_meta_uid
+            if raw_app_user and raw_app_user != "u_ws_default":
+                clean_slots["applicant_username"] = raw_app_user
+            raw_app_name = str(
+                metadata.get("display_name")
+                or slots.get("applicant_name")
+                or metadata.get("applicant_name")
+                or ""
+            ).strip()
+            if raw_app_name:
+                clean_slots["applicant_name"] = raw_app_name
+            raw_app_dept = str(
+                metadata.get("department")
+                or slots.get("applicant_department")
+                or metadata.get("applicant_department")
+                or ""
+            ).strip()
+            if raw_app_dept:
+                clean_slots["applicant_department"] = raw_app_dept
+
             return SlotExtractionResult(
                 tool_name=tool_name,
                 slots=clean_slots,
@@ -1767,9 +1902,9 @@ def _validate_and_build_clarification(
 
         clarification = (
             "为确保工单准确派发与处理，请补充以下信息：\n\n"
-            "- **问题主题与详细描述**：请简要说明具体故障现象、涉及系统或需求内容\n"
-            "- **紧急程度**（可选，如 P1 紧急 / P2 重要 / P3 一般，未说明时将按内容自动判定）\n\n"
-            "回复后我将立即为您创建工单并返回 SLA 承诺。"
+            "- **问题主题与详细描述**：请简要说明具体故障现象、设备借用需求或业务办理事项\n"
+            "- **紧急程度与受理部门**（可选，如 P1 紧急 / P2 重要 / P3 一般，支持 IT、行政人事、采购、财务、安全、客服六大部门，未说明时将按内容自动归口）\n\n"
+            "回复后我将立即为您创建工单并返回流转状态与 SLA 承诺。"
         )
 
     elif tool_name == "query_employee":

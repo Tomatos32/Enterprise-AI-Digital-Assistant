@@ -79,7 +79,12 @@ class BaseOAAdapter(ABC):
         title: str,
         description: str,
         priority: str = "P3",
-        department: str = "IT"
+        department: str = "IT",
+        ticket_type: str = "GENERAL",
+        requires_approval: Optional[bool] = None,
+        applicant_username: Optional[str] = None,
+        applicant_name: Optional[str] = None,
+        applicant_department: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Submit a service or IT support ticket in OA system."""
         pass

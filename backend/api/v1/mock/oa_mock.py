@@ -6,18 +6,20 @@ from typing import Optional, Dict, Any
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
+from backend.core.departments import (
+    TICKET_SLA_METRICS,
+    TICKET_STATUS_LABELS,
+    build_initial_workflow_logs,
+    get_department_name,
+    get_ticket_type_meta,
+    resolve_ticket_creation_fields,
+)
 from backend.db.session import get_db
 from backend.models.ticket import Ticket
 
 router = APIRouter()
 
-SLA_METRICS = {
-    "P0": {"response_sla": "< 5 分钟", "resolution_sla": "< 30 分钟", "action": "触发 PagerDuty 电话告警与 CTO 通报"},
-    "P1": {"response_sla": "< 15 分钟", "resolution_sla": "< 2 小时", "action": "发送 P1 紧急邮件通报运维经理"},
-    "P2": {"response_sla": "< 1 小时", "resolution_sla": "< 8 小时", "action": "分配至值班工程师工单池"},
-    "P3": {"response_sla": "< 4 小时", "resolution_sla": "< 24 小时", "action": "标准工单队列处理"},
-    "P4": {"response_sla": "< 8 小时", "resolution_sla": "< 48 小时", "action": "日常工单队列处理"}
-}
+SLA_METRICS = TICKET_SLA_METRICS
 
 
 class TicketCreateRequest(BaseModel):
@@ -25,6 +27,11 @@ class TicketCreateRequest(BaseModel):
     description: str = Field(..., description="故障或需求描述")
     priority: Optional[str] = Field("P3", description="工单优先级 (P0-P4)")
     department: Optional[str] = Field("IT", description="受理部门")
+    ticket_type: Optional[str] = Field("GENERAL", description="工单类型")
+    requires_approval: Optional[bool] = Field(None, description="是否需要主管审批")
+    applicant_username: Optional[str] = Field(None, description="申请人账号")
+    applicant_name: Optional[str] = Field(None, description="申请人姓名")
+    applicant_department: Optional[str] = Field(None, description="申请人所属部门")
 
 
 class EmailSendRequest(BaseModel):
@@ -41,26 +48,46 @@ def create_oa_ticket(
     """
     Mock OA API: Submit an OA service ticket and persist to Ticket table.
     """
-    p_code = (req.priority or "P3").upper()
-    if p_code not in SLA_METRICS:
-        p_code = "P3"
+    p_code, dept_code, t_type, req_app, initial_status, sla = resolve_ticket_creation_fields(
+        priority=req.priority,
+        department=req.department,
+        ticket_type=req.ticket_type,
+        requires_approval=req.requires_approval,
+    )
 
     ticket_num = random.randint(1000, 9999)
     today_str = datetime.now().strftime("%Y%m%d")
     ticket_id = f"TICK-{today_str}-{ticket_num}"
-    sla = SLA_METRICS[p_code]
+    now_utc = datetime.utcnow()
+
+    workflow_logs = build_initial_workflow_logs(
+        initial_status=initial_status,
+        department_code=dept_code,
+        ticket_type=t_type,
+        actor_username=req.applicant_username or "system",
+        actor_name=req.applicant_name or "企业员工",
+        actor_role="employee",
+        created_at=now_utc,
+    )
 
     t_obj = Ticket(
         ticket_id=ticket_id,
         title=req.title,
         description=req.description,
+        ticket_type=t_type,
+        requires_approval=req_app,
         priority=p_code,
-        department=(req.department or "IT").upper(),
-        status="OPEN",
+        department=dept_code,
+        status=initial_status,
+        applicant_username=req.applicant_username,
+        applicant_name=req.applicant_name,
+        applicant_department=req.applicant_department,
+        workflow_logs=workflow_logs,
         response_sla=sla["response_sla"],
         resolution_sla=sla["resolution_sla"],
         action_taken=sla["action"],
-        created_at=datetime.utcnow()
+        created_at=now_utc,
+        updated_at=now_utc,
     )
     db.add(t_obj)
     db.commit()
@@ -71,9 +98,16 @@ def create_oa_ticket(
         "ticket_id": t_obj.ticket_id,
         "title": t_obj.title,
         "description": t_obj.description,
+        "ticket_type": t_obj.ticket_type,
+        "ticket_type_label": get_ticket_type_meta(t_obj.ticket_type)["label"],
+        "requires_approval": bool(t_obj.requires_approval),
         "priority": t_obj.priority,
         "department": t_obj.department,
+        "department_name": get_department_name(t_obj.department),
         "ticket_status": t_obj.status,
+        "status_label": TICKET_STATUS_LABELS.get(t_obj.status, t_obj.status),
+        "applicant_username": t_obj.applicant_username,
+        "applicant_name": t_obj.applicant_name,
         "response_sla": t_obj.response_sla,
         "resolution_sla": t_obj.resolution_sla,
         "action_taken": t_obj.action_taken,

@@ -28,7 +28,7 @@
     <transition name="popover">
       <div
         v-if="isOpen"
-        class="origin-top-right absolute right-0 mt-2 w-72 rounded-xl bg-bg-card border border-border-card shadow-sm p-2 z-50 space-y-2.5"
+        class="origin-top-right absolute right-0 mt-2 w-80 rounded-xl bg-bg-card border border-border-card shadow-sm p-2 z-50 space-y-2.5"
       >
         <!-- Current Active User -->
         <div class="p-2.5 rounded-lg bg-bg-surface border border-border-subtle flex items-center gap-2.5">
@@ -48,39 +48,56 @@
           </div>
         </div>
 
-        <!-- Quick Role Switch -->
-        <div class="space-y-1">
+        <!-- Grouped Quick Role Switch -->
+        <div class="space-y-1.5">
           <div class="px-2 py-0.5 flex items-center justify-between text-[11px] font-medium text-text-muted">
-            <span>切换身份</span>
+            <span>切换身份 ({{ totalIdentities }})</span>
             <ArrowLeftRight class="w-3 h-3" />
           </div>
 
-          <button
-            v-for="identity in identities"
-            :key="identity.username"
-            type="button"
-            :disabled="authStore.isLoading"
-            @click="handleSwitch(identity.username)"
-            class="w-full p-2 rounded-lg text-left flex items-center justify-between transition-colors duration-150 cursor-pointer border"
-            :class="
-              identity.username === authStore.currentUsername
-                ? 'bg-bg-surface border-border-card text-text-main'
-                : 'border-transparent hover:bg-bg-hover text-text-secondary hover:text-text-main'
-            "
-          >
-            <div class="flex items-center gap-2.5 min-w-0">
-              <div class="w-7 h-7 rounded-md bg-bg-card border border-border-subtle text-text-secondary flex items-center justify-center shrink-0">
-                <component :is="getRoleIcon(identity.role)" class="w-3.5 h-3.5" />
+          <div class="max-h-[380px] overflow-y-auto pr-0.5 space-y-2.5">
+            <div
+              v-for="group in groupedIdentities"
+              :key="group.key"
+              class="space-y-1"
+            >
+              <div class="px-2 text-[10px] font-semibold tracking-wide text-text-muted uppercase">
+                {{ group.label }}
               </div>
-              <div class="min-w-0">
-                <div class="text-xs font-medium text-text-main truncate">
-                  {{ identity.display_name }} · {{ identity.role_label }}
+
+              <button
+                v-for="identity in group.items"
+                :key="identity.username"
+                type="button"
+                :disabled="authStore.isLoading"
+                @click="handleSwitch(identity.username)"
+                class="w-full p-2 rounded-lg text-left flex items-center justify-between transition-colors duration-150 cursor-pointer border"
+                :class="
+                  identity.username === authStore.currentUsername
+                    ? 'bg-bg-surface border-border-card text-text-main'
+                    : 'border-transparent hover:bg-bg-hover text-text-secondary hover:text-text-main'
+                "
+              >
+                <div class="flex items-center gap-2.5 min-w-0">
+                  <div class="w-7 h-7 rounded-md bg-bg-card border border-border-subtle text-text-secondary flex items-center justify-center shrink-0">
+                    <component :is="getRoleIcon(identity.role)" class="w-3.5 h-3.5" />
+                  </div>
+                  <div class="min-w-0">
+                    <div class="text-xs font-medium text-text-main truncate">
+                      {{ identity.display_name }} · {{ identity.role_label }}
+                    </div>
+                    <div class="text-[10px] text-text-muted truncate">
+                      {{ identity.department }}
+                      <span v-if="identity.department_code" class="font-mono text-[9px] ml-1 opacity-75">
+                        [{{ identity.department_code }}]
+                      </span>
+                    </div>
+                  </div>
                 </div>
-                <div class="text-[10px] text-text-muted truncate">{{ identity.department }}</div>
-              </div>
+                <Check v-if="identity.username === authStore.currentUsername" class="w-3.5 h-3.5 text-text-main shrink-0" />
+              </button>
             </div>
-            <Check v-if="identity.username === authStore.currentUsername" class="w-3.5 h-3.5 text-text-main shrink-0" />
-          </button>
+          </div>
         </div>
 
         <!-- Preferences & Auth Actions -->
@@ -147,7 +164,8 @@ const route = useRoute();
 const isOpen = ref(false);
 const rootRef = ref(null);
 
-const identities = computed(() => authStore.demoIdentities);
+const groupedIdentities = computed(() => authStore.groupedDemoIdentities);
+const totalIdentities = computed(() => authStore.demoIdentities.length);
 
 const getRoleIcon = (role) => {
   if (role === 'admin') return ShieldCheck;
