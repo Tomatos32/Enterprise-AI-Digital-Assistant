@@ -4,13 +4,16 @@ import importlib
 import pytest
 from fastapi.testclient import TestClient
 from langchain_core.messages import HumanMessage
-from sqlalchemy import create_engine, inspect, text
+from pathlib import Path
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import create_engine, inspect
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 import backend.adapters.mock_impl as mock_impl_module
 import backend.db.session as db_session_module
-from backend.db.session import Base, ensure_schema_columns, get_db
+from backend.db.session import Base, get_db
 from backend.graph.nodes.router_node import router_node
 from backend.graph.nodes.tool_node import tool_node
 from backend.graph.state import AgentState
@@ -59,73 +62,80 @@ def _auth_header(client: TestClient, username: str) -> dict:
     return {"Authorization": f"Bearer {resp.json()['data']['access_token']}"}
 
 
-def test_ensure_schema_columns_idempotent_on_legacy_sqlite_tables():
-    """Verifies legacy tickets & approvals tables without new columns upgrade cleanly and idempotently."""
-    legacy_engine = create_engine("sqlite:///:memory:")
-    with legacy_engine.begin() as conn:
-        conn.execute(
-            text(
-                """
-                CREATE TABLE tickets (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    ticket_id VARCHAR(50) NOT NULL UNIQUE,
-                    title VARCHAR(200) NOT NULL,
-                    description TEXT NOT NULL,
-                    priority VARCHAR(20),
-                    department VARCHAR(50),
-                    status VARCHAR(20),
-                    response_sla VARCHAR(50),
-                    resolution_sla VARCHAR(50),
-                    action_taken VARCHAR(200),
-                    created_at DATETIME
-                )
-                """
-            )
-        )
-        conn.execute(
-            text(
-                """
-                CREATE TABLE approvals (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    approval_id VARCHAR(50) NOT NULL UNIQUE,
-                    thread_id VARCHAR(100) NOT NULL,
-                    purchase_id VARCHAR(50),
-                    item_name VARCHAR(100) NOT NULL,
-                    quantity INTEGER NOT NULL,
-                    unit_price FLOAT NOT NULL,
-                    total_price FLOAT NOT NULL,
-                    department VARCHAR(100) NOT NULL,
-                    reason VARCHAR(200),
-                    status VARCHAR(50) NOT NULL,
-                    created_at DATETIME,
-                    updated_at DATETIME
-                )
-                """
-            )
-        )
+def test_alembic_baseline_upgrade_downgrade_idempotent(tmp_path: Path):
+    """Verifies Alembic baseline migration upgrades, downgrades, and re-upgrades cleanly with full columns/FKs/indexes."""
+    db_file = tmp_path / "alembic_closed_loop.db"
+    db_url = f"sqlite:///{db_file.as_posix()}"
+    repo_root = Path(__file__).resolve().parents[3]
+    cfg = Config(str(repo_root / "alembic.ini"))
+    cfg.set_main_option("sqlalchemy.url", db_url)
 
-    ensure_schema_columns(legacy_engine)
-    ensure_schema_columns(legacy_engine)
+    command.upgrade(cfg, "head")
+    command.downgrade(cfg, "base")
+    command.upgrade(cfg, "head")
 
-    inspector = inspect(legacy_engine)
-    ticket_cols = {c["name"] for c in inspector.get_columns("tickets")}
-    approval_cols = {c["name"] for c in inspector.get_columns("approvals")}
-    assert {
-        "ticket_type",
-        "requires_approval",
-        "applicant_username",
-        "applicant_name",
-        "assignee_username",
-        "reviewer_username",
-        "workflow_logs",
-        "approved_at",
-        "resolved_at",
-        "closed_at",
-        "updated_at",
-    }.issubset(ticket_cols)
-    assert {"applicant_username", "applicant_name", "approver_username", "approver_name", "comment"}.issubset(
-        approval_cols
-    )
+    verify_engine = create_engine(db_url)
+    try:
+        inspector = inspect(verify_engine)
+        table_names = set(inspector.get_table_names())
+        assert {
+            "users",
+            "inventories",
+            "tickets",
+            "purchases",
+            "approvals",
+            "chat_sessions",
+            "chat_messages",
+            "feedback_records",
+            "alembic_version",
+        }.issubset(table_names)
+
+        ticket_cols = {c["name"] for c in inspector.get_columns("tickets")}
+        approval_cols = {c["name"] for c in inspector.get_columns("approvals")}
+        assert {
+            "ticket_type",
+            "requires_approval",
+            "applicant_employee_id",
+            "applicant_username",
+            "applicant_name",
+            "assignee_username",
+            "reviewer_username",
+            "workflow_logs",
+            "approved_at",
+            "resolved_at",
+            "closed_at",
+            "updated_at",
+        }.issubset(ticket_cols)
+        assert {
+            "purchase_id",
+            "ticket_id",
+            "applicant_username",
+            "applicant_name",
+            "approver_username",
+            "approver_name",
+            "comment",
+        }.issubset(approval_cols)
+
+        ticket_fks = {fk["name"] for fk in inspector.get_foreign_keys("tickets")}
+        approval_fks = {fk["name"] for fk in inspector.get_foreign_keys("approvals")}
+        assert "fk_tickets_applicant_employee_id" in ticket_fks
+        assert {"fk_approvals_purchase_id", "fk_approvals_ticket_id"}.issubset(approval_fks)
+
+        ticket_indexes = {ix["name"] for ix in inspector.get_indexes("tickets")}
+        approval_indexes = {ix["name"] for ix in inspector.get_indexes("approvals")}
+        assert {
+            "ix_tickets_department_status",
+            "ix_tickets_applicant_status",
+            "ix_tickets_priority_status_created",
+            "ix_tickets_created_at",
+        }.issubset(ticket_indexes)
+        assert {
+            "ix_approvals_department_status",
+            "ix_approvals_applicant_status",
+            "ix_approvals_status_created_at",
+        }.issubset(approval_indexes)
+    finally:
+        verify_engine.dispose()
 
 
 def test_asset_loan_full_closed_loop_with_reopen_and_rbac(client: TestClient):

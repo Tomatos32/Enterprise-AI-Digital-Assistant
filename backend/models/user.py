@@ -1,12 +1,20 @@
 """User SQLAlchemy ORM Model."""
 
-from sqlalchemy import String, Integer
-from sqlalchemy.orm import Mapped, mapped_column
+from typing import TYPE_CHECKING, List, Optional
+from sqlalchemy import Index, Integer, String
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 from backend.db.session import Base
+
+if TYPE_CHECKING:
+    from backend.models.ticket import Ticket
 
 
 class User(Base):
     __tablename__ = "users"
+    __table_args__ = (
+        Index("ix_users_department_status", "department", "status"),
+        Index("ix_users_email", "email"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True, autoincrement=True)
     employee_id: Mapped[str] = mapped_column(String(50), unique=True, index=True, nullable=False)
@@ -16,4 +24,6 @@ class User(Base):
     rank: Mapped[str] = mapped_column(String(20), nullable=False)
     email: Mapped[str] = mapped_column(String(100), nullable=False)
     status: Mapped[str] = mapped_column(String(20), default="Active")
-    join_date: Mapped[str] = mapped_column(String(20), nullable=True)
+    join_date: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+
+    tickets: Mapped[List["Ticket"]] = relationship("Ticket", back_populates="applicant")

@@ -1,56 +1,95 @@
 # Enterprise AI Digital Assistant - Database Schema Design
-> 企业级 AI 数字员工平台数据库设计说明书 (V1.0)
+> 企业级 AI 数字员工平台数据库设计说明书 (V2.0 · MySQL 8.4 + Alembic 基线)
 
 ---
 
 ## 1. 数据库总体设计
 
-企业数字员工平台采用**关系型数据库 (MySQL 8.0)** 与**向量数据库 (Qdrant)** 双引擎架构。
-- **MySQL** 负责核心业务实体（用户、工单、审批、文档元数据、审计日志、会话历史、ERP Mock 数据）的强一致性结构化存储，支持高并发 ACID 事务。
-- **Qdrant** 负责海量文档分块 (Chunks) 的稠密向量（Embedding Vector）及负载数据 (Payload) 的高速相似度检索与过滤。
+企业数字员工平台采用 **关系型数据库 (MySQL 8.4)** 与 **向量数据库 (Qdrant)** 双引擎架构（配合 Redis 作为异步任务队列与状态缓存）：
+- **MySQL 8.4 (`InnoDB` / `utf8mb4_unicode_ci`)**：作为唯一结构化关系存储底座（`enterprise_ai` 库），承载 8 张核心 SQLAlchemy 2.0 ORM 业务表（`users`、`inventories`、`chat_sessions`、`tickets`、`purchases`、`approvals`、`chat_messages`、`feedback_records`）及 Alembic 版本控制表 `alembic_version`。
+- **Qdrant (`enterprise_knowledge`)**：负责企业知识库文档切片的 1024 维稠密向量（Embedding）及元数据 Payload 的本地持久化检索与过滤。
 
 ---
 
-## 2. 关系型数据库 (MySQL) 设计
+## 2. 运行时路由、测试隔离与 Alembic 迁移架构
 
-### 2.1 数据库物理实体关系图 (ER Diagram)
+### 2.1 运行时数据库路由与显式测试隔离 (`backend/core/config.py`, `backend/db/session.py`)
+自 `Issue-0068` 起，已移除冗余孤儿模块 `backend/core/database.py`，并**彻底取消非测试环境下连接 MySQL 失败时静默回退 `sqlite:///./enterprise_ai_demo.db` 的兜底行为**：
+1. **生产 / 开发运行时 (`TESTING=False`)**：
+   - `Settings.SQLALCHEMY_DATABASE_URI` 使用 `urllib.parse.quote_plus` 对 `MYSQL_USER`、`MYSQL_PASSWORD` 进行 URL 编码，默认构造 `mysql+pymysql://<user>:<pwd>@<MYSQL_SERVER>:<MYSQL_PORT>/<MYSQL_DB>?charset=utf8mb4`（默认库名 `enterprise_ai`，可通过 `DATABASE_URL` 显式覆写）。
+   - `create_db_engine()` 对 MySQL 惰性创建连接池（`pool_pre_ping=True`、`pool_size=10`、`max_overflow=20`、`pool_recycle=3600`），不在模块导入阶段强制握手建连；若 MySQL 服务不可达或凭据错误，`verify_mysql_connection()` 显式抛出异常，`check_mysql_health()` 返回 `False`（绝不静默回退 SQLite）。
+2. **测试隔离模式 (`TESTING=True` / `PYTEST_CURRENT_TEST`)**：
+   - `backend/tests/conftest.py` 在 pytest 导入业务模块前默认注入 `TESTING=1`（可通过 `RUN_LIVE_MYSQL_TESTS=1` 显式放行实时 MySQL 联调测试）。
+   - `resolve_database_uri()` 在 `is_testing_mode()` 为真时解析 `TEST_DATABASE_URL` 或 `"sqlite:///:memory:"`，配合 `StaticPool` 与 `check_same_thread=False` 执行 `Base.metadata.create_all(bind=eng)`，确保单元测试零污染本地 MySQL 实例且不生成残留 `.db` 文件。
+
+### 2.2 Alembic 标准迁移架构（替代 `ensure_schema_columns()`）
+历史版本 `backend/db/session.py` 中的手写 DDL 白名单补丁 `_SCHEMA_COLUMN_MIGRATIONS` 与 `ensure_schema_columns()` 已正式退役，所有表结构演进均由 **Alembic** 统一接管：
+- **根目录配置**：`alembic.ini`（`script_location = backend/migrations`、`prepend_sys_path = .`、`path_separator = os`，不硬编码任何明文数据库密码）。
+- **迁移环境 (`backend/migrations/env.py`)**：加载 `backend.models` 注册全部 8 张 ORM 表至 `Base.metadata`，通过 `_get_migration_url()` 读取显式 `sqlalchemy.url` 或 `settings.SQLALCHEMY_DATABASE_URI` 并直传 `create_engine`（规避 `ConfigParser` 对 URL 编码 `%` 的插值解析异常），开启 `compare_type=True`、`compare_server_default=True` 与 SQLite `render_as_batch=True`。
+- **基线版本 (`backend/migrations/versions/20261203_0001_initial_mysql_baseline.py`)**：
+  - `upgrade()` 按严格父表到子表拓扑顺序创建全部 8 张 `InnoDB / utf8mb4_unicode_ci` 表与外键、复合索引：`users`, `inventories`, `chat_sessions` -> `tickets` -> `purchases` -> `approvals`, `chat_messages`, `feedback_records`。
+  - `downgrade()` 按严格子表到父表逆序删除表对象（`feedback_records` -> `chat_messages` -> `approvals` -> `purchases` -> `tickets` -> `chat_sessions` -> `inventories` -> `users`），防止 MySQL 8.4 InnoDB 触发外键引用约束报错（`ERROR 3730`）。
+- **幂等建库与初始化 CLI (`backend/scripts/init_db.py`)**：
+  - 自动执行 `CREATE DATABASE IF NOT EXISTS <MYSQL_DB> CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci` -> `alembic upgrade head` -> `verify_mysql_connection()` -> `seed_initial_data(db)`（幂等写入 10 名默认员工与 5 类 IT 资产库存）-> 可选 `--verify` 全 8 表增删改查与外键关联冒烟校验。
+
+---
+
+## 3. 关系型数据库 (MySQL 8.4) 8 表结构规范
+
+### 3.1 物理实体关系图 (ER Diagram)
 
 ```mermaid
 erDiagram
-    users ||--o{ chat_sessions : "has"
-    users ||--o{ tickets : "creates/assigns"
-    users ||--o{ approvals : "approves"
-    chat_sessions ||--o{ chat_messages : "contains"
-    tickets ||--o{ approvals : "requires"
-    knowledge_docs ||--o{ knowledge_chunks : "splits into"
-    users ||--o{ token_logs : "incurs"
+    users ||--o{ tickets : "applicant_employee_id (SET NULL)"
+    inventories ||--o{ purchases : "item_id (SET NULL)"
+    tickets ||--o{ purchases : "ticket_id (SET NULL)"
+    tickets ||--o{ approvals : "ticket_id (SET NULL)"
+    purchases ||--o{ approvals : "purchase_id (SET NULL)"
+    chat_sessions ||--o{ chat_messages : "session_id (CASCADE)"
+    chat_sessions ||--o{ feedback_records : "session_id (SET NULL)"
 
     users {
-        bigint id PK
-        varchar username UK
-        varchar password_hash
-        varchar email
+        int id PK
+        varchar employee_id UK
+        varchar name
         varchar department
-        varchar role_code
-        datetime created_at
-        datetime updated_at
+        varchar title
+        varchar rank
+        varchar email
+        varchar status
+        varchar join_date
+    }
+
+    inventories {
+        int id PK
+        varchar item_id UK
+        varchar item_name
+        varchar spec
+        float unit_price
+        int stock
+        varchar department
+        varchar status
     }
 
     chat_sessions {
-        varchar session_id PK
-        bigint user_id FK
+        int id PK
+        varchar session_id UK
+        varchar user_id
         varchar title
-        varchar langgraph_thread_id UK
+        boolean is_deleted
         datetime created_at
         datetime updated_at
     }
 
     chat_messages {
-        bigint id PK
+        int id PK
         varchar session_id FK
         varchar role
         text content
-        json tool_calls
+        text sources
+        text thought
+        float duration_seconds
+        text thought_steps
         datetime created_at
     }
 
@@ -64,463 +103,266 @@ erDiagram
         varchar priority
         varchar department
         varchar status
+        varchar applicant_employee_id FK
         varchar applicant_username
-        varchar assignee_username
-        varchar reviewer_username
-        text workflow_logs
-        datetime approved_at
-        datetime started_at
-        datetime resolved_at
-        datetime closed_at
         datetime created_at
         datetime updated_at
+    }
+
+    purchases {
+        int id PK
+        varchar purchase_id UK
+        varchar item_id FK
+        varchar ticket_id FK
+        varchar applicant_username
+        varchar item_name
+        int quantity
+        float unit_price
+        float total_price
+        varchar department
+        varchar approval_status
+        datetime created_at
     }
 
     approvals {
         int id PK
         varchar approval_id UK
         varchar thread_id
-        varchar purchase_id
+        varchar purchase_id FK
+        varchar ticket_id FK
         varchar item_name
         int quantity
+        float unit_price
         float total_price
         varchar department
         varchar status
         varchar applicant_username
-        varchar approver_username
-        varchar comment
         datetime created_at
         datetime updated_at
     }
 
-    knowledge_docs {
-        bigint doc_id PK
-        varchar title
-        varchar file_path
-        varchar file_type
-        bigint file_size
-        varchar status
-        bigint creator_id FK
-        datetime created_at
-    }
-
-    knowledge_chunks {
-        bigint chunk_id PK
-        bigint doc_id FK
-        varchar qdrant_point_id UK
-        text raw_text
-        int token_count
-        json metadata_payload
-        datetime created_at
-    }
-
-    token_logs {
-        bigint log_id PK
-        bigint user_id FK
-        varchar model_name
-        int prompt_tokens
-        int completion_tokens
-        decimal cost_usd
-        varchar request_id
+    feedback_records {
+        int id PK
+        varchar session_id FK
+        varchar thread_id
+        varchar message_id
+        int score
+        text user_correction
+        json context_snapshot
         datetime created_at
     }
 ```
 
----
-
-### 2.2 数据表结构清单
-
-#### 2.2.1 用户表 (`users`)
-存储系统用户身份、部门归属以及基于角色的访问权限（RBAC）。
-
-| 字段名 | 数据类型 | 约束 | 默认值 | 说明 |
-| :--- | :--- | :--- | :--- | :--- |
-| `id` | `BIGINT` | PRIMARY KEY, AUTO_INCREMENT | - | 用户自增唯一标识 |
-| `username` | `VARCHAR(64)` | UNIQUE, NOT NULL | - | 用户登录名 |
-| `password_hash` | `VARCHAR(255)` | NOT NULL | - | 经过盐值加密的密码哈希 |
-| `email` | `VARCHAR(128)` | UNIQUE, NULL | NULL | 电子邮箱，用于接受审批/通知 |
-| `department` | `VARCHAR(64)` | NOT NULL | - | 所属部门（如 `R&D`, `Sales`, `HR`） |
-| `role_code` | `VARCHAR(32)` | NOT NULL | 'EMPLOYEE' | 角色编码（如 `ADMIN`, `MANAGER`, `EMPLOYEE`） |
-| `created_at` | `DATETIME` | NOT NULL | CURRENT_TIMESTAMP | 账号创建时间 |
-| `updated_at` | `DATETIME` | NOT NULL | CURRENT_TIMESTAMP ON UPDATE | 账号更新时间 |
-
-**SQL 定义：**
-```sql
-CREATE TABLE `users` (
-    `id` BIGINT AUTO_INCREMENT COMMENT '用户自增唯一标识',
-    `username` VARCHAR(64) NOT NULL COMMENT '用户登录名',
-    `password_hash` VARCHAR(255) NOT NULL COMMENT '密码哈希',
-    `email` VARCHAR(128) DEFAULT NULL COMMENT '邮箱',
-    `department` VARCHAR(64) NOT NULL COMMENT '所属部门',
-    `role_code` VARCHAR(32) NOT NULL DEFAULT 'EMPLOYEE' COMMENT '角色：ADMIN, MANAGER, EMPLOYEE',
-    `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
-    `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '修改时间',
-    PRIMARY KEY (`id`),
-    UNIQUE KEY `uk_username` (`username`),
-    UNIQUE KEY `uk_email` (`email`),
-    INDEX `idx_dept_role` (`department`, `role_code`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='系统用户表';
-```
+> **外键兼容性契约**：
+> - `tickets.applicant_employee_id`、`purchases.item_id`、`purchases.ticket_id`、`approvals.purchase_id`、`approvals.ticket_id`、`feedback_records.session_id` 均为 `nullable=True` 且 `ondelete="SET NULL"`，兼容先产生 LangGraph `interrupt()` 审批单再回填采购单、以及独立创建测试单据等调用路径；
+> - `chat_messages.session_id` 为 `nullable=False` 且 `ondelete="CASCADE"`，配合 `ChatSession.messages` (`cascade="all, delete-orphan", passive_deletes=True`) 实现会话删除级联清理；
+> - 所有组合索引字段总长度在 MySQL 8.4 `InnoDB / utf8mb4` 下均不超过 `600` 字节（远低于 `3072` 字节单索引上限）。
 
 ---
 
-#### 2.2.2 会话表 (`chat_sessions`)
-对应大模型对话交互的 Thread 实体，绑定 LangGraph 状态机检查点 ID。
+### 3.2 数据表结构清单 (8 张 ORM 表)
+
+#### 3.2.1 员工目录表 (`users` · 9 列)
+对应 `backend/models/user.py` (`User`)，存储企业员工档案与种子目录。
 
 | 字段名 | 数据类型 | 约束 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- | :--- |
-| `session_id` | `VARCHAR(64)` | PRIMARY KEY | - | 会话全局唯一 UUID |
-| `user_id` | `BIGINT` | FOREIGN KEY | - | 关联用户 ID |
-| `title` | `VARCHAR(128)` | NOT NULL | '新会话' | 会话默认标题 |
-| `langgraph_thread_id` | `VARCHAR(128)` | UNIQUE, NOT NULL | - | 关联 LangGraph 的持久化 Thread ID |
-| `created_at` | `DATETIME` | NOT NULL | CURRENT_TIMESTAMP | 创建时间 |
-| `updated_at` | `DATETIME` | NOT NULL | CURRENT_TIMESTAMP | 活跃更新时间 |
+| `id` | `INT` | PRIMARY KEY, AUTO_INCREMENT, INDEX | - | 内部自增主键 |
+| `employee_id` | `VARCHAR(50)` | UNIQUE, INDEX, NOT NULL | - | 员工唯一工号（如 `EMP-1001`） |
+| `name` | `VARCHAR(100)` | INDEX, NOT NULL | - | 员工姓名 |
+| `department` | `VARCHAR(100)` | INDEX, NOT NULL | - | 所属部门 |
+| `title` | `VARCHAR(100)` | NOT NULL | - | 岗位名称 |
+| `rank` | `VARCHAR(20)` | NOT NULL | - | 职级（如 `P6`, `M2`） |
+| `email` | `VARCHAR(100)` | INDEX (`ix_users_email`), NOT NULL | - | 企业邮箱 |
+| `status` | `VARCHAR(20)` | NOT NULL | `'Active'` | 在职状态 |
+| `join_date` | `VARCHAR(20)` | NULL | `NULL` | 入职日期 |
 
-**SQL 定义：**
-```sql
-CREATE TABLE `chat_sessions` (
-    `session_id` VARCHAR(64) NOT NULL COMMENT '会话UUID',
-    `user_id` BIGINT NOT NULL COMMENT '关联用户ID',
-    `title` VARCHAR(128) NOT NULL DEFAULT '新会话' COMMENT '会话名称',
-    `langgraph_thread_id` VARCHAR(128) NOT NULL COMMENT 'LangGraph Thread 关联主键',
-    `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '会话创建时间',
-    `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '最后修改时间',
-    PRIMARY KEY (`session_id`),
-    UNIQUE KEY `uk_thread_id` (`langgraph_thread_id`),
-    CONSTRAINT `fk_sessions_user_id` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='会话主表';
-```
+- **索引**：`ix_users_id`、`ix_users_employee_id` (UNIQUE)、`ix_users_name`、`ix_users_department`、`ix_users_department_status` (`department`, `status`)、`ix_users_email` (`email`)。
 
 ---
 
-#### 2.2.3 消息明细表 (`chat_messages`)
-记录每轮对话的交互内容，以便进行流式渲染、历史追溯和微调数据导出。
+#### 3.2.2 资产库存表 (`inventories` · 8 列)
+对应 `backend/models/inventory.py` (`Inventory`)，存储 IT 资产与办公设备库存台账。
 
 | 字段名 | 数据类型 | 约束 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- | :--- |
-| `id` | `BIGINT` | PRIMARY KEY, AUTO_INCREMENT | - | 消息自增 ID |
-| `session_id` | `VARCHAR(64)` | FOREIGN KEY | - | 会话外键 |
-| `role` | `VARCHAR(16)` | NOT NULL | - | 角色类型: `system`, `user`, `assistant`, `tool` |
-| `content` | `TEXT` | NULL | - | 消息纯文本内容 |
-| `tool_calls` | `JSON` | NULL | - | 当角色为 assistant 时的工具调用 Payload 元组 |
-| `created_at` | `DATETIME` | NOT NULL | CURRENT_TIMESTAMP | 写入时间 |
+| `id` | `INT` | PRIMARY KEY, AUTO_INCREMENT, INDEX | - | 内部自增主键 |
+| `item_id` | `VARCHAR(50)` | UNIQUE, INDEX, NOT NULL | - | 物料唯一编码（如 `DEV-001`） |
+| `item_name` | `VARCHAR(100)` | INDEX, NOT NULL | - | 物料名称 |
+| `spec` | `VARCHAR(200)` | NOT NULL | - | 规格型号说明 |
+| `unit_price` | `FLOAT` | NOT NULL | - | 标准参考单价 |
+| `stock` | `INT` | NOT NULL | - | 当前可用库存数量 |
+| `department` | `VARCHAR(100)` | INDEX, NOT NULL | - | 归口管理部门 |
+| `status` | `VARCHAR(50)` | NOT NULL | `'In Stock'` | 库存状态 |
 
-**SQL 定义：**
-```sql
-CREATE TABLE `chat_messages` (
-    `id` BIGINT AUTO_INCREMENT COMMENT '消息自增ID',
-    `session_id` VARCHAR(64) NOT NULL COMMENT '会话ID',
-    `role` VARCHAR(16) NOT NULL COMMENT '消息角色：system, user, assistant, tool',
-    `content` TEXT DEFAULT NULL COMMENT '消息文本',
-    `tool_calls` JSON DEFAULT NULL COMMENT '工具调用明细(JSON)',
-    `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '产生时间',
-    PRIMARY KEY (`id`),
-    CONSTRAINT `fk_messages_session_id` FOREIGN KEY (`session_id`) REFERENCES `chat_sessions` (`session_id`) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='会话消息明细表';
-```
+- **索引**：`ix_inventories_id`、`ix_inventories_item_id` (UNIQUE)、`ix_inventories_item_name`、`ix_inventories_department`、`ix_inventories_department_status` (`department`, `status`)、`ix_inventories_item_name_status` (`item_name`, `status`)。
 
 ---
 
-#### 2.2.4 企业闭环服务工单表 (`tickets`)
-记录由 Agent 对话工具或工单协同中心 (`/tickets`) 创建并流转的多部门闭环工单实体（对应 `backend/models/ticket.py` `Ticket` ORM，共 28 列）。
+#### 3.2.3 会话主表 (`chat_sessions` · 7 列)
+对应 `backend/models/chat.py` (`ChatSession`)，管理用户多轮对话会话。
 
 | 字段名 | 数据类型 | 约束 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- | :--- |
-| `id` | `INTEGER` | PRIMARY KEY, AUTO_INCREMENT | - | 内部自增主键 |
+| `id` | `INT` | PRIMARY KEY, AUTO_INCREMENT, INDEX | - | 内部自增主键 |
+| `session_id` | `VARCHAR(64)` | UNIQUE, INDEX, NOT NULL | - | 全局唯一会话 ID |
+| `user_id` | `VARCHAR(64)` | INDEX, NOT NULL | `'u_ws_default'` | 归属用户账号标识 |
+| `title` | `VARCHAR(200)` | NOT NULL | `'新对话'` | 会话标题 |
+| `is_deleted` | `BOOLEAN` | NOT NULL | `0` (`False`) | 软删除标志 |
+| `created_at` | `DATETIME` | NOT NULL | `datetime.utcnow` | 创建时间 |
+| `updated_at` | `DATETIME` | NOT NULL | `datetime.utcnow` | 最近活跃时间 |
+
+- **索引**：`ix_chat_sessions_id`、`ix_chat_sessions_session_id` (UNIQUE)、`ix_chat_sessions_user_id`、`ix_chat_sessions_user_deleted_updated` (`user_id`, `is_deleted`, `updated_at`)。
+
+---
+
+#### 3.2.4 会话消息明细表 (`chat_messages` · 9 列)
+对应 `backend/models/chat.py` (`ChatMessage`)，持久化对话消息、检索来源及 `ThoughtLine` 深度思考链。
+
+| 字段名 | 数据类型 | 约束 | 默认值 | 说明 |
+| :--- | :--- | :--- | :--- | :--- |
+| `id` | `INT` | PRIMARY KEY, AUTO_INCREMENT, INDEX | - | 消息自增主键 |
+| `session_id` | `VARCHAR(64)` | FK (`chat_sessions.session_id`, `ON DELETE CASCADE`), INDEX, NOT NULL | - | 关联会话 ID (`fk_chat_messages_session_id`) |
+| `role` | `VARCHAR(20)` | NOT NULL | - | 角色：`user`, `assistant`, `system`, `tool` |
+| `content` | `TEXT` | NOT NULL | - | 消息正文内容 |
+| `sources` | `TEXT` | NULL | `NULL` | JSON 序列化引用来源元数据 |
+| `thought` | `TEXT` | NULL | `NULL` | 完整深度思考文本 |
+| `duration_seconds` | `FLOAT` | NULL | `NULL` | 思考总耗时（秒） |
+| `thought_steps` | `TEXT` | NULL | `NULL` | JSON 序列化 `ThoughtLine` 步骤数组 |
+| `created_at` | `DATETIME` | NOT NULL | `datetime.utcnow` | 产生时间 |
+
+- **索引**：`ix_chat_messages_id`、`ix_chat_messages_session_id`、`ix_chat_messages_session_created` (`session_id`, `created_at`)。
+
+---
+
+#### 3.2.5 企业闭环服务工单表 (`tickets` · 29 列)
+对应 `backend/models/ticket.py` (`Ticket`)，承载多部门闭环工单与 SLA 审计轨迹。
+
+| 字段名 | 数据类型 | 约束 | 默认值 | 说明 |
+| :--- | :--- | :--- | :--- | :--- |
+| `id` | `INT` | PRIMARY KEY, AUTO_INCREMENT, INDEX | - | 内部自增主键 |
 | `ticket_id` | `VARCHAR(50)` | UNIQUE, INDEX, NOT NULL | - | 工单业务编号 (`TICK-YYYYMMDD-NNNN`) |
 | `title` | `VARCHAR(200)` | NOT NULL | - | 工单标题 |
 | `description` | `TEXT` | NOT NULL | - | 工单详细描述 |
-| `ticket_type` | `VARCHAR(50)` | - | `'GENERAL'` | 类型：`ASSET_LOAN`, `REPAIR`, `HR_SERVICE`, `FINANCE_REQUEST`, `SECURITY_REVIEW`, `CS_SUPPORT`, `PROCUREMENT_SERVICE`, `GENERAL` |
-| `requires_approval` | `BOOLEAN` | - | `0` (`False`) | 是否需要主管审批前置流转 |
-| `priority` | `VARCHAR(20)` | - | `'P3'` | 优先级：`P0` ~ `P4` |
-| `department` | `VARCHAR(50)` | - | `'IT'` | 规范受理部门代码：`IT`, `HR`, `PROCUREMENT`, `FINANCE`, `SECURITY`, `CS` |
-| `status` | `VARCHAR(30)` | - | `'OPEN'` | 状态：`PENDING_APPROVAL`, `OPEN`, `APPROVED`, `REJECTED`, `IN_PROGRESS`, `RESOLVED`, `CLOSED`, `REOPENED`, `CANCELLED` |
+| `ticket_type` | `VARCHAR(50)` | NOT NULL | `'GENERAL'` | 类型：`ASSET_LOAN`, `REPAIR`, `HR_SERVICE`, `FINANCE_REQUEST`, `SECURITY_REVIEW`, `CS_SUPPORT`, `PROCUREMENT_SERVICE`, `GENERAL` |
+| `requires_approval` | `BOOLEAN` | NOT NULL | `0` (`False`) | 是否需要主管审批前置流转 |
+| `priority` | `VARCHAR(20)` | NOT NULL | `'P3'` | 优先级：`P0` ~ `P4` |
+| `department` | `VARCHAR(50)` | NOT NULL | `'IT'` | 规范受理部门代码：`IT`, `HR`, `PROCUREMENT`, `FINANCE`, `SECURITY`, `CS` |
+| `status` | `VARCHAR(30)` | NOT NULL | `'OPEN'` | 状态：`PENDING_APPROVAL`, `OPEN`, `APPROVED`, `REJECTED`, `IN_PROGRESS`, `RESOLVED`, `CLOSED`, `REOPENED`, `CANCELLED` |
+| `applicant_employee_id` | `VARCHAR(50)` | FK (`users.employee_id`, `ON DELETE SET NULL`), INDEX, NULL | `NULL` | 申请人员工工号 (`fk_tickets_applicant_employee_id`) |
 | `applicant_username` | `VARCHAR(64)` | INDEX, NULL | `NULL` | 申请人账号（归属与 RBAC 隔离键） |
 | `applicant_name` | `VARCHAR(100)` | NULL | `NULL` | 申请人显示姓名 |
 | `applicant_department` | `VARCHAR(100)` | NULL | `NULL` | 申请人所属部门 |
-| `assignee_username` | `VARCHAR(64)` | NULL | `NULL` | 当前受理/处理人账号 |
-| `assignee_name` | `VARCHAR(100)` | NULL | `NULL` | 当前受理/处理人姓名 |
+| `assignee_username` | `VARCHAR(64)` | NULL | `NULL` | 当前受理人账号 |
+| `assignee_name` | `VARCHAR(100)` | NULL | `NULL` | 当前受理人姓名 |
 | `reviewer_username` | `VARCHAR(64)` | NULL | `NULL` | 主管审批人账号 |
 | `reviewer_name` | `VARCHAR(100)` | NULL | `NULL` | 主管审批人姓名 |
 | `review_comment` | `TEXT` | NULL | `NULL` | 主管审批/驳回批注 |
-| `resolution_note` | `TEXT` | NULL | `NULL` | 解决说明 / 处置结果备注 |
+| `resolution_note` | `TEXT` | NULL | `NULL` | 解决说明 / 处置备注 |
 | `workflow_logs` | `TEXT` | NULL | `NULL` | JSON 数组格式全生命周期审计轨迹 |
-| `response_sla` | `VARCHAR(50)` | NULL | `NULL` | 响应 SLA 目标（如 `< 1 小时`） |
-| `resolution_sla` | `VARCHAR(50)` | NULL | `NULL` | 解决 SLA 目标（如 `< 8 小时`） |
+| `response_sla` | `VARCHAR(50)` | NULL | `NULL` | 响应 SLA 目标 |
+| `resolution_sla` | `VARCHAR(50)` | NULL | `NULL` | 解决 SLA 目标 |
 | `action_taken` | `VARCHAR(200)` | NULL | `NULL` | SLA 处置队列动作说明 |
 | `approved_at` | `DATETIME` | NULL | `NULL` | 主管审批通过时间戳 |
-| `started_at` | `DATETIME` | NULL | `NULL` | 开始受理处置时间戳 |
+| `started_at` | `DATETIME` | NULL | `NULL` | 开始受理时间戳 |
 | `resolved_at` | `DATETIME` | NULL | `NULL` | 标记已解决时间戳 |
-| `closed_at` | `DATETIME` | NULL | `NULL` | 确认关闭时间戳（重开时置空） |
-| `created_at` | `DATETIME` | NOT NULL | CURRENT_TIMESTAMP | 创建时间 |
-| `updated_at` | `DATETIME` | NULL | CURRENT_TIMESTAMP | 最近更新时间戳 |
+| `closed_at` | `DATETIME` | NULL | `NULL` | 确认关闭时间戳 |
+| `created_at` | `DATETIME` | NOT NULL | `datetime.utcnow` | 创建时间 |
+| `updated_at` | `DATETIME` | NULL | `datetime.utcnow` | 最近更新时间 |
 
-**SQL 定义：**
-```sql
-CREATE TABLE `tickets` (
-    `id` INT AUTO_INCREMENT COMMENT '内部主键',
-    `ticket_id` VARCHAR(50) NOT NULL COMMENT '工单业务编号',
-    `title` VARCHAR(200) NOT NULL COMMENT '工单标题',
-    `description` TEXT NOT NULL COMMENT '工单描述',
-    `ticket_type` VARCHAR(50) DEFAULT 'GENERAL' COMMENT '工单类型',
-    `requires_approval` BOOLEAN DEFAULT 0 COMMENT '是否需要主管审批',
-    `priority` VARCHAR(20) DEFAULT 'P3' COMMENT '优先级 P0-P4',
-    `department` VARCHAR(50) DEFAULT 'IT' COMMENT '规范受理部门代码',
-    `status` VARCHAR(30) DEFAULT 'OPEN' COMMENT '闭环状态机状态',
-    `applicant_username` VARCHAR(64) DEFAULT NULL COMMENT '申请人账号',
-    `applicant_name` VARCHAR(100) DEFAULT NULL COMMENT '申请人姓名',
-    `applicant_department` VARCHAR(100) DEFAULT NULL COMMENT '申请人部门',
-    `assignee_username` VARCHAR(64) DEFAULT NULL COMMENT '处理人账号',
-    `assignee_name` VARCHAR(100) DEFAULT NULL COMMENT '处理人姓名',
-    `reviewer_username` VARCHAR(64) DEFAULT NULL COMMENT '审批人账号',
-    `reviewer_name` VARCHAR(100) DEFAULT NULL COMMENT '审批人姓名',
-    `review_comment` TEXT DEFAULT NULL COMMENT '审批批注',
-    `resolution_note` TEXT DEFAULT NULL COMMENT '解决备注',
-    `workflow_logs` TEXT DEFAULT NULL COMMENT 'JSON 闭环流转审计日志',
-    `response_sla` VARCHAR(50) DEFAULT NULL COMMENT '响应SLA',
-    `resolution_sla` VARCHAR(50) DEFAULT NULL COMMENT '解决SLA',
-    `action_taken` VARCHAR(200) DEFAULT NULL COMMENT 'SLA处置动作',
-    `approved_at` DATETIME DEFAULT NULL COMMENT '审批时间',
-    `started_at` DATETIME DEFAULT NULL COMMENT '开始受理时间',
-    `resolved_at` DATETIME DEFAULT NULL COMMENT '解决时间',
-    `closed_at` DATETIME DEFAULT NULL COMMENT '关闭时间',
-    `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
-    `updated_at` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
-    PRIMARY KEY (`id`),
-    UNIQUE KEY `uk_tickets_ticket_id` (`ticket_id`),
-    INDEX `idx_tickets_applicant` (`applicant_username`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='企业闭环服务工单表';
-```
+- **索引**：`ix_tickets_id`、`ix_tickets_ticket_id` (UNIQUE)、`ix_tickets_applicant_employee_id`、`ix_tickets_applicant_username`、`ix_tickets_department_status` (`department`, `status`)、`ix_tickets_applicant_status` (`applicant_username`, `status`)、`ix_tickets_priority_status_created` (`priority`, `status`, `created_at`)、`ix_tickets_created_at` (`created_at`)。
 
 ---
 
-#### 2.2.5 审批表 (`approvals`)
-针对大额采购等关键敏感工具调用的人机协同拦截与审批流水实体（对应 `backend/models/approval.py` `Approval` ORM，共 18 列）。
+#### 3.2.6 采购订单表 (`purchases` · 15 列)
+对应 `backend/models/purchase.py` (`Purchase`)，记录采购申请单据及与库存/工单的关联。
 
 | 字段名 | 数据类型 | 约束 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- | :--- |
-| `id` | `INTEGER` | PRIMARY KEY, AUTO_INCREMENT | - | 内部自增主键 |
-| `approval_id` | `VARCHAR(50)` | UNIQUE, INDEX, NOT NULL | - | 审批单唯一编号 (`APP-YYYYMMDD-NNNN`) |
-| `thread_id` | `VARCHAR(100)` | INDEX, NOT NULL | - | LangGraph 中途唤醒 Thread ID |
-| `purchase_id` | `VARCHAR(50)` | NULL | `NULL` | 关联采购订单号 |
+| `id` | `INT` | PRIMARY KEY, AUTO_INCREMENT, INDEX | - | 内部自增主键 |
+| `purchase_id` | `VARCHAR(50)` | UNIQUE, INDEX, NOT NULL | - | 采购单唯一编号 (`PO-*`) |
+| `item_id` | `VARCHAR(50)` | FK (`inventories.item_id`, `ON DELETE SET NULL`), INDEX, NULL | `NULL` | 关联物料编码 (`fk_purchases_item_id`) |
+| `ticket_id` | `VARCHAR(50)` | FK (`tickets.ticket_id`, `ON DELETE SET NULL`), INDEX, NULL | `NULL` | 关联工单编号 (`fk_purchases_ticket_id`) |
+| `applicant_username` | `VARCHAR(64)` | INDEX, NULL | `NULL` | 申请人账号 |
 | `item_name` | `VARCHAR(100)` | NOT NULL | - | 采购物料名称 |
-| `quantity` | `INTEGER` | NOT NULL | - | 采购数量 |
+| `quantity` | `INT` | NOT NULL | - | 采购数量 |
+| `unit_price` | `FLOAT` | NOT NULL | - | 采购单价 |
+| `total_price` | `FLOAT` | NOT NULL | - | 采购总价 |
+| `department` | `VARCHAR(100)` | NOT NULL | - | 归口部门 |
+| `reason` | `VARCHAR(200)` | NULL | `NULL` | 采购事由 |
+| `approval_status` | `VARCHAR(50)` | NOT NULL | - | 审批结果状态 |
+| `approval_node` | `VARCHAR(100)` | NULL | `NULL` | 审批节点名称 |
+| `action_note` | `VARCHAR(200)` | NULL | `NULL` | 处置说明 |
+| `created_at` | `DATETIME` | NOT NULL | `datetime.utcnow` | 创建时间 |
+
+- **索引**：`ix_purchases_id`、`ix_purchases_purchase_id` (UNIQUE)、`ix_purchases_item_id`、`ix_purchases_ticket_id`、`ix_purchases_applicant_username`、`ix_purchases_department_status` (`department`, `approval_status`)、`ix_purchases_applicant_status` (`applicant_username`, `approval_status`)、`ix_purchases_created_at` (`created_at`)。
+
+---
+
+#### 3.2.7 审批决策流水表 (`approvals` · 19 列)
+对应 `backend/models/approval.py` (`Approval`)，记录大额采购等敏感操作的 HITL 中断审批流水。
+
+| 字段名 | 数据类型 | 约束 | 默认值 | 说明 |
+| :--- | :--- | :--- | :--- | :--- |
+| `id` | `INT` | PRIMARY KEY, AUTO_INCREMENT, INDEX | - | 内部自增主键 |
+| `approval_id` | `VARCHAR(50)` | UNIQUE, INDEX, NOT NULL | - | 审批单唯一编号 (`APP-*`) |
+| `thread_id` | `VARCHAR(100)` | INDEX, NOT NULL | - | LangGraph 中途唤醒 Thread ID |
+| `purchase_id` | `VARCHAR(50)` | FK (`purchases.purchase_id`, `ON DELETE SET NULL`), INDEX, NULL | `NULL` | 关联采购单号 (`fk_approvals_purchase_id`) |
+| `ticket_id` | `VARCHAR(50)` | FK (`tickets.ticket_id`, `ON DELETE SET NULL`), INDEX, NULL | `NULL` | 关联工单编号 (`fk_approvals_ticket_id`) |
+| `item_name` | `VARCHAR(100)` | NOT NULL | - | 采购物料名称 |
+| `quantity` | `INT` | NOT NULL | - | 采购数量 |
 | `unit_price` | `FLOAT` | NOT NULL | - | 单价 |
 | `total_price` | `FLOAT` | NOT NULL | - | 总价 |
 | `department` | `VARCHAR(100)` | NOT NULL | - | 归口部门 |
 | `reason` | `VARCHAR(200)` | NULL | `NULL` | 申请事由 |
 | `status` | `VARCHAR(50)` | NOT NULL | `'PENDING'` | 状态：`PENDING`, `APPROVED`, `REJECTED` |
-| `applicant_username` | `VARCHAR(64)` | INDEX, NULL | `NULL` | 申请人账号（支撑 `GET /api/v1/approval/mine`） |
+| `applicant_username` | `VARCHAR(64)` | INDEX, NULL | `NULL` | 申请人账号（支撑 `/api/v1/approval/mine`） |
 | `applicant_name` | `VARCHAR(100)` | NULL | `NULL` | 申请人姓名 |
 | `approver_username` | `VARCHAR(64)` | NULL | `NULL` | 审批主管账号 |
 | `approver_name` | `VARCHAR(100)` | NULL | `NULL` | 审批主管姓名 |
 | `comment` | `VARCHAR(500)` | NULL | `NULL` | 主管审批批注 / 驳回原因 |
-| `created_at` | `DATETIME` | NOT NULL | CURRENT_TIMESTAMP | 创建时间 |
-| `updated_at` | `DATETIME` | NULL | CURRENT_TIMESTAMP | 审批处理时间 |
+| `created_at` | `DATETIME` | NOT NULL | `datetime.utcnow` | 发起时间 |
+| `updated_at` | `DATETIME` | NULL | `datetime.utcnow` | 审批处理时间 |
 
-**SQL 定义：**
-```sql
-CREATE TABLE `approvals` (
-    `id` INT AUTO_INCREMENT COMMENT '内部主键',
-    `approval_id` VARCHAR(50) NOT NULL COMMENT '审批单编号',
-    `thread_id` VARCHAR(100) NOT NULL COMMENT '中途唤醒线程ID',
-    `purchase_id` VARCHAR(50) DEFAULT NULL COMMENT '关联采购单号',
-    `item_name` VARCHAR(100) NOT NULL COMMENT '物料名称',
-    `quantity` INT NOT NULL COMMENT '数量',
-    `unit_price` DOUBLE NOT NULL COMMENT '单价',
-    `total_price` DOUBLE NOT NULL COMMENT '总金额',
-    `department` VARCHAR(100) NOT NULL COMMENT '归口部门',
-    `reason` VARCHAR(200) DEFAULT NULL COMMENT '申请事由',
-    `status` VARCHAR(50) NOT NULL DEFAULT 'PENDING' COMMENT 'PENDING, APPROVED, REJECTED',
-    `applicant_username` VARCHAR(64) DEFAULT NULL COMMENT '申请人账号',
-    `applicant_name` VARCHAR(100) DEFAULT NULL COMMENT '申请人姓名',
-    `approver_username` VARCHAR(64) DEFAULT NULL COMMENT '审批人账号',
-    `approver_name` VARCHAR(100) DEFAULT NULL COMMENT '审批人姓名',
-    `comment` VARCHAR(500) DEFAULT NULL COMMENT '审批批注',
-    `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '发起时间',
-    `updated_at` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '审批处理时间',
-    PRIMARY KEY (`id`),
-    UNIQUE KEY `uk_approvals_approval_id` (`approval_id`),
-    INDEX `idx_approvals_thread` (`thread_id`),
-    INDEX `idx_approvals_applicant` (`applicant_username`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='审批决策流水表';
-```
-
-> **幂等增量表结构升级机制 (`ensure_schema_columns()`, `backend/db/session.py`)**：
-> 由于本仓库未引入 Alembic 迁移脚本目录（`backend/migrations/`），`backend/db/session.py` 提供 `ensure_schema_columns(target_engine=None)` 并在 `_create_db_engine()`（同时覆盖主 SQLite/MySQL 与回退本地 `enterprise_ai_demo.db`）及 `seed_initial_data()` 启动时自动执行：
-> 1. 通过 `sqlalchemy.inspect(eng)` 实时探测已存在的 `tickets` 与 `approvals` 表列名；
-> 2. 仅针对缺失的扩展列（`_SCHEMA_COLUMN_MIGRATIONS` 静态白名单 DDL 元组，无任何用户输入拼接）执行幂等 `ALTER TABLE <table> ADD COLUMN <col> <ddl>`，并捕获 `duplicate column` / `already exists` 并发异常；
-> 3. 保障历史存量 `enterprise_ai_demo.db` 与 MySQL 库零停机、零数据丢失无缝升级至 28 列 `tickets` 与 18 列 `approvals`。
+- **索引**：`ix_approvals_id`、`ix_approvals_approval_id` (UNIQUE)、`ix_approvals_thread_id`、`ix_approvals_purchase_id`、`ix_approvals_ticket_id`、`ix_approvals_applicant_username`、`ix_approvals_department_status` (`department`, `status`)、`ix_approvals_applicant_status` (`applicant_username`, `status`)、`ix_approvals_status_created_at` (`status`, `created_at`)。
 
 ---
 
-#### 2.2.6 知识库文档主表 (`knowledge_docs`)
-记录用户上传到企业知识库中的原始文档元数据。
+#### 3.2.8 人类反馈与 DPO 评测样本表 (`feedback_records` · 8 列)
+对应 `backend/models/feedback.py` (`FeedbackRecord`)，记录用户点赞/点踩评分与纠正上下文快照。
 
 | 字段名 | 数据类型 | 约束 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- | :--- |
-| `doc_id` | `BIGINT` | PRIMARY KEY, AUTO_INCREMENT | - | 文档唯一标识 ID |
-| `title` | `VARCHAR(255)` | NOT NULL | - | 文档标题（文件名） |
-| `file_path` | `VARCHAR(512)` | NOT NULL | - | 文件在 S3/MinIO 中的存储相对路径 |
-| `file_type` | `VARCHAR(32)` | NOT NULL | - | 后缀名（PDF, DOCX, XLSX, TXT 等） |
-| `file_size` | `BIGINT` | NOT NULL | - | 文件字节大小 (Bytes) |
-| `status` | `VARCHAR(32)` | NOT NULL | 'PARSING' | 状态: `PARSING`, `PARSED`, `FAILED` |
-| `creator_id` | `BIGINT` | FOREIGN KEY | - | 上传人员 ID |
-| `created_at` | `DATETIME` | NOT NULL | CURRENT_TIMESTAMP | 上传时间 |
+| `id` | `INT` | PRIMARY KEY, AUTO_INCREMENT | - | 自增主键 |
+| `session_id` | `VARCHAR(64)` | FK (`chat_sessions.session_id`, `ON DELETE SET NULL`), INDEX, NULL | `NULL` | 关联会话 ID (`fk_feedback_records_session_id`) |
+| `thread_id` | `VARCHAR(128)` | INDEX, NOT NULL | - | 对话 Thread ID |
+| `message_id` | `VARCHAR(128)` | INDEX, NOT NULL | - | 评价目标消息 ID |
+| `score` | `INT` | NOT NULL | - | 反馈评分：`1` (like) / `-1` (dislike) |
+| `user_correction` | `TEXT` | NULL | `NULL` | 用户补充纠正说明 |
+| `context_snapshot` | `JSON` | NULL | `NULL` | 运行时上下文快照 |
+| `created_at` | `DATETIME` | NOT NULL | `UTC now` | 创建时间（timezone-aware UTC） |
 
-**SQL 定义：**
-```sql
-CREATE TABLE `knowledge_docs` (
-    `doc_id` BIGINT AUTO_INCREMENT COMMENT '文档唯一自增ID',
-    `title` VARCHAR(255) NOT NULL COMMENT '文件名/标题',
-    `file_path` VARCHAR(512) NOT NULL COMMENT '对象存储S3绝对路径',
-    `file_type` VARCHAR(32) NOT NULL COMMENT '扩展名',
-    `file_size` BIGINT NOT NULL COMMENT '文件字节大小',
-    `status` VARCHAR(32) NOT NULL DEFAULT 'PARSING' COMMENT '解析中, 已解析, 失败',
-    `creator_id` BIGINT NOT NULL COMMENT '创建者ID',
-    `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '上传时间',
-    PRIMARY KEY (`doc_id`),
-    CONSTRAINT `fk_docs_creator` FOREIGN KEY (`creator_id`) REFERENCES `users` (`id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='知识库文档主表';
-```
+- **索引**：`ix_feedback_records_session_id`、`ix_feedback_records_thread_id`、`ix_feedback_records_message_id`、`ix_feedback_records_thread_created` (`thread_id`, `created_at`)、`ix_feedback_records_score_created` (`score`, `created_at`)。
 
 ---
 
-#### 2.2.7 文档分块关系表 (`knowledge_chunks`)
-记录文档在切片（Chunking）并写入 Qdrant 后的对应关系，用以支持文档的增删改查。
+## 4. 向量数据库 (Qdrant) 设计
 
-| 字段名 | 数据类型 | 约束 | 默认值 | 说明 |
-| :--- | :--- | :--- | :--- | :--- |
-| `chunk_id` | `BIGINT` | PRIMARY KEY, AUTO_INCREMENT | - | 分块自增主键 |
-| `doc_id` | `BIGINT` | FOREIGN KEY | - | 关联文档主键 |
-| `qdrant_point_id` | `VARCHAR(64)` | UNIQUE, NOT NULL | - | 对应 Qdrant 中的 Point UUID |
-| `raw_text` | `TEXT` | NOT NULL | - | 本分块的纯文本上下文 |
-| `token_count` | `INT` | NOT NULL | - | 本分块的 Token 计数 |
-| `metadata_payload` | `JSON` | NULL | - | 附属元数据（如章节、页码、OCR 信息） |
-| `created_at` | `DATETIME` | NOT NULL | CURRENT_TIMESTAMP | 创建时间 |
+### 4.1 Qdrant 集合结构 (`enterprise_knowledge`)
+- **部署模式**：本地持久化存储（`local_storage`，路径 `backend/data/qdrant_storage`，生产环境可配置 `QDRANT_HOST`/`QDRANT_PORT`）。
+- **Collection 名称**：`enterprise_knowledge`（当前已索引 `7,458` 个 Points）。
+- **向量维度 (Vector Dimension)**：`1024` 维（当前默认运行引擎 `local-semantic-ngram-v1`，后续 `Issue-0069` 将升级接入真实 ONNX / 远程 Embedding 与维度对齐）。
+- **距离度量 (Distance Metric)**：`Cosine`（余弦相似度）。
 
-**SQL 定义：**
-```sql
-CREATE TABLE `knowledge_chunks` (
-    `chunk_id` BIGINT AUTO_INCREMENT COMMENT '分块ID',
-    `doc_id` BIGINT NOT NULL COMMENT '文档ID',
-    `qdrant_point_id` VARCHAR(64) NOT NULL COMMENT 'Qdrant端对应的Point ID',
-    `raw_text` TEXT NOT NULL COMMENT '分块原文',
-    `token_count` INT NOT NULL COMMENT 'Token数量',
-    `metadata_payload` JSON DEFAULT NULL COMMENT 'Payload元数据备份',
-    `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '记录时间',
-    PRIMARY KEY (`chunk_id`),
-    UNIQUE KEY `uk_qdrant_point` (`qdrant_point_id`),
-    CONSTRAINT `fk_chunks_doc_id` FOREIGN KEY (`doc_id`) REFERENCES `knowledge_docs` (`doc_id`) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='文档分块映射表';
-```
-
----
-
-#### 2.2.8 Token 用量审计表 (`token_logs`)
-精确核算每次 API 请求带来的 Token 成本和金钱消耗。
-
-| 字段名 | 数据类型 | 约束 | 默认值 | 说明 |
-| :--- | :--- | :--- | :--- | :--- |
-| `log_id` | `BIGINT` | PRIMARY KEY, AUTO_INCREMENT | - | 审计自增 ID |
-| `user_id` | `BIGINT` | FOREIGN KEY | - | 触发问答的用户 ID |
-| `model_name` | `VARCHAR(64)` | NOT NULL | - | 被调用的模型名称 |
-| `prompt_tokens` | `INT` | NOT NULL | - | 输入 Token 数 |
-| `completion_tokens` | `INT` | NOT NULL | - | 输出 Token 数 |
-| `cost_usd` | `DECIMAL(10, 6)` | NOT NULL | - | 本次生成核算美元成本 |
-| `request_id` | `VARCHAR(64)` | UNIQUE, NOT NULL | - | 模型返回的 API Request ID |
-| `created_at` | `DATETIME` | NOT NULL | CURRENT_TIMESTAMP | 消费发生时间 |
-
-**SQL 定义：**
-```sql
-CREATE TABLE `token_logs` (
-    `log_id` BIGINT AUTO_INCREMENT COMMENT '用量自增ID',
-    `user_id` BIGINT NOT NULL COMMENT '发生用户ID',
-    `model_name` VARCHAR(64) NOT NULL COMMENT '调用模型',
-    `prompt_tokens` INT NOT NULL COMMENT '输入Token',
-    `completion_tokens` INT NOT NULL COMMENT '输出Token',
-    `cost_usd` DECIMAL(10,6) NOT NULL COMMENT '核算成本(美元)',
-    `request_id` VARCHAR(64) NOT NULL COMMENT 'API请求ID',
-    `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '记录时间',
-    PRIMARY KEY (`log_id`),
-    UNIQUE KEY `uk_request_id` (`request_id`),
-    INDEX `idx_user_model_cost` (`user_id`, `model_name`, `cost_usd`),
-    CONSTRAINT `fk_token_logs_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Token用量审计表';
-```
-
----
-
-### 2.3 企业 ERP Mock 系统表设计
-用以模拟真实的 ERP/HR 关系数据库，供 Function Calling 进行查询与变更。
-
-#### 2.3.1 ERP 员工信息表 (`erp_employees`)
-```sql
-CREATE TABLE `erp_employees` (
-    `emp_id` INT AUTO_INCREMENT COMMENT '员工工号',
-    `name` VARCHAR(64) NOT NULL COMMENT '姓名',
-    `email` VARCHAR(128) NOT NULL COMMENT '邮箱',
-    `department` VARCHAR(64) NOT NULL COMMENT '部门',
-    `position` VARCHAR(64) NOT NULL COMMENT '职位',
-    `phone` VARCHAR(32) DEFAULT NULL COMMENT '电话',
-    PRIMARY KEY (`emp_id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='[MOCK] ERP 员工表';
-```
-
-#### 2.3.2 ERP 商品库存表 (`erp_inventory`)
-```sql
-CREATE TABLE `erp_inventory` (
-    `item_code` VARCHAR(64) NOT NULL COMMENT '物料编码',
-    `item_name` VARCHAR(128) NOT NULL COMMENT '物料名称',
-    `quantity` INT NOT NULL DEFAULT 0 COMMENT '库存数量',
-    `price` DECIMAL(10,2) NOT NULL COMMENT '单价',
-    `location` VARCHAR(64) NOT NULL COMMENT '货架/仓库位置',
-    PRIMARY KEY (`item_code`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='[MOCK] ERP 库存表';
-```
-
-#### 2.3.3 ERP 采购单表 (`erp_purchases`)
-```sql
-CREATE TABLE `erp_purchases` (
-    `purchase_id` BIGINT AUTO_INCREMENT COMMENT '采购工单ID',
-    `item_code` VARCHAR(64) NOT NULL COMMENT '采购物料编码',
-    `quantity` INT NOT NULL COMMENT '数量',
-    `total_price` DECIMAL(12,2) NOT NULL COMMENT '总金额',
-    `applicant_id` BIGINT NOT NULL COMMENT '申请人工号',
-    `status` VARCHAR(32) NOT NULL DEFAULT 'PENDING' COMMENT 'PENDING, APPROVED, REJECTED',
-    `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    PRIMARY KEY (`purchase_id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='[MOCK] ERP 采购订单表';
-```
-
----
-
-## 3. 向量数据库 (Qdrant) 设计
-
-### 3.1 Qdrant 集合 (Collection) 结构
-我们创建一个名为 `enterprise_knowledge` 的 Qdrant Collection：
-
-- **向量维度 (Vector Dimension)**: 1024 维 (对应 BGE-M3 编码器输出)。
-- **距离度量 (Distance Metric)**: Cosine (余弦相似度)。
-
-### 3.2 Payload 元数据结构
-为了支持基于多租户和部门权限的精细检索过滤，每一个写入 Qdrant 的 Point 都会携带以下 Payload：
+### 4.2 Payload 元数据结构与过滤边界
+每个写入 Qdrant 的 Point 携带结构化元数据（用于来源溯源与领域加权检索，不包含 4 级安全密级前端权限切换器，该项已永久剔除 `[EXCLUDED]`）：
 
 ```json
 {
-  "doc_id": 10287,
-  "chunk_id": 98124,
-  "department": "R&D",
-  "category": "Security Policy",
-  "security_level": "CONFIDENTIAL",
-  "text": "本章节详细描述了企业核心代码资产的访问与备份规范。所有开发人员在提交代码至生产分支前，必须通过 SonarQube 安全扫描，并且获取至少两名高级工程师的 Review 同意。违者将依据安全条例进行处罚。",
-  "created_at": "2026-07-21T15:50:00Z"
+  "source_file": "01_FINANCE_TRAVEL_POLICY.md",
+  "category": "FINANCE",
+  "section_path": "第 3 章 差旅住宿与交通报销标准",
+  "chunk_id": "uuid5-deterministic-id",
+  "text": "..."
 }
 ```
-
-### 3.3 检索过滤索引 (Payload Indexing)
-为提高海量检索效率，需在 Qdrant 中对过滤字段（Field）建立 Keyword / Integer 类型的 Payload Index：
-- **`doc_id`**: 整数索引（用于文档级级联删除）。
-- **`department`**: 关键字索引（用于跨部门数据隔离过滤）。
-- **`security_level`**: 关键字索引（根据当前会话用户的密级鉴权，防止越权检索敏感知识）。
-- **`category`**: 关键字索引（过滤知识库分类）。

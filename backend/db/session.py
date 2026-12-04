@@ -1,127 +1,89 @@
-"""SQLAlchemy 2.0 Database Session Manager."""
+"""SQLAlchemy 2.0 Database Session Manager for MySQL 8.4 & Explicit Test Isolation."""
 
 import logging
-from typing import Dict, Optional, Tuple
-from sqlalchemy import create_engine, inspect, text
-from sqlalchemy.engine import Connection, Engine
-from sqlalchemy.orm import sessionmaker, DeclarativeBase
+import os
+from typing import Any, Dict, Generator, Optional
+
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
+from sqlalchemy.pool import StaticPool
+
 from backend.core.config import settings
 
 logger = logging.getLogger(__name__)
 
+_TRUE_VALUES = {"1", "true", "yes", "on"}
+_FALSE_VALUES = {"0", "false", "no", "off"}
 
-# 1. Base Model Class
+
 class Base(DeclarativeBase):
-    pass
+    """Shared SQLAlchemy 2.0 declarative base for all ORM models."""
 
 
-_SCHEMA_COLUMN_MIGRATIONS: Dict[str, Tuple[Tuple[str, str], ...]] = {
-    "tickets": (
-        ("ticket_type", "VARCHAR(50) DEFAULT 'GENERAL'"),
-        ("requires_approval", "BOOLEAN DEFAULT 0"),
-        ("applicant_username", "VARCHAR(64)"),
-        ("applicant_name", "VARCHAR(100)"),
-        ("applicant_department", "VARCHAR(100)"),
-        ("assignee_username", "VARCHAR(64)"),
-        ("assignee_name", "VARCHAR(100)"),
-        ("reviewer_username", "VARCHAR(64)"),
-        ("reviewer_name", "VARCHAR(100)"),
-        ("review_comment", "TEXT"),
-        ("resolution_note", "TEXT"),
-        ("workflow_logs", "TEXT"),
-        ("approved_at", "DATETIME"),
-        ("started_at", "DATETIME"),
-        ("resolved_at", "DATETIME"),
-        ("closed_at", "DATETIME"),
-        ("updated_at", "DATETIME"),
-    ),
-    "approvals": (
-        ("applicant_username", "VARCHAR(64)"),
-        ("applicant_name", "VARCHAR(100)"),
-        ("approver_username", "VARCHAR(64)"),
-        ("approver_name", "VARCHAR(100)"),
-        ("comment", "VARCHAR(500)"),
-    ),
-}
+def is_testing_mode() -> bool:
+    """Returns True only when explicit pytest/test isolation is active."""
+    if os.getenv("RUN_LIVE_MYSQL_TESTS", "").strip().lower() in _TRUE_VALUES:
+        return False
+
+    env_testing = os.getenv("TESTING")
+    if env_testing is not None:
+        normalized = env_testing.strip().lower()
+        if normalized in _TRUE_VALUES:
+            return True
+        if normalized in _FALSE_VALUES:
+            return False
+
+    if getattr(settings, "TESTING", False):
+        return True
+
+    return bool(os.getenv("PYTEST_CURRENT_TEST"))
 
 
-def ensure_schema_columns(target_engine: Optional[Engine | Connection] = None) -> None:
-    """Idempotently adds newly introduced ORM columns to existing SQLite/MySQL tables."""
-    raw_bind = target_engine or engine
-    if raw_bind is None:
-        return
-    eng: Engine = raw_bind.engine if isinstance(raw_bind, Connection) else raw_bind
-
-    inspector = inspect(eng)
-    for table_name, columns in _SCHEMA_COLUMN_MIGRATIONS.items():
-        if not inspector.has_table(table_name):
-            continue
-        existing_cols = {col["name"] for col in inspector.get_columns(table_name)}
-        missing = [(col_name, col_ddl) for col_name, col_ddl in columns if col_name not in existing_cols]
-        if not missing:
-            continue
-        with eng.begin() as conn:
-            for col_name, col_ddl in missing:
-                try:
-                    conn.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_ddl}"))
-                    logger.info("[Database] Migrated missing column %s.%s", table_name, col_name)
-                except Exception as col_err:
-                    err_msg = str(col_err).lower()
-                    if "duplicate column" in err_msg or "already exists" in err_msg:
-                        continue
-                    logger.warning("[Database] Could not add column %s.%s: %s", table_name, col_name, col_err)
-
-
-def _create_db_engine():
-    uri = settings.SQLALCHEMY_DATABASE_URI
-    if "sqlite" in uri:
-        eng = create_engine(uri, connect_args={"check_same_thread": False})
-        Base.metadata.create_all(bind=eng)
-        ensure_schema_columns(eng)
-        return eng
-
-    # Try connecting to configured database
-    try:
-        eng = create_engine(
-            uri,
-            pool_pre_ping=True,
-            pool_size=10,
-            max_overflow=20
+def resolve_database_uri(database_url: Optional[str] = None) -> str:
+    """Resolves the active SQLAlchemy URI without silent fallback to SQLite demo files."""
+    if database_url:
+        return database_url
+    if is_testing_mode():
+        return (
+            os.getenv("TEST_DATABASE_URL")
+            or getattr(settings, "TEST_DATABASE_URL", None)
+            or "sqlite:///:memory:"
         )
-        with eng.connect() as conn:
-            conn.execute(text("SELECT 1"))
-        ensure_schema_columns(eng)
+    return settings.SQLALCHEMY_DATABASE_URI
+
+
+def create_db_engine(database_url: Optional[str] = None) -> Engine:
+    """Creates a lazy SQLAlchemy Engine for MySQL 8.4 or explicit SQLite test isolation."""
+    uri = resolve_database_uri(database_url=database_url)
+    if uri.startswith("sqlite"):
+        is_memory = uri in ("sqlite://", "sqlite:///:memory:") or ":memory:" in uri
+        engine_kwargs: Dict[str, Any] = {
+            "connect_args": {"check_same_thread": False},
+        }
+        if is_memory:
+            engine_kwargs["poolclass"] = StaticPool
+        eng = create_engine(uri, **engine_kwargs)
+        import backend.models  # noqa: F401
+
+        Base.metadata.create_all(bind=eng)
         return eng
-    except Exception as e:
-        if settings.ENVIRONMENT in ("development", "test"):
-            logger.warning(
-                f"[Database] Target database unreachable ({e}). "
-                "Falling back to local SQLite demo database ('sqlite:///./enterprise_ai_demo.db')."
-            )
-            fallback_eng = create_engine(
-                "sqlite:///./enterprise_ai_demo.db",
-                connect_args={"check_same_thread": False}
-            )
-            Base.metadata.create_all(bind=fallback_eng)
-            ensure_schema_columns(fallback_eng)
-            try:
-                from backend.db.seed import seed_initial_data
-                with sessionmaker(bind=fallback_eng)() as s:
-                    seed_initial_data(s)
-            except Exception as seed_err:
-                logger.warning(f"[Database] Seed warning: {seed_err}")
-            return fallback_eng
-        raise
+
+    return create_engine(
+        uri,
+        pool_pre_ping=True,
+        pool_size=10,
+        max_overflow=20,
+        pool_recycle=3600,
+    )
 
 
-engine = _create_db_engine()
+engine: Engine = create_db_engine()
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 
-def get_db():
-    """
-    Dependency generator for DB sessions.
-    """
+def get_db() -> Generator[Session, None, None]:
+    """FastAPI dependency generator yielding an isolated database session."""
     db = SessionLocal()
     try:
         yield db
@@ -129,14 +91,19 @@ def get_db():
         db.close()
 
 
-def check_mysql_health() -> bool:
-    """
-    Checks database connectivity.
-    """
-    try:
-        with engine.connect() as connection:
-            connection.execute(text("SELECT 1"))
-        return True
-    except Exception:
-        return False
+def verify_mysql_connection(target_engine: Optional[Engine] = None) -> None:
+    """Executes SELECT 1 against the target engine and raises on connectivity failure."""
+    eng = target_engine or engine
+    with eng.connect() as connection:
+        connection.execute(text("SELECT 1"))
 
+
+def check_mysql_health(target_engine: Optional[Engine] = None) -> bool:
+    """Checks database connectivity via SELECT 1."""
+    eng = target_engine or engine
+    try:
+        verify_mysql_connection(target_engine=eng)
+        return True
+    except Exception as exc:
+        logger.warning("[Database] Health check failed: %s", exc)
+        return False

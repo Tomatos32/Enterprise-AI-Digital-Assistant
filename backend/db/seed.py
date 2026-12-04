@@ -1,7 +1,6 @@
 """Database Seed Data Generator for User and Inventory Tables."""
 
 from sqlalchemy.orm import Session
-from backend.db.session import Base, ensure_schema_columns
 from backend.models.user import User
 from backend.models.inventory import Inventory
 
@@ -157,11 +156,13 @@ DEFAULT_INVENTORY = [
 ]
 
 
-def seed_initial_data(db: Session):
-    """Populates default employee and inventory records idempotently and upgrades schema columns."""
-    bind = db.get_bind()
-    Base.metadata.create_all(bind=bind)
-    ensure_schema_columns(bind)
+def seed_initial_data(db: Session) -> int:
+    """Populates default employee and inventory records idempotently.
+
+    Schema DDL is owned by Alembic migrations (or SQLite test fixtures);
+    this helper performs idempotent data seeding only.
+    """
+    inserted = 0
 
     # Idempotent upsert Users by employee_id
     existing_emp_ids = {row[0] for row in db.query(User.employee_id).all()}
@@ -169,6 +170,7 @@ def seed_initial_data(db: Session):
         if u_data["employee_id"] not in existing_emp_ids:
             db.add(User(**u_data))
             existing_emp_ids.add(u_data["employee_id"])
+            inserted += 1
 
     # Idempotent upsert Inventory by item_id
     existing_item_ids = {row[0] for row in db.query(Inventory.item_id).all()}
@@ -176,5 +178,8 @@ def seed_initial_data(db: Session):
         if inv_data["item_id"] not in existing_item_ids:
             db.add(Inventory(**inv_data))
             existing_item_ids.add(inv_data["item_id"])
+            inserted += 1
 
-    db.commit()
+    if inserted > 0:
+        db.commit()
+    return inserted

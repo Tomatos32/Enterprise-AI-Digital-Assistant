@@ -47,8 +47,8 @@
             ▼ (Sync Requests / Streaming)                   ▼ (Async File Tasks)
 ┌───────────────────────────────────────┐       ┌────────────────────────┐
 │       LangGraph Agent Core            │       │      Celery Worker     │
-│  ├─ Intent Router (Semantic Match)    │       │  ├─ PDF / Word Parser  │
-│  ├─ Planner Node                      │       │  ├─ OCR / Layout Engine│
+│  ├─ Intent Router (Semantic Match)    │       │  ├─ PDF/DOCX/XLSX Parse│
+│  ├─ Planner Node                      │       │  ├─ Parent-Child Split │
 │  ├─ Memory Controller (Short/Long)    │       │  ├─ Embed & Vectorizer │
 │  └─ Checkpoint State Tracker          │       └───────────┬────────────┘
 └───────────────────┬───────────────────┘                   │
@@ -92,7 +92,7 @@
 
 #### 4. 业务与服务层 (Service Layer)
 包含基础的微服务逻辑，由 FastAPI 内部模块及 Celery 异步 Worker 共同承担。
-- **RAG 服务**：文档结构化解析（PDF/Word/OCR）、分块（Chunking）、生成 Dense/Sparse 向量、写入 Qdrant 向量库。
+- **RAG 服务**：统一结构化文档解析（PDF `pdfplumber`/`pymupdf` 表格与多栏重排、DOCX `python-docx`、XLSX、MD/TXT）、`parent_child_v1` 分层分块（256-token Child / 1024-token Parent）、生成 Dense/Sparse 向量并写入 Qdrant 与 BM25 同步索引。
 - **外部系统 Mock 服务**：提供 ERP、OA、HRM 系统的 REST 接口封装，支持底层数据的增删改查。
 - **通知服务**：通过企业微信、Webhook、邮件发送通知。
 
@@ -109,28 +109,34 @@
 ### 4.1 企业知识库（RAG）管道设计
 高质量的 RAG 系统取决于“数据输入质量”和“检索精准度”。本系统设计了完整的解析-混合检索-重排流。
 
-#### 4.1.1 异步文档处理管道 (Data Ingestion Pipeline)
-为了避免大文件上传和解析阻塞 FastAPI 主线程，采用 Celery 异步队列进行处理。
+#### 4.1.1 统一文档解析、异步入库与 Parent-Child 分层切片管道 (`Issue-0070` 升级)
+为了避免大文件上传和解析阻塞 FastAPI 主线程，采用 Celery 异步队列（Redis/Worker 离线时自动平滑降级 `async_fallback`）并统一调用 `MultimodalDocumentParser` 与 `loader._load_single_kb_file()` 处理。
 
 ```text
-┌──────────────┐      ┌────────────────┐      ┌────────────────┐
-│   Doc Upload │ ───> │  FastAPI Post  │ ───> │ Save to S3/MinIO│
-└──────────────┘      └────────────────┘      └────────────────┘
-                                                       │
-                                                       ▼ Celery Task
-┌──────────────┐      ┌────────────────┐      ┌────────────────┐
-│ Qdrant Vector│ <─── │ Embedding      │ <─── │ Layout Parsing │
-│ Database     │      │ (BGE-M3)       │      │ (Docling/OCR)  │
-└──────────────┘      └────────────────┘      └────────────────┘
+┌──────────────┐      ┌────────────────┐      ┌────────────────────────────────────────┐
+│  Doc Upload  │ ───> │  FastAPI Post  │ ───> │ backend/data/ + knowledge_ledger.json  │
+│(.md/.pdf/    │      └────────────────┘      └──────────────────┬─────────────────────┘
+│.docx/.xlsx)  │                                                 ▼ Celery / async_fallback
+┌──────────────┐      ┌────────────────┐      ┌────────────────────────────────────────┐
+│ Qdrant + BM25│ <─── │ FastEmbed 512d │ <─── │ parse_pdf(pdfplumber+pymupdf) /        │
+│ (Child Index │      │ + Parent-Child │      │ parse_docx(python-docx) / XLSX / MD    │
+│ +Parent Payl)│      │ Splitter (v1)  │      └────────────────────────────────────────┘
+└──────────────┘      └────────────────┘
 ```
 
-1. **结构化提取**：使用 Docling 引擎解析 PDF/Word/Excel，保留标题层级、段落关系。
-2. **表格与图像 OCR**：表格转化为 Markdown 格式，图像通过 PaddleOCR 提取文本。
-3. **自适应分块 (Chunking)**：采用结构感知文本分块器（`backend/rag/splitter.py`），以 Markdown 标题（`##`、`###`、`####`）为自然分界符并将标题保留于其所属章节切片首部，同时追踪章节层级与表格表头上下文，为拆分的子切片与 Markdown 表格补充 `[章节路径: ...]` 面包屑及表头行，单块大小限制在 512 Tokens，重叠区间为约 15%（75 字符），以防止跨块表格与章节标题割裂。
-4. **元数据丰富**：为每个 Chunk 贴上 `doc_id`、`department`、`doc_type`、`security_level`、`section_header`、`section_path` 以及 `created_at` 等元数据。
+1. **真实企业文档结构化解析 (`backend/core/multimodal_parser.py`, `backend/rag/loader.py`)**：
+   - **PDF 解析 (`parse_pdf`)**：采用 `pdfplumber`（`find_tables()`/`extract_tables()` 提取原生矢量表格，按单元格 bbox 归一化合并格、转义管道符、合并跨页续表并去重重复表头）与 `pymupdf`（`fitz` 提取表格 bbox 之外的 `get_text("dict")` 文本行并按 X/Y 坐标重排双栏阅读顺序、基于字号注入 `#`..`###` 标题）协同解析，彻底淘汰 `|...|` 伪表格主路径（仅当单页无矢量表格时保留兼容性回退）；损坏 PDF 流直接抛出 `ValueError` 并清理暂存文件。
+   - **DOCX 解析 (`parse_docx`)**：基于 `python-docx` 按 `doc.element.body` 物理顺序迭代段落 (`CT_P`) 与表格 (`CT_Tbl`)，映射 Word 标题样式/`outlineLvl` 为 Markdown 标题与 `section_path`，合并单元格去重后输出 Markdown 表格片段。
+   - **统一入库入口**：`ingestion_tasks.parse_and_load_file()` 与 `loader._load_single_kb_file()` 共用统一解析链路，全面支持 `.md`、`.pdf`、`.docx`、`.xlsx`、`.xls`、`.txt`。
+2. **Parent-Child 分层与表格感知切片 (`backend/rag/splitter.py`, `CHUNKING_VERSION="parent_child_v1"`)**：
+   - **双层 Token 预算 (`tiktoken` `cl100k_base`)**：将结构化块（标题、Markdown/HTML 表格、正文段落）打包为约 **1024-token Parent**（overlap 128 tokens，生成 `parent_id` 与 `parent_content`），再拆分为约 **256-token Child**（overlap 32 tokens，前置 `[章节路径: section_path]` 面包屑并绑定 `parent_id`、`parent_content`、`parent_token_count`、`child_token_count`、`child_index`、`chunk_id`、`chunking_version="parent_child_v1"`）。保留显式 `chunk_size`/`chunk_overlap` 传参的向后兼容模式。
+   - **超大表格行边界保护**：当 Markdown/HTML 表格超出 Parent 或 Child Token 预算时，按行边界切分且在每个切片重复保留完整表头与分隔行，严禁破坏行列结构。
+3. **版本对齐、防幽灵覆盖与跨进程同步 (`backend/rag/vector_store.py`, `backend/rag/retriever.py`)**：
+   - **版本感知重建**：`ensure_collection_aligned(..., expected_chunking_version="parent_child_v1")` 自动识别历史 500-char 旧切片集合并安全重建；`upsert_documents()` 持久化 Parent-Child Payload，`delete_documents_by_filename()` 在覆盖上传前清理旧切片避免幽灵残留，`reconcile_collection_with_docs()` 在启动时对齐 Qdrant 点位与内置/上传文档集，保持 1:1 Qdrant 与 BM25 一致性。
+   - **跨进程上传感知**：`HybridRetriever.sync_uploaded_data_if_changed()` 在检索前探测 `uploaded_data_dir` 磁盘与台账变更，确保 Celery Worker 异步上传或覆盖删除后 FastAPI 进程内 BM25 索引实时同步。
 
-#### 4.1.2 混合检索与重排 (Hybrid Retrieval & Reranker)
-采用“稠密向量检索 (Dense Retrieval) + 传统文本检索 (Sparse BM25) + 元数据过滤 (Metadata Filter)”的混合模式，以解决企业内部缩写、专有名词和语义相关性的双重检索问题。
+#### 4.1.2 混合检索、Child 重排与 Parent 上下文回填 (`Issue-0069` / `Issue-0070`)
+采用“Child 粒度稠密/稀疏召回 + RRF 融合 + Child 精确重排 + 同 Parent 去重合并与 Parent 上下文回填 + 工程层阈值硬拒答”的完整可信管道，既保证精准句段级重排打分，又向生成层交付完整 1024-token 制度上下文。
 
 ```text
                               ┌──────────────┐
@@ -139,26 +145,40 @@
                                      │
                  ┌───────────────────┴───────────────────┐
                  ▼                                       ▼
-     稠密向量检索 (Qdrant Dense)               稀疏文本检索 (BM25 Engine)
-  (使用 BGE-M3, Cosine Similarity)          (使用关键词匹配, 过滤Payload)
+     稠密向量检索 (Qdrant Child)               稀疏文本检索 (BM25 Child)
+  (FastEmbed 512d ONNX / SiliconFlow API)      (关键词/二元组匹配 + Payload)
+  (ensure_collection_aligned 维度与版本对齐)
                  │                                       │
                  └───────────────────┬───────────────────┘
                                      ▼
                            混合候选集归一化 (RRF)
                                      │
                                      ▼
-                           重排阶段 (BGE-Reranker-Large)
+             Child 粒度双模重排 (BAAI/bge-reranker-v2-m3: auto/siliconflow/local)
+               ├─ 过采样候选池 rerank_top_k = max(top_k * 3, top_k + 4)
+               └─ coalesce_parent_chunks(): 按 parent_id 去重保留最高 Child rerank_score
+                  & 胜出 chunk_id/section_path，保存 matched_child_content，回填 parent_content
                                      │
                                      ▼
-                              Top-5 Context
+               工程层阈值门禁 (rerank_min_score / rag_min_score)
+                 ├─ 达标 -> Parent 上下文 + 真引用 ({source_file}::{section_path}::{chunk_id})
+                 └─ 低分/无依据 -> generate_node 工程层硬拒答 (禁止外部 LLM 自由发挥 + 抑制来源)
 ```
 
-1. **稠密检索与 HyDE 瞬态增强**：提取 Query 的 Embedding（1024 维）并在 Qdrant 中进行余弦相似度检索；当 `HyDEGenerator`（详见 [docs/HYDE_DESIGN.md](file:///g:/LLM_Learning/product/docs/HYDE_DESIGN.md)）生成假设文档后，采用 `L2(alpha * v_q + (1 - alpha) * v_hyde)`（默认 `alpha = 0.55`，零模回退至 `v_q`）进行向量融合，仅在内存检索阶段短暂生效。
-2. **稀疏检索**：通过 BM25 引擎对品牌、专有名词、工单号及制度表格执行精准词法匹配，并对 HyDE 文本追加 `0.5` 权重的辅助扩展通道（低于真实 Query 与子查询的 `1.0` 权重）。
-3. **互惠排名融合 (Reciprocal Rank Fusion, RRF)**：通过加权 RRF 公式对多路稠密与稀疏排序结果进行归一化融合：
+1. **真实 Embedding 与 Qdrant 动态维度/指纹对齐 (`backend/rag/embeddings.py`, `backend/rag/vector_store.py`)**：
+   - **真实向量引擎**：`get_embedding_engine()` 支持 `FastEmbedEngine`（默认本地 ONNX `BAAI/bge-small-zh-v1.5`，暴露真实原生 `512` 维，彻底去除 `_adapt_dimension()` 伪填充/截断失真）与 `OpenAIEmbeddingEngine`（支持 SiliconFlow/OpenAI 兼容接口，`httpx.Client(trust_env=False, timeout=...)`，仅对 `text-embedding-3*` 与 `qwen3-embedding*` 传递 Matryoshka `dimensions` 参数并上报 Token 用量）。`LocalSemanticEngine` 仅限显式 `EMBEDDING_PROVIDER=local_semantic` 或测试态 `is_testing_mode()` 使用；非测试 `auto` 模式下若真实引擎均不可用直接抛出 `RuntimeError`，杜绝静默 SHA-256 哈希伪向量降级。
+   - **Qdrant 自动对齐重建**：`ensure_collection_aligned()` 在建库或初始化时核对现有集合 `VectorParams.size` 与样本 Payload `embedding_fingerprint`（`{provider}:{model}:{dimension}`）。一旦检测到维度不一致、引擎指纹切换或历史伪向量，通过 `_close_and_delete_collection()` 安全释放 Windows `QdrantLocal` SQLite 连接并重建集合，`HybridRetriever.__init__` 检测到 `rebuilt=True` 或 `points_count == 0` 时自动重索引并透传真实 `point_id`、`chunk_id`、`source_file`、`section_path` 与 `embedding_fingerprint`。
+2. **稠密检索与 HyDE 瞬态增强**：提取激活 Embedding 引擎原生维度向量并在 Qdrant 中执行余弦相似度检索；当 `HyDEGenerator`（详见 [docs/HYDE_DESIGN.md](file:///g:/LLM_Learning/product/docs/HYDE_DESIGN.md)）生成假设文档后，采用 `L2(alpha * v_q + (1 - alpha) * v_hyde)`（默认 `alpha = 0.55`，零模回退至 `v_q`）进行向量融合，仅在内存检索阶段短暂生效。
+3. **稀疏检索与 RRF 融合**：通过 BM25 引擎对品牌、专有名词、工单号及制度表格执行精准词法匹配（HyDE 文本权重 `0.5`），并通过加权互惠排名融合（RRF，$k=60$）对多路稠密与稀疏排序结果归一化：
    $$RRF\_Score(d) = \sum_{m \in M} \frac{w_m}{k + r_m(d)}$$
-   其中 $k$ 取经验值 60，$r_m(d)$ 是文档 $d$ 在通道 $m$ 中的排名，$w_m$ 为通道权重。
-4. **重排与零幻觉不变量 (Reranking & Zero-Leakage)**：将 RRF 筛选出来的候选文档块与 Query（含可选的轻量化 `hyde_text` 语义辅助得分）输入 `Reranker`，取 Top-K 送入大模型 Prompt 上下文。**硬性不变量**：`hyde_document` 仅用于检索与重排打分，绝不写入 `state["context"]` 或传给 `generate_node`（内部 HyDE LLM 调用携带 `thinking=False`、`streaming=False`、`callbacks=[]`、`tags=["internal_hyde"]`，由 WebSocket 层隔离屏蔽）。
+4. **双模 Reranker (`BAAI/bge-reranker-v2-m3`) 与 Parent 回填 (`backend/rag/retriever.py`)**：
+   - **`siliconflow` 远程模式**：调用 SiliconFlow `POST /v1/rerank`（`return_documents=false`、`max_chunks_per_doc`、`overlap_tokens`、`httpx.Client(trust_env=False)`），解析 `meta.tokens` 并通过 `record_llm_tokens("rerank:<model>", ...)` 记录计费观测。
+   - **`local` 本地模式**：线程安全懒加载单例 `_LocalBGEReranker`，优先检查空闲 CUDA 显存（`>= 1.3 GiB` 时启用 FP16，确保在 6 GiB RTX 3060 内与本地 Ollama `qwen3.5:2b` 共存，显存不足时平滑回退 CPU），或通过 FastEmbed ONNX `TextCrossEncoder` 推理并执行 `_sigmoid()` 归一化。
+   - **`auto` 互备与受控兜底**：支持 `siliconflow` 与 `local` 按可用性与密钥配置互为故障转移（Failover）；`lexical_fallback` 仅限显式指定或 `is_testing_mode()` 单测兜底，并在日志及元数据中显式标注 `rerank_mode="lexical_fallback"`；非测试模式下两者均不可用时显式报错。当最高重排分低于 `min_score` 时直接截断返回 `[]`。
+   - **Child 重排与 Parent 去重回填 (`coalesce_parent_chunks`)**：当候选集包含 `parent_id` 时，`Reranker.rerank()` 先在精细的 ~256-token Child 切片上过采样打分（`max(top_k * 3, top_k + 4)`），随后由 `coalesce_parent_chunks()` 按 `parent_id` 去重合并，保留最高 Child `rerank_score` 与胜出 `chunk_id`/`section_path`/`point_id`，将 `matched_child_content` 保存用于精准引用摘要，并将 `page_content` 回填为完整 `parent_content` 交付生成层。
+5. **工程层硬拒答、零泄露与真引用追踪 (`backend/graph/nodes/generate_node.py`, `backend/api/v1/chat_ws.py`)**：
+   - **零幻觉与工程层硬拒答**：`hyde_document` 仅用于检索与重排打分，绝不写入 `state["context"]` 或传给 `generate_node`（内部 HyDE LLM 调用携带 `thinking=False`、`streaming=False`、`callbacks=[]`、`tags=["internal_hyde"]`，由 WebSocket 层隔离屏蔽）。`generate_node` 彻底移除了 `_is_low_confidence_context()` 中 `len > 20` 绕过与 `bm25_score > 0` 覆盖低 `rerank_score` 的漏洞；当最高有效分低于 `resolve_effective_min_score()`（优先读取 `rerank_min_score`）或上下文为空时，在工程层直接通过 `LocalEnterpriseChatModel(streaming=True)` 返回安全拒答话术，绝不调用外部 `get_chat_llm()` 自由发挥，亦不向用户泄露内部阈值、分数字段或节点名。
+   - **真引用溯源**：`chat_ws.py` 通过 `build_traceable_sources()` 基于真实 metadata 构造 `doc_id = "{source_file}::{section_path}::{chunk_id}"`（替代历史 `SOP-2026-0{idx}` 假编号），并附带 `source_file`、`section_path`、`chunk_id`、`point_id`、`score`、`rerank_score`；低置信度拒答时同步阻断 WS `"sources"` 推送及 `ChatMessage.sources` 落库。
 
 ---
 
