@@ -4,12 +4,13 @@ import logging
 from pathlib import Path
 from typing import List, Dict, Any, Optional
 import openpyxl
-from pypdf import PdfReader
 from langchain_core.documents import Document
+
+from backend.core.multimodal_parser import MultimodalDocumentParser, ParsedChunk
 
 logger = logging.getLogger(__name__)
 
-SUPPORTED_KB_SUFFIXES = (".md", ".pdf", ".xlsx", ".xls", ".txt")
+SUPPORTED_KB_SUFFIXES = (".md", ".pdf", ".docx", ".xlsx", ".xls", ".txt")
 
 
 def extract_metadata_from_filename(file_path: Path) -> Dict[str, Any]:
@@ -53,19 +54,36 @@ def load_text_document(file_path: Path) -> List[Document]:
     return [Document(page_content=text, metadata=meta)]
 
 
-def load_pdf_document(file_path: Path) -> List[Document]:
-    """Loads a PDF file into Document objects."""
-    reader = PdfReader(str(file_path))
-    meta = extract_metadata_from_filename(file_path)
-    documents = []
-    
-    for idx, page in enumerate(reader.pages):
-        page_text = page.extract_text() or ""
-        page_meta = meta.copy()
-        page_meta["page"] = idx + 1
-        documents.append(Document(page_content=page_text, metadata=page_meta))
-        
+def _chunks_to_documents(chunks: List[ParsedChunk], file_path: Path) -> List[Document]:
+    """Converts ParsedChunk outputs into LangChain Documents while preserving file & table metadata."""
+    base_meta = extract_metadata_from_filename(file_path)
+    documents: List[Document] = []
+    for chunk in chunks:
+        doc_meta = {**chunk.metadata, **base_meta}
+        doc_meta["chunk_type"] = chunk.chunk_type
+        doc_meta.setdefault("source_file", file_path.name)
+        documents.append(Document(page_content=chunk.content, metadata=doc_meta))
     return documents
+
+
+def load_pdf_document(file_path: Path) -> List[Document]:
+    """Loads a PDF file via MultimodalDocumentParser (pdfplumber + PyMuPDF) into Document objects."""
+    chunks = MultimodalDocumentParser.parse_pdf(
+        file_path,
+        detect_columns=True,
+        merge_cross_page_tables=True,
+        source_name=file_path.name,
+    )
+    return _chunks_to_documents(chunks, file_path)
+
+
+def load_docx_document(file_path: Path) -> List[Document]:
+    """Loads a Word (.docx) file via MultimodalDocumentParser (python-docx) into Document objects."""
+    chunks = MultimodalDocumentParser.parse_docx(
+        file_path,
+        source_name=file_path.name,
+    )
+    return _chunks_to_documents(chunks, file_path)
 
 
 def load_excel_document(file_path: Path) -> List[Document]:
@@ -105,6 +123,8 @@ def _load_single_kb_file(path: Path) -> List[Document]:
         return load_markdown_document(path)
     if suffix == ".pdf":
         return load_pdf_document(path)
+    if suffix == ".docx":
+        return load_docx_document(path)
     if suffix in (".xlsx", ".xls"):
         return load_excel_document(path)
     if suffix == ".txt":

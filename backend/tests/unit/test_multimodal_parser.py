@@ -5,9 +5,13 @@ Cross-Page Table Merging, and Multi-Sheet Multi-Level Excel Headers.
 
 from unittest.mock import patch
 
+import docx
 import openpyxl
+from reportlab.lib import colors
 from reportlab.lib.pagesizes import letter
+from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.pdfgen import canvas
+from reportlab.platypus import Paragraph, SimpleDocTemplate, Table, TableStyle
 
 from backend.core.multimodal_parser import MultimodalDocumentParser, ParsedChunk
 from backend.tasks.celery_app import celery_app
@@ -175,3 +179,110 @@ class TestMultimodalDocumentParser:
         assert result["chunks_count"] == 2
         assert result["table_chunks_count"] == 2
         assert result["chunks_indexed"] == 2
+
+    def test_real_pdf_table_with_merged_multiline_cells_and_two_column_layout(self, tmp_path):
+        # 1. Real grid-lined PDF table with horizontal + vertical SPAN and multiline cell + prose
+        pdf_table_path = tmp_path / "real_merged_table.pdf"
+        styles = getSampleStyleSheet()
+        doc = SimpleDocTemplate(str(pdf_table_path), pagesize=letter)
+        table_data = [
+            ["Department", "Approval Policy", None],
+            ["Engineering", "Hardware\nRequest", "Up to 20000"],
+            [None, "Software\nLicense", "Up to 10000"],
+            ["IT", "", "Standard 14 days"],
+        ]
+        tbl = Table(table_data)
+        tbl.setStyle(
+            TableStyle(
+                [
+                    ("GRID", (0, 0), (-1, -1), 1, colors.black),
+                    ("SPAN", (1, 0), (2, 0)),
+                    ("SPAN", (0, 1), (0, 2)),
+                ]
+            )
+        )
+        elems = [
+            Paragraph("Introductory policy overview before the approval table.", styles["Normal"]),
+            tbl,
+            Paragraph("Closing compliance verification notice after the table.", styles["Normal"]),
+        ]
+        doc.build(elems)
+
+        chunks = MultimodalDocumentParser.parse_pdf(pdf_table_path)
+        table_chunks = [c for c in chunks if c.chunk_type == "table"]
+        text_chunks = [c for c in chunks if c.chunk_type == "text"]
+        assert len(table_chunks) == 1
+        t_md = table_chunks[0].content
+        assert "| Department | Approval Policy | Approval Policy |" in t_md
+        assert "| Engineering | Hardware Request | Up to 20000 |" in t_md
+        assert "| Engineering | Software License | Up to 10000 |" in t_md
+        assert "| IT |  | Standard 14 days |" in t_md
+        assert table_chunks[0].metadata["table_meta"]["row_count"] == 3
+
+        combined_prose = "\n".join(c.content for c in text_chunks)
+        assert "Introductory policy overview before the approval table." in combined_prose
+        assert "Closing compliance verification notice after the table." in combined_prose
+        assert "Up to 20000" not in combined_prose
+
+        # 2. Coordinate-based two-column PDF layout reordering
+        col_pdf_path = tmp_path / "two_column_coords.pdf"
+        c = canvas.Canvas(str(col_pdf_path), pagesize=letter)
+        c.drawString(50, 740, "LeftColFirstSentence")
+        c.drawString(340, 740, "RightColFirstSentence")
+        c.drawString(50, 720, "LeftColSecondSentence")
+        c.drawString(340, 720, "RightColSecondSentence")
+        c.showPage()
+        c.save()
+
+        col_chunks = MultimodalDocumentParser.parse_pdf(col_pdf_path, detect_columns=True)
+        col_text = "\n".join(ch.content for ch in col_chunks)
+        assert col_text.index("LeftColSecondSentence") < col_text.index("RightColFirstSentence")
+
+        # 3. Corrupt PDF stream raises ValueError
+        try:
+            MultimodalDocumentParser.parse_pdf(b"not-a-valid-pdf-stream")
+            raise AssertionError("Expected ValueError on corrupt PDF")
+        except ValueError:
+            pass
+
+    def test_real_docx_headings_body_order_and_merged_tables(self, tmp_path):
+        docx_path = tmp_path / "enterprise_handbook.docx"
+        document = docx.Document()
+        document.add_heading("Enterprise Travel Policy", level=1)
+        document.add_heading("Accommodation Limits", level=2)
+        document.add_paragraph("Employees traveling to Tier-1 cities follow the cap table below.")
+
+        tbl = document.add_table(rows=3, cols=3)
+        tbl.cell(0, 0).text = "City Tier"
+        tbl.cell(0, 1).text = "Allowance Cap"
+        tbl.cell(0, 1).merge(tbl.cell(0, 2))
+        tbl.cell(1, 0).text = "Tier-1"
+        tbl.cell(1, 1).text = "Beijing\nShanghai"
+        tbl.cell(1, 2).text = "550 CNY"
+        tbl.cell(2, 0).merge(tbl.cell(1, 0))
+        tbl.cell(2, 1).text = "Shenzhen"
+        tbl.cell(2, 2).text = "550 CNY"
+
+        document.add_heading("Exception Approval", level=2)
+        document.add_paragraph("Over-limit stays require director sign-off prior to booking.")
+        document.save(str(docx_path))
+
+        chunks = MultimodalDocumentParser.parse_document(docx_path)
+        assert len(chunks) == 3
+        assert chunks[0].chunk_type == "text"
+        assert "# Enterprise Travel Policy" in chunks[0].content
+        assert "## Accommodation Limits" in chunks[0].content
+        assert chunks[1].chunk_type == "table"
+        assert chunks[1].metadata["section_path"] == "Enterprise Travel Policy > Accommodation Limits"
+        assert "| City Tier | Allowance Cap | Allowance Cap |" in chunks[1].content
+        assert "| Tier-1 | Beijing Shanghai | 550 CNY |" in chunks[1].content
+        assert "| Tier-1 | Shenzhen | 550 CNY |" in chunks[1].content
+        assert chunks[1].metadata["table_meta"]["row_count"] == 2
+        assert chunks[2].chunk_type == "text"
+        assert chunks[2].metadata["section_path"] == "Enterprise Travel Policy > Exception Approval"
+
+        try:
+            MultimodalDocumentParser.parse_docx(b"not-a-valid-docx-zip")
+            raise AssertionError("Expected ValueError on corrupt DOCX")
+        except ValueError:
+            pass

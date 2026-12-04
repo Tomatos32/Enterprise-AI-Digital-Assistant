@@ -161,7 +161,7 @@
               </div>
               <div>
                 <h2 class="text-sm font-semibold text-text-main">多格式知识文档上传</h2>
-                <p class="text-[11px] text-text-muted">.md / .pdf / .xlsx / .xls / .txt · 单文件上限 20 MB</p>
+                <p class="text-[11px] text-text-muted">.md / .pdf / .docx / .xlsx / .xls / .txt · 单文件上限 20 MB</p>
               </div>
             </div>
 
@@ -198,7 +198,7 @@
               ref="fileInputRef"
               type="file"
               multiple
-              accept=".md,.pdf,.xlsx,.xls,.txt"
+              accept=".md,.pdf,.docx,.xlsx,.xls,.txt"
               class="hidden"
               @change="handleFileSelected"
             />
@@ -218,7 +218,7 @@
                   拖拽制度文档到此处，或 <span class="underline underline-offset-2">点击浏览本地文件</span>
                 </p>
                 <p class="text-[11px] text-text-muted">
-                  支持 Markdown、PDF、Excel 及纯文本；后端强制执行路径与后缀校验
+                  支持 Markdown、PDF、Word (.docx)、Excel 及纯文本；后端强制执行路径与后缀校验
                 </p>
               </div>
             </div>
@@ -726,7 +726,7 @@ import RubberSegment from '../components/ui/RubberSegment.vue';
 import StatusMark from '../components/ui/StatusMark.vue';
 import WarmTooltip from '../components/ui/WarmTooltip.vue';
 
-const ALLOWED_EXTENSIONS = ['.md', '.pdf', '.xlsx', '.xls', '.txt'];
+const ALLOWED_EXTENSIONS = ['.md', '.pdf', '.docx', '.xlsx', '.xls', '.txt'];
 const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 const ACTIVE_STATUSES = new Set(['PENDING', 'PROGRESS', 'STARTED', 'RETRY']);
 
@@ -1187,7 +1187,7 @@ const executeKnowledgeSync = async (recreate) => {
 const resolveFormatIcon = (ext) => {
   const norm = String(ext || '').toLowerCase();
   if (norm === 'xlsx' || norm === 'xls') return FileSpreadsheet;
-  if (norm === 'md' || norm === 'txt' || norm === 'pdf') return FileText;
+  if (norm === 'md' || norm === 'txt' || norm === 'pdf' || norm === 'docx') return FileText;
   return File;
 };
 

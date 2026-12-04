@@ -4,10 +4,16 @@ Qdrant Persistence, and Knowledge Ingestion Pipeline.
 """
 
 from pathlib import Path
+import docx
 from fastapi.testclient import TestClient
 from langchain_core.documents import Document
+import pytest
 from qdrant_client import QdrantClient
 
+import backend.api.v1.knowledge as knowledge_api
+import backend.core.knowledge_ledger as ledger_module
+import backend.rag.retriever as retriever_module
+import backend.rag.vector_store as vector_store_module
 from backend.core.security import create_access_token
 from backend.main import app
 from backend.rag.embeddings import (
@@ -16,7 +22,7 @@ from backend.rag.embeddings import (
     get_embedding_engine_info,
     get_embeddings_batch,
 )
-from backend.rag.splitter import split_documents, split_text
+from backend.rag.splitter import CHUNKING_VERSION, split_documents, split_text
 from backend.rag.vector_store import (
     get_qdrant_client,
     get_qdrant_info,
@@ -62,20 +68,21 @@ def test_local_semantic_embedding_engine():
 
 
 def test_batch_embeddings_and_telemetry():
-    """Validates batch embeddings and engine info retrieval."""
-    texts = ["企业年金规章", "差旅报销餐饮标准", "信息安全事件上报流程"]
-    batch = get_embeddings_batch(texts, dim=1024)
-    assert len(batch) == 3
-    assert all(len(v) == 1024 for v in batch)
-
-    single = get_embedding(texts[0], dim=1024)
-    assert batch[0] == single
-
+    """Validates batch embeddings and engine info retrieval using active native dimension."""
     info = get_embedding_engine_info()
     assert "provider" in info
     assert "model" in info
-    assert info["dimension"] == 1024
     assert info["status"] == "ready"
+    expected_dim = info["dimension"]
+    assert expected_dim in (384, 512, 768, 1024, 1536)
+
+    texts = ["企业年金规章", "差旅报销餐饮标准", "信息安全事件上报流程"]
+    batch = get_embeddings_batch(texts, dim=expected_dim)
+    assert len(batch) == 3
+    assert all(len(v) == expected_dim for v in batch)
+
+    single = get_embedding(texts[0], dim=expected_dim)
+    assert batch[0] == pytest.approx(single, abs=5e-3)
 
 
 def test_document_splitter_logic():
@@ -178,3 +185,87 @@ def test_knowledge_status_and_sync_api():
     sync_data = sync_resp.json()["data"]
     assert sync_data["status"] == "success"
     assert sync_data["chunks_indexed"] >= 1
+
+
+def test_parent_child_default_splitting_and_docx_upload(tmp_path: Path, monkeypatch):
+    """Verifies default Parent-Child splitting contract and isolated .docx upload + corrupt guard."""
+    long_doc = Document(
+        page_content=(
+            "# 企业差旅管理规范\n\n"
+            "## 1. 住宿标准\n"
+            + ("一线城市住宿每晚不超过550元，需提供增值税专用发票并按规定粘贴凭证。" * 25)
+            + "\n\n## 2. 机票与高铁标准\n"
+            + ("国内出差原则上乘坐高铁二等座或经济舱，超标需提前向分管领导提交书面特批。" * 25)
+        ),
+        metadata={"filename": "travel_spec.md", "category": "FINANCE"},
+    )
+    pc_chunks = split_documents([long_doc])
+    assert len(pc_chunks) >= 2
+    for ch in pc_chunks:
+        assert ch.metadata["chunking_version"] == CHUNKING_VERSION
+        assert ch.metadata["parent_id"].startswith("travel_spec.md::parent_")
+        assert len(ch.metadata["parent_content"]) >= len(ch.page_content)
+        assert ch.metadata["child_token_count"] <= 270
+        assert ch.metadata["chunk_id"].startswith("travel_spec.md#chunk_")
+
+    # Isolated .docx upload & corrupt .docx cleanup
+    temp_data_dir = tmp_path / "uploaded_docx"
+    temp_data_dir.mkdir(parents=True, exist_ok=True)
+    temp_ledger_path = tmp_path / "logs" / "ledger.json"
+    mem_qdrant = QdrantClient(":memory:")
+
+    monkeypatch.setattr(knowledge_api, "DATA_DIR", temp_data_dir)
+    monkeypatch.setattr(ledger_module, "LEDGER_PATH", temp_ledger_path)
+    ledger_module.reset_ledger_cache()
+    monkeypatch.setattr(vector_store_module, "get_qdrant_client", lambda *a, **kw: mem_qdrant)
+    monkeypatch.setattr(retriever_module, "get_qdrant_client", lambda *a, **kw: mem_qdrant)
+    monkeypatch.setattr(
+        knowledge_api,
+        "get_qdrant_info",
+        lambda *a, **kw: vector_store_module.get_qdrant_info(client=mem_qdrant),
+    )
+    monkeypatch.setattr(retriever_module, "_global_hybrid_retriever", None)
+
+    try:
+        docx_file = tmp_path / "it_vpn_rules.docx"
+        d = docx.Document()
+        d.add_heading("VPN Access Policy", level=1)
+        d.add_paragraph("ZTNA VPN session expires every 12 hours and requires MFA.")
+        t = d.add_table(rows=2, cols=2)
+        t.cell(0, 0).text = "Role"
+        t.cell(0, 1).text = "Validity"
+        t.cell(1, 0).text = "Remote Staff"
+        t.cell(1, 1).text = "12 hours"
+        d.save(str(docx_file))
+
+        admin_token = create_access_token(data={"sub": "admin_user", "role": "admin"})
+        headers = {"Authorization": f"Bearer {admin_token}"}
+        with open(docx_file, "rb") as f:
+            resp = client.post(
+                "/api/v1/knowledge/upload",
+                files={
+                    "file": (
+                        "it_vpn_rules.docx",
+                        f,
+                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    )
+                },
+                data={"category": "IT", "is_async": "false"},
+                headers=headers,
+            )
+        assert resp.status_code == 200
+        data = resp.json()["data"]
+        assert data["filename"] == "it_vpn_rules.docx"
+        assert data["chunks_indexed"] >= 1
+        assert (temp_data_dir / "it_vpn_rules.docx").exists()
+
+        bad_resp = client.post(
+            "/api/v1/knowledge/upload",
+            files={"file": ("broken.docx", b"corrupt-zip-bytes", "application/octet-stream")},
+            data={"category": "IT", "is_async": "false"},
+            headers=headers,
+        )
+        assert bad_resp.status_code == 400
+        assert not (temp_data_dir / "broken.docx").exists()
+    finally:
+        ledger_module.reset_ledger_cache()

@@ -31,7 +31,11 @@ from backend.rag.kb_catalog import (
 from backend.rag.loader import extract_metadata_from_filename
 from backend.rag.retriever import get_hybrid_retriever
 from backend.rag.splitter import split_documents
-from backend.rag.vector_store import get_qdrant_info, upsert_documents
+from backend.rag.vector_store import (
+    delete_documents_by_filename,
+    get_qdrant_info,
+    upsert_documents,
+)
 from backend.tasks.celery_app import celery_app
 from backend.tasks.ingestion_tasks import (
     async_ingest_document,
@@ -338,8 +342,10 @@ def _execute_full_sync(recreate: bool, uploader: str, task_id: str) -> Dict[str,
                     doc.metadata["source_type"] = "uploaded"
                     if cat:
                         doc.metadata["category"] = str(cat).upper()
-                chunks = split_documents(raw_docs, chunk_size=500, chunk_overlap=50)
+                chunks = split_documents(raw_docs)
                 if chunks:
+                    if not recreate:
+                        delete_documents_by_filename(p.name)
                     indexed = upsert_documents(chunks)
                     uploaded_chunks.extend(chunks)
                     uploaded_raw_docs_all.extend(raw_docs)
@@ -373,6 +379,8 @@ def _execute_full_sync(recreate: bool, uploader: str, task_id: str) -> Dict[str,
             missing_uploaded = True
             retriever.sample_docs.extend(missing_chunks)
             retriever.bm25_retriever.build_index(retriever.sample_docs)
+            if hasattr(retriever, "_compute_uploaded_dir_snapshot"):
+                retriever._uploaded_snapshot = retriever._compute_uploaded_dir_snapshot()
 
     try:
         current_catalog_ver = int(get_kb_catalog_status().get("version", 0))

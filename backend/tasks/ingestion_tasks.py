@@ -14,14 +14,12 @@ from backend.core.knowledge_ledger import (
 from backend.core.multimodal_parser import MultimodalDocumentParser
 from backend.rag.kb_catalog import upsert_kb_catalog_documents
 from backend.rag.loader import (
+    _load_single_kb_file,
     extract_metadata_from_filename,
-    load_excel_document,
-    load_markdown_document,
-    load_pdf_document,
     load_text_document,
 )
 from backend.rag.splitter import split_documents
-from backend.rag.vector_store import upsert_documents
+from backend.rag.vector_store import delete_documents_by_filename, upsert_documents
 from backend.tasks.celery_app import celery_app
 
 logger = logging.getLogger(__name__)
@@ -30,15 +28,13 @@ ProgressCallback = Callable[[str, int, str, Optional[Dict[str, Any]]], None]
 
 
 def parse_and_load_file(file_path: Path) -> List[Document]:
-    """Parses document into LangChain Document objects based on file suffix."""
-    suffix = file_path.suffix.lower()
-    if suffix == ".md":
-        return load_markdown_document(file_path)
-    if suffix == ".pdf":
-        return load_pdf_document(file_path)
-    if suffix in (".xlsx", ".xls"):
-        return load_excel_document(file_path)
-    return load_text_document(file_path)
+    """Parses document into LangChain Document objects using the unified KB loader."""
+    loaded = _load_single_kb_file(file_path)
+    if loaded:
+        return loaded
+    if file_path.suffix.lower() not in (".md", ".pdf", ".docx", ".xlsx", ".xls", ".txt"):
+        return load_text_document(file_path)
+    return loaded
 
 
 def refresh_hybrid_retriever_docs(
@@ -61,6 +57,8 @@ def refresh_hybrid_retriever_docs(
         retriever.sample_docs.extend(docs)
         if retriever.sample_docs:
             retriever.bm25_retriever.build_index(retriever.sample_docs)
+        if hasattr(retriever, "_compute_uploaded_dir_snapshot"):
+            retriever._uploaded_snapshot = retriever._compute_uploaded_dir_snapshot()
     except Exception as exc:
         logger.warning("Failed to refresh HybridRetriever BM25 index for %s: %s", filename or "docs", exc)
 
@@ -106,27 +104,19 @@ def execute_document_ingestion(
     _notify(
         "CHUNKING",
         55,
-        f"已完成文本抽取（{len(raw_docs)} 段），正在执行语义切片...",
+        f"已完成文本抽取（{len(raw_docs)} 段），正在执行 Parent-Child 分层切片...",
         {"raw_docs_count": len(raw_docs)},
     )
-    docs = split_documents(raw_docs, chunk_size=500, chunk_overlap=50)
+    docs = split_documents(raw_docs)
 
     _notify(
         "INDEXING",
         80,
-        f"已切分 {len(docs)} 个语义片段，正在计算向量并写入 Qdrant...",
+        f"已切分 {len(docs)} 个 Child 语义片段，正在计算向量并写入 Qdrant...",
         {"chunks_count": len(docs)},
     )
+    delete_documents_by_filename(target_path.name)
     indexed_count = upsert_documents(docs) if docs else 0
-
-    if refresh_bm25 and docs:
-        refresh_hybrid_retriever_docs(docs, filename=target_path.name)
-
-    if raw_docs:
-        try:
-            upsert_kb_catalog_documents(raw_docs)
-        except Exception as exc:
-            logger.warning("Failed to update KB catalog for %s: %s", target_path.name, exc)
 
     effective_task_id = task_id or f"ingest-{uuid.uuid4().hex[:10]}"
     record_uploaded_document(
@@ -140,6 +130,15 @@ def execute_document_ingestion(
         uploader=uploader,
         status="INDEXED",
     )
+
+    if refresh_bm25 and docs:
+        refresh_hybrid_retriever_docs(docs, filename=target_path.name)
+
+    if raw_docs:
+        try:
+            upsert_kb_catalog_documents(raw_docs)
+        except Exception as exc:
+            logger.warning("Failed to update KB catalog for %s: %s", target_path.name, exc)
 
     return {
         "filename": target_path.name,
@@ -276,7 +275,7 @@ def async_parse_multimodal_file(
     index_to_vector_store: bool = False,
     category: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Celery Async Task for multimodal document parsing (PDF multi-column, cross-page tables, Excel multi-sheet)."""
+    """Celery Async Task for multimodal document parsing (PDF tables/columns, Word DOCX, Excel multi-sheet)."""
     target_path = Path(file_path_str)
     if not target_path.exists():
         raise FileNotFoundError(f"Target document file not found: {file_path_str}")

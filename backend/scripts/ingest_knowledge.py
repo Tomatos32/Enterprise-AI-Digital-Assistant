@@ -26,8 +26,11 @@ from qdrant_client.http.models import Distance, VectorParams  # noqa: E402
 
 from backend.core.config import settings  # noqa: E402
 from backend.rag.loader import load_sample_kb_documents  # noqa: E402
-from backend.rag.splitter import split_documents  # noqa: E402
+from backend.rag.splitter import CHUNKING_VERSION, split_documents  # noqa: E402
 from backend.rag.vector_store import (  # noqa: E402
+    _close_and_delete_collection,
+    ensure_collection_aligned,
+    get_active_embedding_dimension,
     get_embedding_engine_info,
     get_qdrant_client,
     get_qdrant_info,
@@ -42,8 +45,8 @@ logger = logging.getLogger(__name__)
 def ingest_knowledge_base(
     kb_dir: Optional[Path] = None,
     collection_name: Optional[str] = None,
-    chunk_size: int = 500,
-    chunk_overlap: int = 50,
+    chunk_size: Optional[int] = None,
+    chunk_overlap: Optional[int] = None,
     recreate: bool = False,
     verify: bool = True,
     client: Optional[QdrantClient] = None,
@@ -57,7 +60,10 @@ def ingest_knowledge_base(
     logger.info("Enterprise AI Knowledge Ingestion Pipeline")
     logger.info("Knowledge Directory: %s", target_kb_dir.resolve())
     logger.info("Target Qdrant Collection: %s", col_name)
-    logger.info("Chunk Size: %d, Chunk Overlap: %d", chunk_size, chunk_overlap)
+    if chunk_size is None:
+        logger.info("Chunking Mode: %s (256-token Child / 1024-token Parent)", CHUNKING_VERSION)
+    else:
+        logger.info("Legacy Char Chunk Size: %d, Chunk Overlap: %s", chunk_size, chunk_overlap)
     logger.info("Recreate Collection: %s", recreate)
     logger.info("=" * 60)
 
@@ -67,20 +73,31 @@ def ingest_knowledge_base(
     # 1. Acquire Qdrant Client
     q_client = client or get_qdrant_client()
 
-    # 2. Recreate collection if requested
+    # 2. Recreate or align collection using active embedding engine dimension & chunking version
+    active_dim = get_active_embedding_dimension()
+    expected_ver = CHUNKING_VERSION if chunk_size is None else None
     if recreate:
         try:
             collections = [c.name for c in q_client.get_collections().collections]
             if col_name in collections:
-                q_client.delete_collection(collection_name=col_name)
+                _close_and_delete_collection(q_client, col_name)
                 logger.info("Deleted existing collection '%s'", col_name)
             q_client.create_collection(
                 collection_name=col_name,
-                vectors_config=VectorParams(size=settings.EMBEDDING_DIMENSION, distance=Distance.COSINE),
+                vectors_config=VectorParams(size=active_dim, distance=Distance.COSINE),
             )
-            logger.info("Recreated clean collection '%s' with dimension %d", col_name, settings.EMBEDDING_DIMENSION)
+            logger.info("Recreated clean collection '%s' with dimension %d", col_name, active_dim)
         except Exception as exc:
             logger.warning("Could not recreate collection '%s': %s", col_name, exc)
+    else:
+        try:
+            ensure_collection_aligned(
+                collection_name=col_name,
+                client=q_client,
+                expected_chunking_version=expected_ver,
+            )
+        except Exception as exc:
+            logger.warning("Could not align collection '%s': %s", col_name, exc)
 
     # 3. Load Raw Documents
     raw_docs = load_sample_kb_documents(target_kb_dir)
@@ -186,8 +203,18 @@ def main():
     parser = argparse.ArgumentParser(description="Ingest Enterprise Knowledge Base into Qdrant.")
     parser.add_argument("--kb-dir", type=str, default=None, help="Directory containing sample_kb docs")
     parser.add_argument("--collection", type=str, default=None, help="Target Qdrant collection name")
-    parser.add_argument("--chunk-size", type=int, default=500, help="Chunk size in characters")
-    parser.add_argument("--chunk-overlap", type=int, default=50, help="Chunk overlap in characters")
+    parser.add_argument(
+        "--chunk-size",
+        type=int,
+        default=None,
+        help="Optional legacy character chunk size override (default uses Parent-Child 256/1024 tokens)",
+    )
+    parser.add_argument(
+        "--chunk-overlap",
+        type=int,
+        default=None,
+        help="Optional legacy character chunk overlap override",
+    )
     parser.add_argument("--recreate", action="store_true", help="Recreate Qdrant collection from scratch")
     parser.add_argument("--no-verify", action="store_true", help="Skip diagnostic verification probes")
 

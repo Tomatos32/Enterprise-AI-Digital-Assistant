@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional, Tuple
 logger = logging.getLogger(__name__)
 
 LEDGER_PATH = Path("logs/knowledge_tasks_ledger.json")
-ALLOWED_KNOWLEDGE_EXTENSIONS = {".md", ".pdf", ".xlsx", ".xls", ".txt"}
+ALLOWED_KNOWLEDGE_EXTENSIONS = {".md", ".pdf", ".docx", ".xlsx", ".xls", ".txt"}
 MAX_UPLOAD_SIZE_BYTES = 20 * 1024 * 1024  # 20 MB per file
 MAX_TASKS_HISTORY = 80
 

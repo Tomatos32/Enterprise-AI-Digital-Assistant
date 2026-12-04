@@ -4,7 +4,7 @@
 > **当前运行模式**：**PRAGMATIC REALIZATION & COGNITIVE ROUTING MODE (Sprint F-01~F-09、R-01~R-05、R-06 与 Sprint R-07 / Issue-0064~0067 已 100% 全量闭环)**  
 > **设计范式标准**：**ChatGPT / Gemini 极简沉浸式 Web 范式 + UI/UX Pro Max 企业级生产力标准**  
 > **基准规范**：[Summary.md](file:///g:/LLM_Learning/product/Summary.md) · [docs/PROJECT_PROGRESS.md](file:///g:/LLM_Learning/product/docs/PROJECT_PROGRESS.md) · [docs/SPEC.MD](file:///g:/LLM_Learning/product/docs/SPEC.MD) · [AGENTS.md](file:///g:/LLM_Learning/product/AGENTS.md) · `ui-ux-pro-max`  
-> **系统最后更新**：2026-12-02  
+> **系统最后更新**：2026-12-04  
 
 ---
 
@@ -726,15 +726,16 @@ npx shadcn@latest add @vue-bits/PromptBar @vue-bits/ThoughtLine @vue-bits/CallCh
 
 ---
 
-### 三、当前运行验证与健康度状态 (2026-12-02 实测基线 · Sprint R-07 / Issue-0067 收尾闭环)
+### 三、当前运行验证与健康度状态 (2026-12-04 实测基线 · Sprint P-01 / Issue-0070 收尾闭环)
 
-- 单元测试套件：`backend/.venv/Scripts/python.exe -m pytest backend/tests/ -q --tb=short --no-header` -> 实测 `466 passed, 0 failed`（100% PASS；`Issue-0067` 定向 11 套件 `188 passed, 0 failed`；ReviewScore `100/100 APPROVED`，Critical=0, Warning=0, Info=3）
-- 代码静态质量：`backend/.venv/Scripts/python.exe -m ruff check backend/ benchmark/` -> `0` errors (`All checks passed!`)；`Issue-0067` 改动/新增 22 个后端 `.py` 文件 `mypy` (`--follow-imports=skip`) 检查 `0` errors（全仓基线 0 新增错误，27 项历史遗留位于 11 个未改动文件）
-- 前端生产构建与多部门工单闭环交付：`frontend/` `npm run build` (`vite build`) -> `7,925` modules transformed，`0` errors（`8.27s`）；`scripts/verify_frontend_dejargon.py` 扫描 `52` 源文件 `0` violations、`0` 系统 Emoji。`Issue-0067` 已完成 `authStore.js` 与 `LoginView.vue` / `RoleSwitcherPopover.vue` / `Sidebar.vue` / `MobileDrawer.vue` 9 账号按角色分组切换（零明文密码）、`useChatStream.js` 透传 `department_code`、`App.vue` 身份切换同步，以及新建 `ticketStore.js` 与 `TicketCenterView.vue`（`/tickets` 多角色工单协同中心：角色视角队列、六大部门筛选、无硬编码建单弹窗、`workflow_logs` 审计时间线、动态 `allowed_actions` 状态闭环按钮与 `/api/v1/approval/mine` 个人采购审批追踪，严格遵循双主题与零 Emoji 规范）
-- 契约与向量库：`docs/generated/openapi-spec.json` 同步至 `43` 条 API 路径 (`103,450` bytes, `IN_SYNC=True`, SHA-256: `F4DDB99B061FF4A34918C5479CC49BFDF8F0ECC15547A78DF627481DA1B241C6`)；`get_qdrant_info()` 实测：`status=healthy`, `client_mode=local_storage`, `collection_name=enterprise_knowledge`, `points_count=7452`（Wave 4 验证快照；实时复核 `7454`）, `vector_size=1024`, `embedding_engine=local-semantic-ngram-v1`
-- 当前工程态：`PRAGMATIC REALIZATION & COGNITIVE ROUTING MODE`（Sprint R-06 `Issue-0060` ~ `Issue-0063` 与 Sprint R-07 `Issue-0064` ~ `Issue-0067` 已 100% 闭环）
+- 单元测试套件：`backend/.venv/Scripts/python.exe -m pytest backend/tests/ -q --tb=short --no-header` -> 实测 `495 passed, 0 failed`（100% PASS；`Issue-0070` 定向 11 套件 `121 passed, 0 failed`；ReviewScore `100/100 APPROVED`，Critical=0, Warning=0, Info=0）
+- 代码静态质量：`backend/.venv/Scripts/python.exe -m ruff check backend/ benchmark/` -> `0` errors (`All checks passed!`)；`Issue-0070` 改动 10 个后端 `.py` 文件 `mypy` (`--follow-imports=skip`) 检查 `0` errors（全仓 `--follow-imports=silent` 0 新增错误）
+- 前端生产构建与去术语门禁：`frontend/` `npm run build` (`vite build`) -> `7,925` modules transformed，`0` errors（`7.77s`）；`scripts/verify_frontend_dejargon.py` 扫描 `52` 源文件 `0` violations、`0` 系统 Emoji。`Issue-0070` 同步在 `frontend/src/views/AdminTasksView.vue` 对齐 `.docx` 上传过滤（`accept`、`ALLOWED_EXTENSIONS`、格式提示与 `resolveFormatIcon()`）并适配后端 `matched_child_content` 引用摘要与 `parent_child_v1` 分层切片
+- 契约与向量库：`docs/generated/openapi-spec.json` 同步至 `43` 条 API 路径 (`107,479` bytes, `IN_SYNC=True`, SHA-256: `24DC8183B74F1123FF71E70F287C76F4811C4EE44A0DF45EB21FBD8E65BA6CA2`)；`get_qdrant_info()` 实测：`status=healthy`, `client_mode=local_storage`, `storage_location=backend/data/qdrant_storage`, `collection_name=enterprise_knowledge`, `points_count=82`（含内置 `sample_kb` 80 个 Child 切片与 `backend/data/` 2 个已上传切片）, `vector_size=512`, `chunking_version=parent_child_v1`, `dimension_aligned=True`, `embedding_fingerprint=fastembed:BAAI/bge-small-zh-v1.5:512`
+- 健康探针：`GET /api/v1/health` 连续 3 次探测返回 `[200, 200, 200]`
+- 当前工程态：`PRODUCTION HARDENING MODE`（`Sprint R-06`、`Sprint R-07` 与 `Sprint P-01 / Issue-0068 ~ Issue-0070` 已闭环）
 
 ---
-*全景背书白皮书已于 2026-12-02 升级对齐，全面完成 Sprint R-07 / Issue-0067 全量闭环与实测基线归档。*
+*全景背书白皮书已于 2026-12-04 升级对齐，全面完成 Sprint P-01 / Issue-0070 实测基线归档。*
 
 
