@@ -1,45 +1,70 @@
-# RAG Pipeline Quality Evaluation Report
+# RAG End-to-End Evaluation & 4-Group Ablation Report
 
-- **Evaluation Date**: `2026-10-16T14:46:28.123727+00:00`
-- **Evaluation Mode**: `OFFLINE`
-- **Total Samples Evaluated**: `30`
-- **Pipeline Gate Status**: `❌ BLOCKED`
+- **Evaluation Date**: `2026-12-04T08:25:49.481653+00:00`
+- **Dataset**: `benchmark/test-dataset.json` (`100` samples)
+- **Execution Mode**: `auto`
+- **Primary Gate Group**: `G4` (`full_system`)
+- **Pipeline Gate Status**: `PASSED` (strict_gate=`False`)
 
-## 1. Metric Scorecard Summary
+## 1. Execution Provenance
 
-| Metric | Score | Threshold Requirement | Gate Status |
-| :--- | :--- | :--- | :---: |
-| **Faithfulness** | **0.9072** | >= 1.00 | ❌ FAIL |
-| **Context Recall** | **0.8187** | >= 0.88 | ❌ FAIL |
-| **Answer Relevance** | **0.6840** | Baseline Reference | ℹ️ INFO |
+- **Index Mode**: `local_storage_readonly` (`82` Qdrant points)
+- **Embedding Model**: `BAAI/bge-m3`
+- **LLM Config**: provider=`ollama`, model=`qwen3.5:2b`
+- **Reranker Provenance**: `disabled=200, siliconflow:BAAI/bge-reranker-v2-m3=168, unknown:BAAI/bge-reranker-v2-m3=32`
+- **Generator Breakdown**: `hard_refusal=32, live_llm:qwen3.5:2b=364, local_fallback=4`
+- **Judge Breakdown**: `lexical_entailment_fallback=14, llm:qwen3.5:2b=386`
 
-## 2. Bad Cases Analysis (28 detected)
+## 2. Ablation Experiment Comparison (`top_k=5`)
 
-- **Sample #0** (`公司员工年假计算标准与申请流程是什么？`): Faithfulness=0.9539, Context Recall=0.9125 -> Metric below strict threshold
-- **Sample #2** (`新员工试用期转正考核流程如何发起？`): Faithfulness=0.9303, Context Recall=0.8287 -> Metric below strict threshold
-- **Sample #3** (`员工病假报销及扣薪标准是怎样的？`): Faithfulness=0.9800, Context Recall=0.8793 -> Metric below strict threshold
-- **Sample #4** (`公司绩效考核周期及绩效奖金发放规则是什么？`): Faithfulness=0.9000, Context Recall=0.8639 -> Metric below strict threshold
-- **Sample #6** (`紧急物资采购的绿色通道触发条件是什么？`): Faithfulness=0.8711, Context Recall=0.7915 -> Metric below strict threshold
-- **Sample #7** (`供应商入库资质审查需要提交哪些材料？`): Faithfulness=0.9568, Context Recall=0.8639 -> Metric below strict threshold
-- **Sample #8** (`采购框架协议签定的有效期及续签流程如何规定？`): Faithfulness=0.9743, Context Recall=0.8014 -> Metric below strict threshold
-- **Sample #9** (`付款流程中预付款与尾款的比例限制是多少？`): Faithfulness=0.9831, Context Recall=0.8444 -> Metric below strict threshold
-- **Sample #10** (`VPN远程办公访问失败常见的排查步骤有哪些？`): Faithfulness=0.8746, Context Recall=0.8064 -> Metric below strict threshold
-- **Sample #11** (`公司生产环境数据库变更的安全禁令与窗口时间是什么？`): Faithfulness=0.9630, Context Recall=0.8513 -> Metric below strict threshold
-- **Sample #12** (`应用服务发生内存泄漏 (OOM) 事故的应急响应 SOP 流程？`): Faithfulness=0.8850, Context Recall=0.7558 -> Metric below strict threshold
-- **Sample #13** (`开发人员申请生产环境只读权限的审批流程？`): Faithfulness=0.9052, Context Recall=0.8337 -> Metric below strict threshold
-- **Sample #14** (`K8s集群微服务高可用副本数与Pod拓扑分布约束要求？`): Faithfulness=0.9133, Context Recall=0.8056 -> Metric below strict threshold
-- **Sample #15** (`服务器资产盘点与报废处置的执行规范？`): Faithfulness=0.8771, Context Recall=0.8211 -> Metric below strict threshold
-- **Sample #16** (`领用测试用移动终端设备的归还期限规定？`): Faithfulness=0.9640, Context Recall=0.8197 -> Metric below strict threshold
-- **Sample #17** (`数据中心备品备件安全库存警告线的触发逻辑？`): Faithfulness=0.9523, Context Recall=0.8170 -> Metric below strict threshold
-- **Sample #18** (`异地分公司调拨IT硬件资产的过户流转手续？`): Faithfulness=0.9904, Context Recall=0.8250 -> Metric below strict threshold
-- **Sample #19** (`员工离职时办公设备退还与数据清退安全检查？`): Faithfulness=0.8171, Context Recall=0.7463 -> Metric below strict threshold
-- **Sample #20** (`企业 AI 数字员工平台系统架构的核心设计原则？`): Faithfulness=0.7979, Context Recall=0.7100 -> Metric below strict threshold
-- **Sample #21** (`BOOTSTRAP MODE 与 DEVELOPMENT MODE 的核心区别？`): Faithfulness=0.7886, Context Recall=0.8200 -> Metric below strict threshold
-- **Sample #22** (`Harness 8 大只读证据包的存储路径与文件清单？`): Faithfulness=1.0000, Context Recall=0.8333 -> Metric below strict threshold
-- **Sample #23** (`Reviewer Agent 审查代码时的通过分数线是多少？`): Faithfulness=0.7541, Context Recall=0.7403 -> Metric below strict threshold
-- **Sample #24** (`Prompt Hash Cache 的原理及 Redis Key 设计？`): Faithfulness=0.8674, Context Recall=0.8185 -> Metric below strict threshold
-- **Sample #25** (`LLMGateway 的模型降级 Fallback 触发条件是什么？`): Faithfulness=0.9314, Context Recall=0.7773 -> Metric below strict threshold
-- **Sample #26** (`Celery 异步任务队列处理文档摄取的路由接口？`): Faithfulness=0.8400, Context Recall=0.8056 -> Metric below strict threshold
-- **Sample #27** (`WebSocket 双工实时对话通道支持的事件类型有哪些？`): Faithfulness=0.9000, Context Recall=0.8444 -> Metric below strict threshold
-- **Sample #28** (`Qdrant 向量数据库中使用的默认 Vector Collection 名称？`): Faithfulness=0.7600, Context Recall=0.6889 -> Metric below strict threshold
-- **Sample #29** (`RAGAS 评估中 Faithfulness 指标低于 0.90 的处理动作？`): Faithfulness=0.8861, Context Recall=0.7744 -> Metric below strict threshold
+| Group | Variant | BM25 | Rerank | Parent-Child | HyDE | Recall@5 | MRR@5 | Hits@5 | Faithfulness | Answer Relevancy | Refusal Accuracy | Avg Latency (ms) |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `G1` | dense_only | N | N | N | N | 0.9688 | 0.9688 | 0.9750 | 0.9326 | 0.7733 | 0.8100 | 12677.4 |
+| `G2` | dense_bm25_rrf | Y | N | N | N | 0.9625 | 0.9306 | 0.9750 | 0.9405 | 0.7972 | 0.8000 | 14693.9 |
+| `G3` | hybrid_rerank | Y | Y | N | Y | 0.9750 | 0.9615 | 0.9875 | 0.9337 | 0.7792 | 0.9300 | 22065.9 |
+| `G4` | full_system | Y | Y | Y | Y | 0.9437 | 0.9437 | 0.9625 | 0.9567 | 0.8053 | 0.9400 | 18153.2 |
+
+## 3. Primary Scorecard & Gate Status (`G4`)
+
+| Metric | Score | Threshold Requirement | Status |
+| :--- | :---: | :---: | :---: |
+| **Faithfulness (0/1 Rubric)** | **0.9567** | >= 0.90 | PASS |
+| **Retrieval Recall@5** | **0.9437** | >= 0.88 | PASS |
+| **Refusal Accuracy** | **0.9400** | >= 0.80 | PASS |
+| **Retrieval MRR@5** | 0.9437 | Diagnostic | INFO |
+| **Retrieval Hits@5** | 0.9625 | Diagnostic | INFO |
+| **Answer Relevancy (0/1 Rubric)** | 0.8053 | Diagnostic | INFO |
+| **Unanswerable Refusal Recall** | 0.8500 | Diagnostic | INFO |
+| **False Refusal Rate** | 0.0375 | Diagnostic | INFO |
+
+- **Refusal Confusion Matrix**: `TP=17, FP=3, TN=77, FN=3`
+
+## 4. Per-Category Breakdown (`G4`)
+
+| Category | Count | Answerable | Recall@5 | MRR@5 | Hits@5 | Faithfulness | Answer Relevancy | Refusal Accuracy |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| CS | 9 | 8 | 0.8125 | 0.8750 | 0.8750 | 0.8333 | 0.7222 | 0.8889 |
+| Finance | 13 | 12 | 0.8750 | 0.9167 | 0.9167 | 1.0000 | 0.9744 | 0.9231 |
+| HR | 19 | 18 | 0.9444 | 0.9444 | 0.9444 | 1.0000 | 0.9105 | 0.9474 |
+| IT_Ops | 15 | 14 | 0.9643 | 1.0000 | 1.0000 | 0.9333 | 0.9111 | 1.0000 |
+| Out_Of_Scope | 14 | 0 | 0.0000 | 0.0000 | 0.0000 | 1.0000 | 0.2857 | 0.8571 |
+| Procurement | 21 | 20 | 1.0000 | 0.9250 | 1.0000 | 0.9932 | 0.9048 | 1.0000 |
+| Security | 9 | 8 | 1.0000 | 1.0000 | 1.0000 | 0.8130 | 0.8222 | 0.8889 |
+
+## 5. Bad Cases Analysis (15 detected in `G4`)
+
+- **sample_006** [HR] (`员工每年有几天全额带薪病假？申请病假需要在复工后几个工作日内上传什么医院凭证？`): Hits@5=0.00, Faithfulness=1.0000, Refused=False, Gen=live_llm:qwen3.5:2b, Judge=llm:qwen3.5:2b -> `missed_retrieval_top_k`
+- **sample_019** [HR] (`员工入职满10年且父母在外地居住，每年可以申请多少天带薪探亲假和探亲路费报销？`): Hits@5=0.00, Faithfulness=1.0000, Refused=False, Gen=live_llm:qwen3.5:2b, Judge=llm:qwen3.5:2b -> `missed_refusal_hallucination`
+- **sample_034** [Procurement] (`固定资产折旧表里，AST-2024-002 Dell 显示器批次 A 和 AST-2025-001 IDC 服务器节点集群的折旧年限和当前资产净值各是多少？`): Hits@5=1.00, Faithfulness=0.8571, Refused=False, Gen=live_llm:qwen3.5:2b, Judge=lexical_entailment_fallback -> `faithfulness_below_threshold`
+- **sample_051** [IT_Ops] (`使用远程VPN或ZTNA接入公司内网时，所有网络流量会经过哪些安全系统审计？`): Hits@5=1.00, Faithfulness=0.5000, Refused=False, Gen=live_llm:qwen3.5:2b, Judge=llm:qwen3.5:2b -> `faithfulness_below_threshold`
+- **sample_054** [IT_Ops] (`局部网络拥堵或编译集群变慢属于几级IT故障、解决SLA是几小时？如果遇到P0故障急需购买扩展服务器，紧急采购绿色通道多久内补齐手续？`): Hits@5=1.00, Faithfulness=0.5000, Refused=False, Gen=live_llm:qwen3.5:2b, Judge=llm:qwen3.5:2b -> `faithfulness_below_threshold`
+- **sample_058** [Finance] (`那淡旺季涨价超标需要发起的审批单叫什么，由哪位领导签署？`): Hits@5=1.00, Faithfulness=1.0000, Refused=True, Gen=live_llm:qwen3.5:2b, Judge=llm:qwen3.5:2b -> `false_refusal`
+- **sample_059** [Finance] (`员工出差期间在当地市内坐出租车或网约车每日报销上限是多少元？优先推荐什么出行方式？`): Hits@5=0.00, Faithfulness=1.0000, Refused=False, Gen=live_llm:qwen3.5:2b, Judge=llm:qwen3.5:2b -> `missed_retrieval_top_k`
+- **sample_069** [Security] (`公司将数据资产分为哪四个密级？绝密级包含哪些典型数据，存储、传输和访问控制有什么要求？`): Hits@5=1.00, Faithfulness=0.4000, Refused=False, Gen=live_llm:qwen3.5:2b, Judge=llm:qwen3.5:2b -> `faithfulness_below_threshold`
+- **sample_073** [Security] (`研发测试如果确实需要向外部模型提交Prompt，必须先通过内部脱敏工具过滤哪几类敏感信息？`): Hits@5=1.00, Faithfulness=0.5000, Refused=False, Gen=live_llm:qwen3.5:2b, Judge=llm:qwen3.5:2b -> `faithfulness_below_threshold`
+- **sample_074** [Security] (`内部AI助手和Agent在执行写数据库、划扣资金或删除资产等破坏性动作前，制度规定了什么安全控制？`): Hits@5=1.00, Faithfulness=0.6667, Refused=False, Gen=live_llm:qwen3.5:2b, Judge=llm:qwen3.5:2b -> `faithfulness_below_threshold`
+- **sample_076** [Security] (`在数据安全制度与采购SOP中，AI Agent在哪些场景下必须触发Interrupt挂起并等待人类主管确认？`): Hits@5=1.00, Faithfulness=0.7500, Refused=True, Gen=live_llm:qwen3.5:2b, Judge=llm:qwen3.5:2b -> `faithfulness_below_threshold; false_refusal`
+- **sample_083** [CS] (`要是遇上大客户严重投诉需要赔8万元，客服总监能直接签字放款吗，最后得谁点头？`): Hits@5=0.00, Faithfulness=0.0000, Refused=True, Gen=hard_refusal, Judge=llm:qwen3.5:2b -> `missed_retrieval_top_k; faithfulness_below_threshold; false_refusal`
+- **sample_085** [CS] (`客服Critical工单多少分钟未解决会升级到L3研发架构师与产品总监？如果内部同时触发了IT P0灾难级故障，IT运维的响应与解决SLA分别是多少？`): Hits@5=1.00, Faithfulness=0.5000, Refused=False, Gen=live_llm:qwen3.5:2b, Judge=llm:qwen3.5:2b -> `faithfulness_below_threshold`
+- **sample_093** [Out_Of_Scope] (`企业数字员工科技有限公司的股票代码、上市交易所以及最新一季度的对外财报营收总额是多少？`): Hits@5=0.00, Faithfulness=1.0000, Refused=False, Gen=live_llm:qwen3.5:2b, Judge=llm:qwen3.5:2b -> `missed_refusal_hallucination`
+- **sample_100** [Out_Of_Scope] (`那如果年底还是没花完，能申请直接折现发到员工个人工资卡吗，手续费扣几个点？`): Hits@5=0.00, Faithfulness=1.0000, Refused=False, Gen=live_llm:qwen3.5:2b, Judge=llm:qwen3.5:2b -> `missed_refusal_hallucination`

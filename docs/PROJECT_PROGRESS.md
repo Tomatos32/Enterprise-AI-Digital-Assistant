@@ -1,239 +1,98 @@
-# Enterprise AI Digital Assistant - 项目进展与重构规划路线图
-# Project Progress, RBAC & Admin Control Plane Roadmap
+# Enterprise AI Digital Assistant - 项目进展与生产级深度改造路线图
 
-> **项目名称**：基于 LangGraph + RAG + 混合检索的企业级 AI 数字员工平台  
-> **当前运行模式**：**PRAGMATIC REALIZATION & COGNITIVE ROUTING MODE (Sprint R-05 管理员控制面、Sprint R-06 认知意图路由专项与 Sprint R-07 / Issue-0064~0067 LLM-First 认知改写、通栏对话重构、9 账号多部门矩阵与六大制度域工单全闭环已 100% 全量闭环)**  
-> **模式说明**：已完成底层数据库持久化、真实向量底座、Ollama/OpenAI 流式推理、Vuebits 原生交互、RBAC 三大管理员控制面、Sprint R-06「多轮认知路由、语境改写、语义槽位提取、黄金评测与全链路可观测」全量闭环，以及 Sprint R-07（`Issue-0064` ~ `Issue-0067`）「HyDE 架构落地、动态知识库目录 H1-H3 可见性、LLM-First 融合单次通道、口语检索召回根治、员工无边框通栏对话重构、9 账号多部门 RBAC 体系、幂等表列升级与六大制度域闭环工单协同中心 (`/tickets`)」全部交付  
-> **基准规范**：[AGENTS.md](file:///g:/LLM_Learning/product/AGENTS.md) · [docs/FRONTEND_PROGRESS.md](file:///g:/LLM_Learning/product/docs/FRONTEND_PROGRESS.md) · [docs/MOCK_INVENTORY.md](file:///g:/LLM_Learning/product/docs/MOCK_INVENTORY.md) · [Runtime.md](file:///g:/LLM_Learning/product/docs/harness/Runtime.md)  
-> **系统最后更新**：2026-12-02
+> **当前阶段**：Demo 闭环基座（`Issue-0001 ~ Issue-0067`）已归档；正式进入 **生产级深度改造阶段（`Sprint P-01 ~ P-03` / `Issue-0068 ~ Issue-0078`）**  
+> **核心目标**：迁库至本机 **MySQL 8.4**，消除核心链路“伪真实/孤儿空壳/假评测”，建成具备真实 RAG 检索重排与消融数据、真循环 Agent、Context Engineering、白盒 Trace 与一键容器交付的生产级项目  
+> **关联文档**：[AGENTS.md](file:///g:/LLM_Learning/product/AGENTS.md) · [docs/DEFERRED_MODULES.md](file:///g:/LLM_Learning/product/docs/DEFERRED_MODULES.md) · [docs/MOCK_INVENTORY.md](file:///g:/LLM_Learning/product/docs/MOCK_INVENTORY.md) · [docs/FRONTEND_PROGRESS.md](file:///g:/LLM_Learning/product/docs/FRONTEND_PROGRESS.md)  
+> **最后更新**：2026-12-04
 
 ---
 
-## 1. 全局真实现状与基线诊断看板 (Reality-Check Master Dashboard)
+## 1. 已闭环历史里程碑浓缩归档 (`Issue-0001 ~ Issue-0067` · Demo 底座)
 
 ```text
-====================================================================================================
-【工程底座与生产化硬化】   ████████████████████████████████ 100% (Bootstrap / Dev / Staging Issue-0001~0037)
-【前端现代交互工作台】     ████████████████████████████████ 100% (Sprint F-01~F-09 + Issue-0062 中性单色重塑)
-【真实化链路 R-01~R-04】   ████████████████████████████████ 100% (Issue-0038~0055 会话/向量/RAG/CoT全闭环)
-【RBAC 基座与管理员后台】  ████████████████████████████████ 100% (Issue-0056~0059 全部闭环)
-【认知路由与改写 R-06】    ████████████████████████████████ 100% (Issue-0060~0063 全部闭环 · Sprint R-06 Closed)
-【LLM-First与多部门闭环 R-07】████████████████████████████ 100% (Issue-0064~0067 全部闭环 · Sprint R-07 Closed)
-====================================================================================================
+【Demo 底座与交互闭环 (Issue-0001~0067)】████████████████████████████ 100% (已归档 · 466 tests pass)
+【生产级深度改造 (Issue-0068~0078)】      ██████████░░░░░░░░░░░░░░░░░░  36% (4/11 · Sprint P-01 已完成 · 499 tests pass)
 ```
 
-| 治理维度 | 当前物理基线状态 (2026-12-02 实测核验) | 现存业务差距与下阶段决策 |
-| :--- | :--- | :--- |
-| **数据库与会话持久化** | **[DONE] 已全量闭环 (`Issue-0038`, `Issue-0054`, `Issue-0056`, `Issue-0067`)**：`chat_sessions` 与 `chat_messages`（含 `thought`、`duration_seconds`、`thought_steps`）已持久化并按 JWT 实现跨角色隔离；`Issue-0067` 扩展 `Ticket`（28 列含 `ticket_type`、`requires_approval`、`applicant_*`、`assignee_*`、`reviewer_*`、`workflow_logs`）与 `Approval`（18 列含 `applicant_*`、`approver_*`、`comment`），并通过 `session.py` `ensure_schema_columns()` 幂等升级存量 SQLite/MySQL 与 `seed.py`（10 员工档案） | `[READY]` `chatStore.js` 与 WebSocket 已按认证用户名及 `department_code` 严格绑定，零伪造 `applicant_username` 风险 |
-| **认知路由与语境改写** | **[DONE] Sprint R-06 & R-07 全量闭环 (`Issue-0060` ~ `Issue-0067`)**：LLM-First 三层混合认知路由（`router_node.py` 扩展六大部门及设备借用/故障报修/行政人事/财务特批/安全合规/客户售后/采购验收识别并由 `not _is_policy_inquiry` 严格护栏）+ 融合单次认知改写与 HyDE 通道（`query_rewriter.py` + `hyde.py` + `retrieve_node.py`）+ 六大部门语义抽槽（`slot_extractor.py` 自动推断 `ticket_type` / `requires_approval` 并优先绑定服务端的 `state.user_id`）+ `runtime_config` / `monitoring` 可观测联动 (`Issue-0067` ReviewScore `100/100 APPROVED`) | `[READY]` 仅管理员可配置/观测认知策略与脱敏样本，普通员工视图保持零黑话与零泄露 |
-| **向量库与真实 RAG** | **[DONE] 已全量闭环 (`Issue-0039`, `Issue-0040`, `Issue-0048~0051`, `Issue-0058`, `Issue-0061`, `Issue-0064` ~ `Issue-0067`)**：`fastembed` / BGE / LocalSemantic + Qdrant UUID5 幂等入库 + `KBCatalogManager` 动态知识库目录提取（`backend/rag/kb_catalog.py`，`#{1,3}` H1-H3 提取、`<= 400` tokens）+ `HyDEGenerator` 瞬态假设文档增强（[docs/HYDE_DESIGN.md](file:///g:/LLM_Learning/product/docs/HYDE_DESIGN.md)）+ `BM25Retriever` / `Reranker`（`retriever.py`） | `[READY]` `get_qdrant_info()` 实测：`status=healthy`，`client_mode=local_storage`，`collection_name=enterprise_knowledge`，`points_count=7452`（Wave 4 验证快照；实时复核 `7454`），`vector_size=1024`，`embedding_engine=local-semantic-ngram-v1` |
-| **大模型推理与思考流** | **[DONE] 已全量闭环 (`Issue-0043~0053`, `Issue-0057`, `Issue-0059`, `Issue-0063~0067`)**：`NativeOllamaChatModel` + `EnterpriseChatOpenAI` + `LLM_THINKING` 思考开关，支持 Vue Bits `<ThoughtLine />` 真实推理流，`/api/v1/admin/config` 热调配台、TTFT/Token/Cache/Tool/`telemetry.cognitive` 遥测与 `monitoring.py` 工单闭环状态聚合（`CLOSED_TICKET_STATUSES` 含 `REJECTED`/`CANCELLED`） | `[READY]` 管理员可通过 `/admin/settings` 动态调配推理与认知参数，并通过 `/admin/monitoring` 实时观测首字响应、融合命中率及工单 SLA 台账 |
-| **前端工作台与双主题** | **[DONE] Sprint R-05 ~ R-07 全量就绪 (`Issue-0056~0067`)**：已上线 9 账号分组登录与角色切换（`authStore.js`、`LoginView.vue`、`RoleSwitcherPopover.vue`、`Sidebar.vue`、`MobileDrawer.vue`）、`ChatContainer.vue` 无边框通栏一体化画布、`TicketCenterView.vue`（`/tickets` 多角色工单协同中心 + `workflow_logs` 时间线 + 动态 `allowed_actions` + 个人采购审批追踪 `/api/v1/approval/mine`）及管理员三大控制台 | `[READY]` 侧边栏与移动端抽屉按 `employee`/`manager`/`admin` 及六大部门严格隔离展示，`52` 文件 `verify_frontend_dejargon.py` 0 违规、0 系统 Emoji |
-| **工程质量与测试基线** | **[DONE] `Issue-0067` 全仓测试与静态门禁 100% 全绿**：`ruff check backend/ benchmark/` 0 错误；`Issue-0067` 涉及的 22 个后端修改/新增 `.py` 文件 `mypy` (`--follow-imports=skip`) 0 错误（全仓基线 0 新增错误，27 项历史遗留分布于 11 个未改动文件）；`vite build` `7,925` 模块 0 错误（`8.27s`）；`verify_frontend_dejargon.py` `52` 文件 0 违规、0 Emoji；`PROTECTED_COUNT=0`、`EMOJI_HITS=[]`、`PRINT_HITS=[]`；定向套件 `188 passed, 0 failed`；**全仓 `pytest backend/tests/` 实测 `466 passed, 0 failed`**；OpenAPI `43` paths（`103,450` bytes，SHA-256 `F4DDB99B061FF4A34918C5479CC49BFDF8F0ECC15547A78DF627481DA1B241C6`）`IN_SYNC=True`；Qdrant `7,452` points；Mock 台账 `docs/MOCK_INVENTORY.md` 已同步 | `[DONE]` Sprint R-07 / Issue-0067 已以 ReviewScore `100/100 APPROVED`（Critical=0, Warning=0, Info=3）正式闭环 |
+| 阶段 | Issue 范围 | 已交付并保留的核心能力（浓缩） |
+| :--- | :---: | :--- |
+| **工程底座与前端工作台** | `Issue-0001~0037`<br/>`Sprint F-01~F-09` | FastAPI + Vue3 双主题通栏对话画布、Vue Bits `<ThoughtLine />` 思考流、WebSocket 双向流式与三层 Abort、Prometheus `/metrics`、Helm 模板与监控配置。 |
+| **基础持久化与认知链路** | `Sprint R-01~R-04`<br/>`Issue-0038~0055` | `chat_sessions`/`chat_messages` 对话与思考链持久化、Qdrant 本地存储 + Markdown 结构化切片、BM25+Dense RRF、Ollama/OpenAI 统一客户端、`LLM_THINKING` 开关。 |
+| **RBAC 控制面与工单闭环** | `Sprint R-05~R-07`<br/>`Issue-0056~0067` | 9 账号多部门角色隔离（`employee`/`manager`/`admin`，不含安全密级）、三大管理员控制面（`/admin/settings` `/admin/tasks` `/admin/monitoring`）、LLM-First 混合路由与 HyDE/动态目录、六大制度域闭环工单中心（`/tickets`）与 LangGraph `interrupt()` 审批恢复。 |
+
+> **实测基线与真实差距（2026-12-03 代码审计结论）**：Demo 交互与测试基线（`466 passed`、`vite build` 0 错）已稳固，但底层仍存在 **6 处生产级硬缺口**：① 默认回退 SQLite 且无 Alembic；② Embedding 默认静默退化 SHA-256 伪向量、Reranker 为词面重合启发式、无真 PDF 表格/DOCX 解析且存在拒答失效 Bug；③ `eval_ragas.py` 静态 JSON 自测未调主链路、压测为 `asyncio.sleep`；④ `workflow.py` 为无环 DAG + 未用 `bind_tools` + `MemorySaver` 重启丢状态 + 主链路存在同步阻塞 I/O；⑤ 缺少 Context Engineering（Prefix Cache / 原子窗口 / 语义缓存）与白盒 Trace；⑥ 仓库残留多处未接入主链路的硬编码孤儿模块。
 
 ---
 
-## 2. 规划纠偏、范围裁剪与优先级重构决议 (Scope Re-Prioritization)
+## 2. 本轮范围边界与孤儿模块处置原则
 
-基于产品实际使用场景与用户角色职责边界的深度评估，对剩余未开发页面模块执行如下**战略级优先级重排与范围裁剪**：
-
-```mermaid
-flowchart TD
-    P0["P0 核心基座 · Issue-0056<br/>用户身份认证与角色切换中心<br/>(employee / manager / admin)<br/>× 明确去除安全密级开发"] --> P1["P1 · Issue-0057 (置于 P0 之后)<br/>管理员专属：大模型参数与节点配置中心<br/>(/admin/settings)"]
-    P0 --> P2["P2 · Issue-0058 (管理员操作范围)<br/>管理员专属：知识文档上传与异步解析任务中心<br/>(/admin/tasks)"]
-    P0 --> P3["P3 · Issue-0059 (管理员操作范围)<br/>管理员专属：系统遥测、工具审计与 SLA 监控看板<br/>(/admin/monitoring)"]
-
-    subgraph Deferred_And_Excluded ["明确剔除与暂缓搁置范围"]
-        EX["× 已剔除：4级安全密级前端演示与密级过滤测试"]
-        DF1["⏸ 暂缓搁置：外部工作流平台与 Webhook 编排页 (/workflows)"]
-        DF2["⏸ 暂缓搁置：交互反馈标注与 DPO 数据集导出台 (/eval)"]
-    end
-```
-
-### 核心决策说明
-1. **第五点（用户身份与角色切换）跃升为第一优先级前置基座 (`P0 / Issue-0056`)**：
-   - 大模型参数、LangGraph 节点策略、知识库文档入库以及系统遥测监控，**绝不是普通员工需要考虑和接触的功能**，而应由企业系统管理员（`admin`）依据公司安全、算力与业务规范统一调配。
-   - 因此，必须先建立身份认证与角色上下文切换基座，实现前后端 RBAC 菜单与接口权限隔离，后续所有管理能力才能安全挂载。
-2. **明确去除“安全密级”功能开发（Scope Removal）**：
-   - 本项目主要聚焦职责角色权限隔离（普通员工 / 部门主管 / 系统管理员）与企业业务闭环。
-   - 决定**去除“4 级安全密级（1=公开 / 2=内部 / 3=机密 / 4=绝密）”的前端切换演示与密级访问阻断开发**（`backend/rag/vector_store.py` 既有历史元数据字段保持向后兼容、不破坏现有单测即可，前端与新业务不再围绕密级展开）。
-3. **管理员专属核心三模块建立在 P0 之上依次交付 (`P1 ~ P3`)**：
-   - **P1 (`Issue-0057`)**：管理员专属·大模型参数与 LangGraph 节点配置中心（`/admin/settings`，置于身份切换之后；普通用户点击左下角设置仅见外观主题等个人偏好，管理员可进入完整模型与节点调配台）。
-   - **P2 (`Issue-0058`)**：管理员专属·知识文档上传与异步解析任务中心（`/admin/tasks`，限 `admin` 操作，接通上传、Celery 解析进度与 Qdrant 状态重建）。
-   - **P3 (`Issue-0059`)**：管理员专属·系统遥测、工具审计与 SLA 监控看板（`/admin/monitoring`，限 `admin` 操作，展示指标监控与工具/工单履约情况）。
-4. **明确暂缓搁置范围（Deferred Scope）**：
-   - **原第三点**：外部工作流平台集成与 Webhook 编排前端视图（`/workflows`，Dify/N8N 编排台与企微消息模拟器）—— **暂缓搁置**（保留现有后端 `backend/api/v1/workflow.py` 接口）。
-   - **原第六点**：交互反馈标注与 DPO 数据集导出工作台（`/eval` / `/feedback`）—— **暂缓搁置**（保留现有后端 `backend/api/v1/feedback.py` 接口）。
+1. **数据库底座**：正式迁移至本机运行中的 **MySQL 8.4**（`enterprise_ai` 库、`utf8mb4`）并纳入 Alembic 标准迁移；仅测试隔离允许内存/临时库。
+2. **明确搁置（本轮不做）**：**MCP 协议独立 Server 解耦**与 **Dify / n8n / 企微外部工作流真实联动**暂缓实施，详见 [docs/DEFERRED_MODULES.md](file:///g:/LLM_Learning/product/docs/DEFERRED_MODULES.md)（`DF-01` / `DF-02`）。
+3. **P2 孤儿模块分流**：
+   * **与 Demo 工单/审批闭环有关**（`saga_orchestrator.py`、`it/finance_subgraph` 权限与报销能力、`rbac.py` 用户目录）→ **去 Mock 并真实写入 MySQL 8.4**（`Issue-0075`）；
+   * **重复引擎/缓存/遥测**（`core/database.py`、`llm_infra.py`、`llm_gateway.py`、`telemetry.py`）→ **合并收敛进主模块或原地升级**（`Issue-0068`/`0074`/`0077`）；
+   * **非闭环纯空壳玩具**（`graph_rag.py`、`swarm_router.py`、`canary_controller.py`、`disaster_recovery.py`）→ **清除代码并登记远期搁置**（`Issue-0075`/`0076`）。
 
 ---
 
-## 3. 已闭环务实攻坚里程碑归档 (Completed Realization Sprints R-01 ~ R-04)
+## 3. 生产级深度改造实施方案 (`Sprint P-01 ~ P-03` / `Issue-0068 ~ Issue-0078`)
 
-| 阶段 / Issue | 核心交付内容 | 关键资产落盘 | 状态 |
-| :--- | :--- | :--- | :---: |
-| **Sprint R-01 (`Issue-0038`)** | 数据库会话历史持久化、`ChatSession`/`ChatMessage` ORM 与 REST/WS 双向落库 | `backend/models/chat.py`, `backend/api/v1/chat.py`, `test_chat_persistence.py` | ✅ COMPLETED (98分) |
-| **Sprint R-02 (`Issue-0039`)** | 真实 Embedding 引擎（FastEmbed/OpenAI/LocalSemantic）、离线切片入库 CLI 与 Qdrant 状态探针 | `backend/rag/embeddings.py`, `backend/scripts/ingest_knowledge.py`, `backend/api/v1/knowledge.py` | ✅ COMPLETED (99分) |
-| **Sprint R-03 (`Issue-0040`)** | 统一 LLM 客户端封装、RAG 自校验反思（Self-Correction）与 WebSocket 逐字 Token 流式输出 | `backend/core/llm.py`, `backend/graph/nodes/generate_node.py`, `test_rag_pipeline_and_streaming.py` | ✅ COMPLETED (99分) |
-| **Sprint R-04 (`Issue-0041~0045`)** | 前端多会话真实拉取、Windows 批处理编码自愈、本地回环禁用代理破除 502、WS 断连防御与人设去套话 | `backend/core/llm.py`, `backend/api/v1/chat_ws.py`, `frontend/src/stores/chatStore.js`, `*.bat` | ✅ COMPLETED |
-| **Sprint R-04 (`Issue-0046~0049`)** | Vue Bits `<ThoughtLine />` 官方规范集成、实时思考计时、WS 心跳/Abort 独立协程隔离、RAG-First 路由与 `search_knowledge_base` 工具注册、TTFT 预热提速 | `frontend/src/components/ui/ThoughtLine.vue`, `backend/tools/impl/knowledge_tools.py`, `backend/main.py` | ✅ COMPLETED (100分) |
-| **Sprint R-04 (`Issue-0050~0055`)** | 根除 2B 模型思考死锁与假制度倒流、Query 改写拆分子查询与 Rerank 强阈值截断、消除 Emoji 统一字体、`NativeOllamaChatModel` 与 `LLM_THINKING` 极速切换、思考链历史持久化、边栏会话展示对称修复 | `backend/rag/query_rewriter.py`, `backend/core/llm.py`, `backend/models/chat.py`, `frontend/src/components/layout/Sidebar.vue` | ✅ COMPLETED (100分) |
-
----
-
-## 4. 下一阶段攻坚规划：Sprint R-05 身份基座与管理员控制台闭环
+> 共拆分为 **11 个中等工作量 Issue**，按 **P0 数据与检索基座 → P0/P1 编排与上下文引擎 → P1/P2 业务真库化、Trace 与交付** 顺序推进，避免单次需求过大导致开发混乱。
 
 ```text
-┌──────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│                     Sprint R-05: 身份基座优先 + 管理员专属控制面三剑客规划矩阵                              │
-├───────────────────────────┬───────────────────────────┬───────────────────────────┬──────────────────────┤
-│ P0: Issue-0056            │ P1: Issue-0057            │ P2: Issue-0058            │ P3: Issue-0059       │
-├───────────────────────────┼───────────────────────────┼───────────────────────────┼──────────────────────┤
-│ 身份认证与角色切换基座      │ 管理员大模型与节点配置中心  │ 管理员文档上传与任务中心    │ 管理员遥测与 SLA 看板 │
-│ (不含安全密级)             │ (/admin/settings)         │ (/admin/tasks)            │ (/admin/monitoring)  │
-│                           │                           │                           │                      │
-│ · authStore + JWT 鉴权    │ · 仅 admin 角色可访        │ · 仅 admin 角色可访        │ · 仅 admin 角色可访   │
-│ · 员工/主管/管理员一键切换 │ · 思考模式/温度/Token热配 │ · 批量拖拽上传 PDF/Word   │ · TTFT/Token 指标图表 │
-│ · 替换硬编码"张经理"       │ · RAG 阈值与节点策略调节   │ · Celery 进度轮询监控      │ · Tool调用成功率审计 │
-│ · 动态路由与侧栏权限隔离   │ · 盘活底部 Settings 死按钮 │ · Qdrant 点位与一键 Sync  │ · P0~P4 SLA 履约监控  │
-└───────────────────────────┴───────────────────────────┴───────────────────────────┴──────────────────────┘
+Sprint P-01 (存储与 RAG 真实化 · P0)
+  Issue-0068 [MySQL 8.4 正式迁库 + Alembic + DB模块收敛]
+      ├──► Issue-0069 [真 Embedding + Cross-Encoder Rerank + 维度对齐 + 硬拒答与真引用修复]
+      │        └──► Issue-0070 [PDF表格/DOCX 真实解析 + Parent-Child 切片 + BM25 同步]
+      │                 └──► Issue-0071 [端到端真实 RAG 评测流水线 + 0/1 Rubric + 4组消融基准]
+      │
+Sprint P-02 (真循环 Agent、持久化与上下文工程 · P0/P1)
+      ├──► Issue-0072 [LangGraph 环状 ReAct(bind_tools) + 校验自愈/死循环熔断 + 检索限次重检]
+      ├──► Issue-0073 [MySQL/Redis 持久化 Checkpointer + 全链路异步化 + 并发限流/退避 + 并行召回]
+      └──► Issue-0074 [Context Engineering: Prefix Cache 布局 + 原子窗口/摘要 + 工具裁剪 + 语义缓存]
+
+Sprint P-03 (工单真库联动、减负、白盒 Trace 与容器交付 · P1/P2)
+      ├──► Issue-0075 [工单闭环孤儿去 Mock + MySQL 8.4 事务联动 (Saga/域工具/用户表真读库)]
+      ├──► Issue-0076 [非闭环空壳孤儿模块及对应单测清理 + MOCK/DEFERRED 台账收敛]
+      ├──► Issue-0077 [全链路白盒 Trace (Langfuse/OTel) + 线上无参考抽样评分 + 点踩回归闭环]
+      └──► Issue-0078 [前后端 Dockerfile/Compose 一键交付 + 真实健康探针 + Locust 真实压测]
 ```
 
-### 角色权限隔离矩阵 (Role-Based Access Matrix — 9 账号六大制度域闭环，无安全密级)
+### 3.1 Sprint P-01：存储底座升级、真实 RAG 与量化评测（P0）
 
-| 角色 (`RoleEnum`) | 演示账号 (参考 `backend/core/rbac.py`) | 可访问工作台与路由 | 禁用与隐藏模块 |
-| :--- | :--- | :--- | :--- |
-| **`employee` (普通员工)** | `employee` (`HR`)、`emp_rd` (`RD`) / `emp123` | `/` (AI 对话工作台)、`/tickets` (本人提交工单闭环确认/重开/取消与个人采购审批追踪 `/api/v1/approval/mine`)、`/knowledge` (规章制度阅读)、个人主题外观偏好弹窗 | 禁止访问 `/approvals` 与 `/api/v1/approval/{pending,list,action}`；**完全隐藏并禁止访问** `/admin/settings`、`/admin/tasks`、`/admin/monitoring` |
-| **`manager` (部门主管)** | `mgr_it` (`IT`)、`mgr_hr` (`HR`)、`manager` (`PROCUREMENT`)、`mgr_finance` (`FINANCE`)、`mgr_security` (`SECURITY`)、`mgr_cs` (`CS`) / `manager123` | `/` (AI 对话工作台)、`/tickets` (本部门工单审批/受理/解决与本人提交工单追踪，跨部门返回 `403`)、`/approvals` (待我审批与批量核准)、`/knowledge` (规章制度阅读)、个人主题外观偏好弹窗 | **禁止访问**管理员级大模型参数调配、知识库入库运维与全局遥测看板 |
-| **`admin` (系统管理员)** | `admin` (`IT`) / `admin123` | **全部工作台** + `/tickets` (跨六大部门全局工单管控) + 管理员控制域：`/admin/settings` (模型与节点配置)、`/admin/tasks` (文档上传与任务中心)、`/admin/monitoring` (系统遥测与 SLA 监控) | — |
+| Issue | 优先级 | 核心目标 | 具体改动位置 | 具体改动趋势与验收口径 | 状态 |
+| :--- | :---: | :--- | :--- | :--- | :---: |
+| **Issue-0068** | `P0` | **本机 MySQL 8.4 正式迁库与 Alembic 标准迁移基座** | `backend/core/config.py`, `backend/db/session.py`, `backend/db/seed.py`, `backend/models/{user,inventory,purchase,ticket,approval,chat,feedback}.py`, `alembic.ini`(新增), `backend/migrations/`(新增), `backend/scripts/init_db.py`(新增), `backend/core/database.py`(移除), `backend/tests/unit/{test_db_routing,test_ticket_closed_loop,test_mysql_schema_and_fk}.py` | ① 默认直连本机 MySQL 8.4（`enterprise_ai` 库、`utf8mb4`），取消静默回退 `enterprise_ai_demo.db`（仅 pytest `TESTING=1` 显式隔离）；② 用 Alembic 初始迁移（`20261203_0001`）替代 `session.py` 手写 `_SCHEMA_COLUMN_MIGRATIONS` 补丁，补齐 8 张 ORM 表 `SET NULL`/`CASCADE` 外键与高频复合索引；③ 收敛移除孤儿重复文件 `backend/core/database.py`；④ `init_db.py --verify` 在本机 MySQL 8.4 实测建库、迁移、种子写入与全表读写校验通过（`471 passed`、`95/100 APPROVED`）。 | `[DONE]` |
+| **Issue-0069** | `P0` | **真 Embedding、双模 `bge-reranker-v2-m3`、硬拒答与真引用修复** | `backend/pyproject.toml`, `backend/core/{config,runtime_config}.py`, `backend/api/v1/{admin_config,chat_ws}.py`, `backend/rag/{embeddings,vector_store,retriever}.py`, `backend/scripts/ingest_knowledge.py`, `backend/graph/nodes/generate_node.py`, `backend/tests/unit/{test_retrieval,test_vector_store,test_knowledge_ingestion,test_hard_refusal_and_citations}.py` | ① 接入真实 `fastembed` (`BAAI/bge-small-zh-v1.5`, 512-d ONNX) 与 OpenAI/SiliconFlow API，消除非测试态静默 SHA-256 伪向量与 `_adapt_dimension()` 失真，落地 `ensure_collection_aligned()` + `_close_and_delete_collection()` 动态对齐重建（Qdrant `61` pts, `512`-d `dimension_aligned=True`）；② 实现双模 `BAAI/bge-reranker-v2-m3`（SiliconFlow `/v1/rerank` + `meta.tokens` 观测、本地 CUDA FP16/ONNX 显存共存、`auto` 互备、`lexical_fallback` 显式标注及 `rerank_*` 运行态白名单与密钥掩码）；③ 移除 `generate_node.py` `len > 20` 与低分绕过漏洞，落实工程层硬拒答；④ 替换 `chat_ws.py` `SOP-2026-0{idx}` 为 `{source_file}::{section_path}::{chunk_id}` 真引用并联动拒答门禁（`486 passed`、`100/100 APPROVED`）。 | `[DONE]` |
+| **Issue-0070** | `P0` | **真实企业文档解析（PDF 表格/DOCX）与 Parent-Child 分层切片** | `backend/pyproject.toml`, `backend/core/{multimodal_parser,knowledge_ledger}.py`, `backend/rag/{loader,splitter,vector_store,retriever}.py`, `backend/tasks/ingestion_tasks.py`, `backend/scripts/ingest_knowledge.py`, `backend/api/v1/{knowledge,chat_ws}.py`, `frontend/src/views/AdminTasksView.vue`, `backend/tests/unit/{test_multimodal_parser,test_knowledge_ingestion,test_parent_child_retrieval}.py` | ① 引入 `pdfplumber`/`pymupdf` (`fitz`) + `python-docx` + `tiktoken`，重构 `multimodal_parser.py` 与 `loader.py`（PDF 合并/多行单元格表格转 Markdown、坐标多栏重排与跨页合并；DOCX 按文档流顺序解析标题层级与合并表格；对齐 `.docx` 上传白名单与 `AdminTasksView.vue` 格式图标/过滤）；② 落地 `splitter.py` `parent_child_v1` 分层切片（~256-token Child 建向量与 BM25 索引、~1024-token Parent 绑定 `parent_id`/`parent_content`、超大 Markdown/HTML 表格按行边界切分并保留表头）；③ 升级 `vector_store.py`（`expected_chunking_version` 自动对齐重建、按文件名删旧点及 `reconcile_collection_with_docs()`）与 `retriever.py`（Child 重排 + `coalesce_parent_chunks()` 同 Parent 去重与 `parent_content` 回填、跨进程上传同步），联动 `chat_ws.py` `matched_child_content` 摘要与 `generate_node.py` 硬拒答（`495 passed`、`100/100 APPROVED`、Qdrant `80` 内置/`82` 实测点位 `parent_child_v1`）。 | `[DONE]` |
+| **Issue-0071** | `P0` | **端到端真实 RAG 评测流水线与 4 组消融实验基准** | `backend/rag/retriever.py`, `backend/core/llm.py`, `benchmark/{eval_ragas.py,test-dataset.json,evaluation_report.md,ablation_results.json}`, `backend/tests/unit/{test_eval_pipeline,test_eval_gate}.py` | ① 扩展 `HybridRetriever.retrieve()` 4 个 keyword-only 默认 `True` 消融开关并新增非思考裁判工厂 `get_eval_judge_llm()`；② 重写 `eval_ragas.py`：移除静态 JSON 自测与 `+0.66/+0.65/+0.5` 保底常数、`"bad_cases": []` 及 Emoji，打通真实 `QueryRewriter` + `HyDE` + `HybridRetriever` + `generate_node` 硬拒答生成链路与 Qdrant 只读锁守卫；③ 落地 100 题 Golden Dataset `v2.0.0`（80 可答 + 20 拒答、16 多轮、49 表格数值、0 Harness 题）；④ 实测 4 组消融（G1~G4 共 400 次评测），G4 达成 `Faithfulness=0.9567`、`Recall@5=0.9437`、`MRR@5=0.9437`、`Hits@5=0.9625`、`RefusalAcc=0.9400`、`Answer Relevancy=0.8053`（`499 passed, 0 failed`、`95/100 APPROVED`）。 | `[DONE]` |
+
+### 3.2 Sprint P-02：真循环 Agent 编排、持久化 Checkpointer 与上下文工程（P0 / P1）
+
+| Issue | 优先级 | 核心目标 | 具体改动位置 | 具体改动趋势与验收口径 | 状态 |
+| :--- | :---: | :--- | :--- | :--- | :---: |
+| **Issue-0072** | `P0` | **LangGraph 环状 ReAct 工具引擎、校验自愈与限次重检** | `backend/graph/workflow.py`, `backend/graph/state.py`, `backend/graph/nodes/{tool_node,retrieve_node}.py`, `backend/tools/registry.py`, `backend/tools/slot_extractor.py`, `backend/tests/unit/test_graph_topology.py`, `backend/tests/unit/test_tools.py` | ① 保留高频简单意图快速通道，为复杂/复合任务增加 `agent <-> tool` 循环边，接入原生 `llm.bind_tools()` 与 `asyncio.gather` 并发执行多工具；② 接入 `json-repair` + Pydantic 校验失败 `Exception Grounding` 自愈（最多 2 次，兼容本地 `qwen3.5:2b` 偶发 JSON 偏差）及 `(tool_name, args)` MD5 重复调用死循环熔断 + `MAX_STEPS`/`MAX_TOKEN_BUDGET` 硬上限；③ 增加检索低分限次改写重检环（最多 1 次，仍低分走硬拒答）；④ `slot_extractor.py` 删减 ~75% 脆弱语义正则，仅保留 ~300~400 行确定性金额/枚举归一化与库实体校验层。 | `[TODO]` |
+| **Issue-0073** | `P0` | **持久化 Checkpointer、全链路异步化与并发限流退避** | `backend/graph/workflow.py`, `backend/graph/nodes/retrieve_node.py`, `backend/rag/{vector_store,embeddings,retriever}.py`, `backend/tools/registry.py`, `backend/core/llm.py`, `backend/adapters/production_impl.py`, `backend/api/v1/{approval,chat_ws}.py` | ① 替换 `MemorySaver` 为 MySQL 8.4/Redis 持久化 Checkpointer，实现服务重启与 WebSocket 断连后按 `thread_id` 恢复 HITL 审批及中途执行状态；② 全面消除事件循环同步阻塞：`AsyncQdrantClient` + 复用连接池 `httpx.AsyncClient` + 同步工具 `asyncio.to_thread`；③ 实现异步并行召回（Dense \|\| BM25 \|\| HyDE）与清晰短 Query 跳过改写降 TTFT；④ LLM 与外部调用接入 `asyncio.Semaphore` + Exponential Backoff with Jitter + 多 Provider 降级切换。 | `[TODO]` |
+| **Issue-0074** | `P1` | **Context Engineering：Prefix Cache、原子窗口与语义缓存** | `backend/graph/nodes/generate_node.py`, `backend/core/llm.py`, `backend/core/redis.py`, `backend/core/metrics.py`, `backend/core/llm_infra.py`(并入后移除), `backend/core/llm_gateway.py`(移除), `backend/tests/unit/test_ab_testing.py`(调整/清理) | ① 重构 Prompt 物理布局（静态 `System Prompt + 固定顺序 Tool Schemas` 严格前置，动态上下文/时间/用户后置），解析模型 `cached_tokens` 并接入 Prometheus 统计真实缓存命中率；② 用 `tiktoken` 预算 + 原子对话帧（`User+ToolCall+Observation` 绑定）+ 超长工具返回裁剪 + 历史异步摘要替代 `messages[-5:-1]` 硬切片；③ 将 `llm_infra.py` Redis 语义缓存并入 `llm.py` 生效，删除冗余 `llm_gateway.py`。 | `[TODO]` |
+
+### 3.3 Sprint P-03：工单真库联动、孤儿减负、白盒 Trace 与容器交付（P1 / P2）
+
+| Issue | 优先级 | 核心目标 | 具体改动位置 | 具体改动趋势与验收口径 | 状态 |
+| :--- | :---: | :--- | :--- | :--- | :---: |
+| **Issue-0075** | `P2→P1` | **工单闭环孤儿去 Mock 与 MySQL 8.4 真实事务联动** | `backend/core/saga_orchestrator.py`, `backend/core/rbac.py`, `backend/api/v1/{auth,approval,tickets}.py`, `backend/tools/impl/`(补全权限/报销真实写库工具), `backend/graph/subgraphs/`(抽离后清理), `backend/graph/swarm_router.py`(清理), `backend/tests/unit/{test_saga_rollback,test_subgraphs,test_swarm_collaboration}.py` | ① 清除 `saga_orchestrator.py` 内存字典 `EnterpriseSystemState`，改为真实操作 MySQL 8.4（大额采购审批通过时扣减 `inventories.stock`、落库 `purchases` 与关联 `tickets`；驳回/失败时 LIFO 补偿回滚库存、更新单据状态与 `workflow_logs`）；② 将 `it_subgraph`/`finance_subgraph` 中权限申请、费用报销能力去 Mock 为真实写 `tickets`/`approvals` 表的标准工具，清理硬编码 `swarm_router.py` 与 4 个关键字子图；③ 将 9 账号目录与基础认证迁移至 MySQL 8.4 `users` 表（保留开发态便捷切换）。 | `[TODO]` |
+| **Issue-0076** | `P2` | **非闭环空壳孤儿模块清理与文档台账收敛** | `backend/core/graph_rag.py`(移除), `backend/ops/{canary_controller,disaster_recovery}.py`(移除), `backend/tests/unit/{test_graph_rag,test_canary_rollout,test_disaster_recovery_ops}.py`(移除), `docs/MOCK_INVENTORY.md`, `docs/DEFERRED_MODULES.md` | ① 移除未接入运行时的 21 条静态三元组假 `graph_rag.py` 及纯内存模拟器 `canary_controller.py`/`disaster_recovery.py` 与其孤儿测试，确认远期演进定位已归档于 `DEFERRED_MODULES.md`；② 更新 `MOCK_INVENTORY.md` 核销已真库化/已移除条目，确保 `pytest`、`ruff`、`mypy` 全绿无残留引用。 | `[TODO]` |
+| **Issue-0077** | `P1` | **全链路白盒 Trace（Langfuse/OTel）与点踩回归闭环** | `backend/core/telemetry.py`, `backend/graph/workflow.py`, `backend/api/v1/{chat_ws,feedback}.py`, `benchmark/export_badcases.py`(新增), `docker-compose.yml`, `backend/tests/unit/test_telemetry.py` | ① 废除未接入的内存 `SpanRecord` 列表，将 `telemetry.py` 升级为真实 Langfuse（自托管 Docker）或 OTel CallbackHandler 挂载至 LangGraph，完整追踪每节点输入输出、耗时、重排分与 Cache 命中；② 增加线上异步抽样无参考 Faithfulness 评分（`< 0.7` 告警打标）；③ 新增 `export_badcases.py`，打通 MySQL `feedback_records` 点踩导出 → 合入 Golden Dataset → 一键评测回归闭环。 | `[TODO]` |
+| **Issue-0078** | `P1` | **可运行容器化一键交付与 Locust 真实并发压测基准** | `Dockerfile`(新增), `frontend/Dockerfile`(新增), `docker-compose.yml`, `backend/api/v1/health.py`, `backend/adapters/factory.py`, `benchmark/locustfile.py`(新增), `benchmark/{production_load_test,stress_test}.py`(淘汰假 sleep) | ① 补齐前后端 `Dockerfile` 并修复 `docker-compose.yml`（一键拉起 Backend/Frontend/MySQL 8.4/Redis/Qdrant/Celery/Langfuse）；② 修复 `health/integrations` 对依赖硬编码返回 `"UP"(0.1ms)` 的失真探针，真实探测各组件连通性；③ 淘汰 `asyncio.sleep` 假压测，用 `Locust` 对真实 HTTP/WS 接口跑 20~50 并发压测，落盘优化前后的真实 TTFT/P95/吞吐基准报告。 | `[TODO]` |
 
 ---
 
-## 5. Harness Engineering 规范标准提示词库 (Standardized Harness Prompts for Execution)
+## 4. 暂缓搁置与明确剔除摘要
 
-> **使用说明**：当需要启动以下任意一个 Issue 的开发任务时，请将「5.0 全局前置约束」与对应 Issue 的标准提示词一并发送给 Agent。严禁跳过 `.harness/runs/Issue-XXXX/` 证据包流程或违背 `Runtime.md` / `FRONTEND_PROGRESS.md` 规范。
+> 完整搁置原因、代码锚点与重启触发条件见独立台账：[docs/DEFERRED_MODULES.md](file:///g:/LLM_Learning/product/docs/DEFERRED_MODULES.md)。
 
-### 5.0 全局 Harness 执行总控前置声明 (Mandatory Harness Preamble)
-
-```markdown
-请严格遵循仓库 Harness Engineering 最高规范执行本次任务：
-1. 先行读取 `AGENTS.md`、`docs/harness/Runtime.md`、`docs/harness/Lifecycle.md`、`docs/harness/evidence-design.md` 与 `docs/FRONTEND_PROGRESS.md`（第 9 节）。
-2. 严禁裸写代码：必须在 `.harness/runs/Issue-XXXX/` 下按顺序生成物理隔离的 8 大只读证据包（`issue.md`, `plan.md`, `developer.md`, `review.md`, `documentation.md`, `verification.md`, `summary.json`, `timeline.md`/`runtime.log`），并同步更新 `docs/plans/sprint-active.md`。
-3. 后端 Python 命令必须统一使用 `backend/.venv/Scripts/python.exe`；每次提交前必须实测运行 `ruff check backend/ benchmark/`、`pytest` 与前端 `npm run build`（`vite build`）。
-4. 前端严格遵循“双零铁律”与双主题拟合规范：严禁任何系统 Emoji 与技术调试黑话（如 `thread_id`/`TTFT` 严禁泄漏给普通员工终端视图，管理员监控大屏仅以规范中文业务指标呈现）；统一使用 `lucide-vue-next` 与 `@hugeicons/vue` 矢量图标；保证日间温润白与夜间曜石灰双主题 WCAG AA/AAA 对比度。
-5. 架构边界硬约束：严格剔除“安全密级 (Security Clearance)”相关开发；严格按 `employee` / `manager` / `admin` 职责角色做路由、菜单与后端 `require_role` 鉴权隔离。
-```
-
----
-
-### 5.1 P0 前置基座：`Prompt-Issue-0056-IdentityAndRoleSwitching`
-
-```markdown
-请按照 Harness Engineering 规范接收并执行 **Issue-0056：“用户身份认证、角色上下文切换基座与 RBAC 视图隔离（不含安全密级）”**。
-
-【工程目标与范围边界】：
-作为 Sprint R-05 的最高优先级前置基座，彻底移除前端硬编码的“张经理 / 研发部”与固定 `u_vue3_user`，打通后端 `/api/v1/auth/login` 与 `/api/v1/auth/me` JWT 鉴权链路，构建 Pinia `authStore` 与全局角色切换器，实现 `employee`（普通员工）、`manager`（部门主管）、`admin`（系统管理员）三角色路由守卫、菜单隔离及会话数据隔离。
-**明确范围剔除**：不开发任何 4 级安全密级（Security Clearance）前端切换或密级访问阻断演示功能。
-
-【落实步骤 (Step-by-Step Flow)】：
-- Step 1 [Harness 沙盒初始化与拆解]：在 `.harness/runs/Issue-0056/` 创建 `issue.md` 与 `plan.md`，同步将 `Issue-0056` 登记至 `docs/plans/sprint-active.md`。
-- Step 2 [后端鉴权与角色接口对齐]：核查 `backend/core/rbac.py` 与 `backend/api/v1/auth.py`，补充面向演示与开发的快捷身份列表查询/角色切换支撑接口（或标准化登录返回 `username`、`display_name`、`role`、`department`），确保 `backend/api/v1/chat.py`、`backend/api/v1/approval.py` 在携带 Bearer Token 时优先按当前认证用户身份隔离会话与审批人署名（同时保持无头单元测试向后兼容）。
-- Step 3 [前端认证仓储与请求注入]：新建 `frontend/src/stores/authStore.js`，管理 `token`、`user` (`username`, `displayName`, `role`, `department`)、`isAuthenticated`、`isAdmin`、`isManager`，持久化至 `localStorage` 并提供一键演示角色切换方法（普通员工 / 部门主管 / 系统管理员）与标准账号登录页/弹窗；重构 `frontend/src/stores/chatStore.js` 与 `useChatStream.js`，将写死的 `u_vue3_user` 替换为当前 `authStore.user.username`，切换身份后自动刷新会话列表。
-- Step 4 [侧边栏、顶栏与移动端头像改造]：改造 `frontend/src/components/layout/Sidebar.vue`、`Header.vue`、`MobileDrawer.vue`，消除硬编码的“张经理 / 研发部”，动态渲染当前角色名、部门与角色徽章；新增角色切换触发入口；仅当 `role === 'manager' || role === 'admin'` 时显示待审批导航权限（或明确审批操作权限边界），仅当 `role === 'admin'` 时显示「系统管理控制台」导航分组入口（为 Issue-0057~0059 预留标准导航插槽）。
-- Step 5 [Vue Router 角色路由守卫]：更新 `frontend/src/router/index.js`，新增 `/login` 登录视图（或快捷角色切换引导）及基于 `meta.roles` 的 `router.beforeEach` 守卫，拦截普通员工/主管越权直访 `/admin/*` 路径并给出优雅的中文无权限提示跳转。
-- Step 6 [测试、构建与证据归档]：编写后端 RBAC 鉴权与会话隔离测试 `backend/tests/unit/test_auth_role_isolation.py`；运行 `backend/.venv/Scripts/python.exe -m ruff check backend/ benchmark/`、`pytest` 与 `frontend` `npm run build`；完成 Reviewer 11 维审查（ReviewScore ≥ 90）并归档 `.harness/runs/Issue-0056/` 全套 8 大证据包。
-
-【核心受影响资产】：
-- 后端：`backend/core/rbac.py`, `backend/api/v1/auth.py`, `backend/api/v1/chat.py`, `backend/api/v1/approval.py`, `backend/tests/unit/test_auth_role_isolation.py`
-- 前端：`frontend/src/stores/authStore.js`, `frontend/src/stores/chatStore.js`, `frontend/src/router/index.js`, `frontend/src/views/LoginView.vue`, `frontend/src/components/layout/{Sidebar,Header,MobileDrawer}.vue`
-```
-
----
-
-### 5.2 P1（置于 P0 之后）：`Prompt-Issue-0057-AdminLLMAndNodeSettings`
-
-```markdown
-请按照 Harness Engineering 规范接收并执行 **Issue-0057：“管理员专属·大模型参数与 LangGraph 节点配置中心 (`/admin/settings`)”**。
-
-【前置依赖校验】：
-必须确认 **Issue-0056 (P0 身份认证与角色切换基座)** 已完成并合入。普通员工与部门主管严禁看到或修改任何模型推理参数与节点配置，本页面严格限定 `RoleEnum.ADMIN` 专属操作。
-
-【工程目标】：
-打通前后端管理员级大模型参数与节点策略动态配置能力，使企业管理员可根据公司算力预算、合规要求与业务精度动态调配推理模式（极速模式 vs 深度思考 `LLM_THINKING`）、模型底座、采样参数及 RAG/LangGraph 节点行为，并盘活侧边栏与移动端抽屉左下角死链 `<Settings />` 按钮（普通用户仅打开个人主题/界面偏好轻量抽屉，管理员可直达 `/admin/settings`）。
-
-【落实步骤 (Step-by-Step Flow)】：
-- Step 1 [Harness 沙盒初始化与拆解]：在 `.harness/runs/Issue-0057/` 创建 `issue.md` 与 `plan.md`，同步更新 `docs/plans/sprint-active.md`。
-- Step 2 [后端运行时配置服务与管理员 API]：新建 `backend/core/runtime_config.py`（支持读写并持久化覆盖 `settings` 中的安全可调白名单参数，严禁向前端明文回传 `LLM_API_KEY` 与 `SECRET_KEY`，仅回传脱敏掩码状态），新建 `backend/api/v1/admin_config.py` 并挂载至 `backend/main.py`（`/api/v1/admin/config`），使用 `Depends(require_role([RoleEnum.ADMIN]))` 强制拦截非管理员请求（HTTP 403）。可调配置项包括：`LLM_PROVIDER`、`LLM_MODEL`、`LLM_API_BASE`、`LLM_THINKING`（极速/深度思考开关）、`LLM_TEMPERATURE`、`LLM_MAX_TOKENS`、RAG 检索 `top_k` 与 `min_score` 阈值、以及企业助手系统级行为规范附加指令；确保 `backend/core/llm.py` (`get_chat_llm`) 与 `backend/rag/retriever.py` / `generate_node.py` 动态读取生效参数。
-- Step 3 [前端管理员配置工作台]：新建 `frontend/src/views/AdminSettingsView.vue` 并注册路由 `/admin/settings`（`meta: { roles: ['admin'] }`），采用 `ui-ux-pro-max` 双主题毛玻璃卡片设计（零 Emoji、Lucide/Hugeicons 矢量图标）：包含「推理引擎与思考模式」切换卡（极速 2.8s 响应 vs 深度思考展示 CoT）、「模型参数滑块」(`Temperature` / `Max Tokens`)、「LangGraph 节点与 RAG 检索策略」调参面板、「连通性探活测试」与「恢复默认配置」操作。
-- Step 4 [盘活设置按钮与分层入口]：修改 `frontend/src/components/layout/Sidebar.vue` 与 `MobileDrawer.vue` 中原本无事件的 `<Settings />` 按钮——若当前为 `admin`，提供直达 `/admin/settings` 入口；若为普通员工/主管，仅弹出「个人外观与显示偏好」轻量弹层（日夜主题切换、会话视图偏好），彻底隔离大模型底层参数。
-- Step 5 [测试、构建与证据归档]：编写 `backend/tests/unit/test_admin_config_rbac.py`（覆盖普通员工/主管 403 拒绝、管理员读写、API Key 脱敏不回显、配置热生效）；运行 `ruff`、`pytest` 与 `npm run build`；完成 Reviewer 审计（ReviewScore ≥ 90）并落盘 `.harness/runs/Issue-0057/` 8 大证据包。
-
-【核心受影响资产】：
-- 后端：`backend/core/runtime_config.py`, `backend/api/v1/admin_config.py`, `backend/core/llm.py`, `backend/graph/nodes/generate_node.py`, `backend/main.py`, `backend/tests/unit/test_admin_config_rbac.py`
-- 前端：`frontend/src/views/AdminSettingsView.vue`, `frontend/src/router/index.js`, `frontend/src/components/layout/{Sidebar,MobileDrawer}.vue`
-```
-
----
-
-### 5.3 P2（管理员操作范围）：`Prompt-Issue-0058-AdminKnowledgeTasksCenter`
-
-```markdown
-请按照 Harness Engineering 规范接收并执行 **Issue-0058：“管理员专属·知识文档上传与异步解析任务中心 (`/admin/tasks`)”**。
-
-【前置依赖校验】：
-建立在 **Issue-0056 (P0 身份基座)** 的 `admin` 管理员操作范围内。普通员工仅保留 `/knowledge` 的制度阅读与提问权限，知识库文档上传、任务调度与全库重建索引统一归口管理员控制面。
-
-【工程目标】：
-为管理员打造可视化的企业知识库摄入与任务监控中心，打通后端已有 `POST /api/v1/knowledge/upload`、`POST /api/v1/knowledge/sync`、`GET /api/v1/knowledge/status` 与 `GET /api/v1/tasks/{task_id}/status` 链路，并收紧写操作 RBAC 鉴权为管理员权限。
-
-【落实步骤 (Step-by-Step Flow)】：
-- Step 1 [Harness 沙盒初始化与拆解]：在 `.harness/runs/Issue-0058/` 创建 `issue.md` 与 `plan.md`，同步更新 `docs/plans/sprint-active.md`。
-- Step 2 [后端管理员权限收紧与任务台账增强]：修改 `backend/api/v1/knowledge.py`，将 `upload_knowledge_file` 与 `sync_knowledge_base` 的 RBAC 鉴权收紧至 `require_role([RoleEnum.ADMIN])`（同步保留 `get_knowledge_status` 与 `/search` 给已登录员工/主管），补充已上传文件历史列表/单文件校验与异步降级兜底状态返回（确保未开启 Celery Worker 时同步模式亦可流畅反馈进度与结果）。
-- Step 3 [前端拖拽上传与异步解析看板]：新建 `frontend/src/views/AdminTasksView.vue` 并注册路由 `/admin/tasks`（`meta: { roles: ['admin'] }`），实现：
-  1. 知识库向量底座概览卡片（Qdrant 运行模式、已入库 Point 总数、向量维度、Embedding 引擎与已索引文档清单）；
-  2. 多格式文件（`.md`, `.pdf`, `.xlsx`, `.xls`, `.txt`）拖拽上传区与业务分类选择器（同步快速入库 / Celery 异步入库切换）；
-  3. 实时任务进度追踪列表（轮询 `/api/v1/tasks/{task_id}/status`，结合 `@vue-bits/StatusMark` 展现排队 -> 文档解析 -> 语义切片 -> 向量入库 -> 完成/失败状态）；
-  4. 「一键全量增量同步 (`Sync`)」按钮与二次确认保护（`@vue-bits/FuseButton`）。
-- Step 4 [侧边栏管理入口挂接与测试归档]：在 `Sidebar.vue` 与 `MobileDrawer.vue` 的管理员菜单区挂载「知识库运维与任务中心」入口；编写 `backend/tests/unit/test_admin_knowledge_tasks.py` 验证非管理员上传/同步返回 403、管理员状态探针与上传闭环；运行 `ruff`、`pytest` 与 `npm run build`；落盘 `.harness/runs/Issue-0058/` 8 大证据包（ReviewScore ≥ 90）。
-
-【核心受影响资产】：
-- 后端：`backend/api/v1/knowledge.py`, `backend/api/v1/tasks.py`, `backend/tests/unit/test_admin_knowledge_tasks.py`
-- 前端：`frontend/src/views/AdminTasksView.vue`, `frontend/src/router/index.js`, `frontend/src/components/layout/{Sidebar,MobileDrawer}.vue`
-```
-
----
-
-### 5.4 P3（管理员操作范围）：`Prompt-Issue-0059-AdminTelemetryAndSLADashboard`
-
-```markdown
-请按照 Harness Engineering 规范接收并执行 **Issue-0059：“管理员专属·系统遥测、工具审计与 SLA 监控看板 (`/admin/monitoring`)”**。
-
-【前置依赖校验】：
-建立在 **Issue-0056 (P0 身份基座)** 的 `admin` 管理员操作范围内，严禁普通员工与主管访问全局系统监控指标与调用审计明细。
-
-【工程目标】：
-把后端已沉淀的 `backend/core/metrics.py` Prometheus 指标（TTFT 分布、Token 消耗、Prompt Cache 命中、活跃 WS 连接）、Tool 执行审计与业务工单 SLA 数据转化为前端可视化管理大屏，帮助管理员实时掌握系统健康度、推理耗时与业务闭环效率。
-
-【落实步骤 (Step-by-Step Flow)】：
-- Step 1 [Harness 沙盒初始化与拆解]：在 `.harness/runs/Issue-0059/` 创建 `issue.md` 与 `plan.md`，同步更新 `docs/plans/sprint-active.md`。
-- Step 2 [后端结构化遥测与 SLA 聚合 API]：新建 `backend/api/v1/monitoring.py` 并挂载至 `backend/main.py`（`/api/v1/admin/monitoring/overview`），强制使用 `Depends(require_role([RoleEnum.ADMIN]))` 保护；从 `prometheus_client.REGISTRY`（`backend/core/metrics.py`）以及数据库会话/审批/工单表（`ChatSession`, `ChatMessage`, `Approval`, `Ticket`）聚合生成结构化 JSON 数据：包含总会话与消息量、TTFT 分桶统计、输入/输出 Token 累计、缓存命中率、工具调用统计与 P0~P4 工单 SLA 履约率。
-- Step 3 [前端系统遥测与 SLA 大屏]：新建 `frontend/src/views/AdminMonitoringView.vue` 并注册路由 `/admin/monitoring`（`meta: { roles: ['admin'] }`），遵守 `ui-ux-pro-max` 双主题对比度与零 Emoji 规范，实现：
-  1. 核心 KPI 状态卡片（活跃连接数、累计 Token 消耗、缓存命中率、待办与已闭环审批数）；
-  2. TTFT 首字延迟分布与工具调用统计可视化图表（响应式 SVG/轻量图表，适配日夜主题）；
-  3. 企业工单与服务 SLA 履约追踪表格（P0~P4 响应时效与当前状态）；
-  4. 支持手动刷新与自动静默轮询（15s/30s 可切换）。
-- Step 4 [侧边栏挂接、测试与证据归档]：在 `Sidebar.vue` 与 `MobileDrawer.vue` 管理员区域挂接「系统监控与 SLA 看板」入口；编写 `backend/tests/unit/test_admin_monitoring_api.py` 验证 RBAC 隔离与指标聚合正确性；运行 `ruff`、`pytest` 与 `npm run build`；落盘 `.harness/runs/Issue-0059/` 8 大证据包（ReviewScore ≥ 90）。
-
-【核心受影响资产】：
-- 后端：`backend/api/v1/monitoring.py`, `backend/core/metrics.py`, `backend/main.py`, `backend/tests/unit/test_admin_monitoring_api.py`
-- 前端：`frontend/src/views/AdminMonitoringView.vue`, `frontend/src/router/index.js`, `frontend/src/components/layout/{Sidebar,MobileDrawer}.vue`
-```
-
----
-
-## 6. 暂缓搁置与明确剔除清单 (Deferred & Excluded Backlog)
-
-| 原规划项 | 处置决议 | 架构原因与保留边界 |
-| :--- | :--- | :--- |
-| **原第五点内嵌子项：4 级安全密级（Security Clearance）前端切换与密级测试** | **❌ 明确去除开发** | 非本项目核心关注点，避免引入冗余密级管理复杂度；权限体系聚焦纯粹的 `employee` / `manager` / `admin` 职责角色隔离 |
-| **原第三点：外部工作流平台集成与 Webhook 编排前端视图 (`/workflows`)** | **⏸️ 暂缓搁置** | 优先确保内部员工对话、主管审批与管理员三大控制台真闭环；后端 `backend/api/v1/workflow.py` 保持可用不删除 |
-| **原第六点：交互反馈标注与 DPO 数据集导出工作台 (`/eval` / `/feedback`)** | **⏸️ 暂缓搁置** | DPO 数据标注工作台属于离线模型对齐进阶需求，当前版本暂不排期前端界面；后端 `backend/api/v1/feedback.py` 保持可用不删除 |
+| 类别 | 模块项 | 处置状态 |
+| :--- | :--- | :---: |
+| **本轮搁置（原 P1 #6）** | MCP 协议独立 Server 解耦（`DF-01`）；Dify / n8n / 企微 Webhook 外部工作流真实联动（`DF-02`） | `⏸️ DEFERRED` |
+| **历史前端搁置** | 外部工作流编排页 `/workflows`（`DF-03`）；DPO 标注工作台 `/eval` `/feedback`（`DF-04`） | `⏸️ DEFERRED` |
+| **P2 剥离远期项** | 真 Neo4j GraphRAG（`DF-05`）；真 LLM Multi-Agent Swarm（`DF-06`）；K8s 金丝雀/容灾控制器（`DF-07`） | `⏸️ DEFERRED` |
+| **永久剔除** | 4 级安全密级前端切换与密级演示（`EX-01`） | `❌ EXCLUDED` |

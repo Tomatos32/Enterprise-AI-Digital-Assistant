@@ -175,7 +175,10 @@ class LocalEnterpriseChatModel(BaseChatModel):
         **kwargs: Any,
     ) -> ChatResult:
         content = self._synthesize_response(messages)
-        message = AIMessage(content=content)
+        message = AIMessage(
+            content=content,
+            response_metadata={"model_name": self.model_name, "local_fallback": True},
+        )
         return ChatResult(generations=[ChatGeneration(message=message)])
 
     async def _agenerate(
@@ -186,7 +189,10 @@ class LocalEnterpriseChatModel(BaseChatModel):
         **kwargs: Any,
     ) -> ChatResult:
         content = self._synthesize_response(messages)
-        message = AIMessage(content=content)
+        message = AIMessage(
+            content=content,
+            response_metadata={"model_name": self.model_name, "local_fallback": True},
+        )
         return ChatResult(generations=[ChatGeneration(message=message)])
 
     async def _astream(
@@ -373,7 +379,12 @@ class ResilientChatModel(BaseChatModel):
                     "[LLM] Primary ChatModel _generate failed: %s. Falling back to LocalEnterpriseChatModel.",
                     exc,
                 )
-        return self.fallback_model._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
+        from backend.core.metrics import estimate_token_count, record_llm_tokens
+
+        fallback_res = self.fallback_model._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
+        fb_text = str(fallback_res.generations[0].message.content) if fallback_res.generations else ""
+        record_llm_tokens("local-enterprise-agent-v1", "output", max(1, estimate_token_count(fb_text)))
+        return fallback_res
 
     async def _agenerate(
         self,
@@ -391,7 +402,12 @@ class ResilientChatModel(BaseChatModel):
                     "[LLM] Primary ChatModel _agenerate failed: %s. Falling back to LocalEnterpriseChatModel.",
                     exc,
                 )
-        return await self.fallback_model._agenerate(messages, stop=stop, run_manager=run_manager, **kwargs)
+        from backend.core.metrics import estimate_token_count, record_llm_tokens
+
+        fallback_res = await self.fallback_model._agenerate(messages, stop=stop, run_manager=run_manager, **kwargs)
+        fb_text = str(fallback_res.generations[0].message.content) if fallback_res.generations else ""
+        record_llm_tokens("local-enterprise-agent-v1", "output", max(1, estimate_token_count(fb_text)))
+        return fallback_res
 
     async def _astream(
         self,
@@ -674,6 +690,15 @@ def get_hyde_llm(timeout_sec: float = 2.5, max_tokens: int = 220) -> Optional[Ba
         timeout_sec=timeout_sec,
         max_tokens=max_tokens,
         purpose="hyde",
+    )
+
+
+def get_eval_judge_llm(timeout_sec: float = 10.0, max_tokens: int = 512) -> Optional[BaseChatModel]:
+    """Returns a fast, non-thinking, non-streaming LLM client for 0/1 evaluation claim judging."""
+    return _build_lightweight_non_thinking_llm(
+        timeout_sec=timeout_sec,
+        max_tokens=max_tokens,
+        purpose="eval_judge",
     )
 
 

@@ -1,306 +1,1922 @@
 {
-  "dataset_version": "1.1.0",
-  "description": "Enterprise AI Assistant RAG Evaluation Standard Benchmark Dataset (30 samples incl. HyDE paraphrased policy coverage)",
+  "dataset_version": "2.0.0",
+  "description": "Enterprise AI Digital Assistant End-to-End RAG Benchmark (100 grounded business items)",
   "samples": [
     {
       "id": "sample_001",
       "category": "HR",
-      "question": "公司员工年假计算标准与申请流程是什么？",
-      "ground_truth": "入职满1年不满10年享受年假5天，满10年不满20年8天，满20年15天。需在OA系统提前3个工作日提交带薪年假申请并经部门主管审批。",
-      "contexts": [
-        "IT与HR规章制度：员工入职满1年不满10年享受5天带薪年假，满10年不满20年享受8天，满20年享受15天。所有带薪年假申请需在OA系统提前3个工作日提交，并经部门主管审批。"
+      "question": "公司标准工作时间和弹性打卡窗口是怎么规定的？如果我在早上09:15打卡上班，几点可以下班，有哪些打卡方式？",
+      "history": [],
+      "ground_truth": "公司实行5天8小时工作制，标准工作时间为工作日09:00-18:00（午休与用餐时间为12:00-13:30），提供08:30-09:30弹性打卡窗口；若在09:15到岗打卡，下班时间顺延至18:15。员工须通过企业微信APP（定位打卡）或园区前台人脸识别考勤机完成上、下班两次打卡。",
+      "expected_sources": [
+        {
+          "source_file": "01_HR_行政与人事规章.md",
+          "section": "1.1 标准工作时间与弹性打卡窗口"
+        }
       ],
-      "answer": "根据公司制度，入职满1年享受5天年假，满10年8天，满20年15天。请提前3个工作日在OA系统发起申请并获主管审批。"
+      "answerable": true,
+      "tags": [
+        "single_turn"
+      ]
     },
     {
       "id": "sample_002",
       "category": "HR",
-      "question": "员工加班餐补与交通补贴的报销额度是多少？",
-      "ground_truth": "工作日加班超过20:00可申请餐补35元/餐；加班超过21:30可报销打车费，上限100元/单。",
-      "contexts": [
-        "财务与福利制度：工作日加班超过20:00可申请餐补35元/餐；加班超过21:30可凭发票报销打车费，上限100元/单。"
+      "question": "早上路上堵车晚到了10分钟，这个月才第二次迟到，会被扣钱吗？",
+      "history": [],
+      "ground_truth": "不会被扣钱。根据考勤细则，每位员工每月享有3次15分钟以内的免扣款迟到/早退额度，本月第二次且迟到10分钟在豁免额度范围内。",
+      "expected_sources": [
+        {
+          "source_file": "01_HR_行政与人事规章.md",
+          "section": "1.2 迟到、早退与漏打卡处理细则"
+        }
       ],
-      "answer": "加班至20:00后餐补35元，21:30后打车费报销上限100元。"
+      "answerable": true,
+      "tags": [
+        "single_turn",
+        "colloquial"
+      ]
     },
     {
       "id": "sample_003",
       "category": "HR",
-      "question": "新员工试用期转正考核流程如何发起？",
-      "ground_truth": "试用期结束前15天由HRBP在系统发起转正流程，员工填写自评报告，直接主管及部门负责人完成考评面谈并签署意见。",
-      "contexts": [
-        "人力资源管理规定：试用期结束前15天，由HRBP在系统发起转正流程，员工填写自评报告后，直接主管及部门负责人完成考评面谈并签署意见。"
+      "question": "超出每月3次免扣款额度后，迟到15-30分钟、30分钟到2小时以及超过2小时未请假分别怎么处罚？忘打卡补卡有什么次数和审批要求？",
+      "history": [],
+      "ground_truth": "超过3次后，单次迟到15-30分钟扣减当月绩效基数50元/次；单次迟到30分钟以上2小时以内按事假半天扣减薪资；迟到超过2小时且未提前请假按旷工半天处理，旷工1天扣除3倍日薪。补打卡须在3个工作日内于HR系统提交《考勤补打卡申请单》，每月补打卡不得超过3次，须直属主管审批通过。",
+      "expected_sources": [
+        {
+          "source_file": "01_HR_行政与人事规章.md",
+          "section": "1.2 迟到、早退与漏打卡处理细则"
+        }
       ],
-      "answer": "试用期结束前15天HRBP发起转正单，员工完成自评，主管及部门负责人评估面谈后签署意见。"
+      "answerable": true,
+      "tags": [
+        "single_turn",
+        "table_numeric"
+      ]
     },
     {
       "id": "sample_004",
       "category": "HR",
-      "question": "员工病假报销及扣薪标准是怎样的？",
-      "ground_truth": "连续病假需提供三甲医院开具的诊断证明及假条，病假期间发放基本工资的80%。",
-      "contexts": [
-        "考勤制度：连续病假需上传三甲医院开具的诊断证明及假条，病假期间按基本工资的80%计发。"
+      "question": "累计总工龄6年且在公司司龄满4年的员工，每年有多少天带薪年假，需要提前几天提交申请，由谁审批？",
+      "history": [],
+      "ground_truth": "累计总工龄5年-10年、在本公司司龄3年-5年的员工，年度带薪年假为10天，需提前5天申请，由直属主管和部门经理审批。",
+      "expected_sources": [
+        {
+          "source_file": "01_HR_行政与人事规章.md",
+          "section": "2.1 带薪年休假 (Annual Leave) 计提矩阵"
+        }
       ],
-      "answer": "病假需提交三甲医院诊断证明，休假期间发放基本工资的80%。"
+      "answerable": true,
+      "tags": [
+        "single_turn",
+        "table_numeric"
+      ]
     },
     {
       "id": "sample_005",
       "category": "HR",
-      "question": "公司绩效考核周期及绩效奖金发放规则是什么？",
-      "ground_truth": "绩效考核按季度进行，Q1-Q4分为S/A/B/C/D五级，季度绩效奖金与S/A/B系数挂钩，在次季度首月随工资发放。",
-      "contexts": [
-        "绩效管理办法：绩效考核按季度进行，Q1-Q4分为S(1.5)/A(1.2)/B(1.0)/C(0.8)/D(0)五级，季度绩效奖金与S/A/B系数挂钩，在次季度首月随工资发放。"
+      "question": "那这些年假的有效期到什么时候，没休完的部分能补偿吗？",
+      "history": [
+        {
+          "role": "user",
+          "content": "累计总工龄满12年且在公司司龄满6年的老员工，一年能有多少天带薪年假？"
+        },
+        {
+          "role": "assistant",
+          "content": "累计总工龄>=10年且在本公司司龄>=5年的员工，每年享受15天带薪年休假，需提前7天提交申请，并经直属主管、部门经理及HRD审批。"
+        }
       ],
-      "answer": "绩效考核按季度评定S/A/B/C/D五级，奖金乘以相应绩效系数后在次季度首月发放。"
+      "ground_truth": "带薪年假有效期至次年3月31日，未休完部分经HR特批可按日薪300%予以补偿。",
+      "expected_sources": [
+        {
+          "source_file": "01_HR_行政与人事规章.md",
+          "section": "2.1 带薪年休假 (Annual Leave) 计提矩阵"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "multi_turn",
+        "coreference",
+        "table_numeric"
+      ]
     },
     {
       "id": "sample_006",
-      "category": "Procurement",
-      "question": "单笔超过10万元的IT设备采购需要哪些审批节点？",
-      "ground_truth": "单笔金额>10万元采购需经过：IT部门负责人审批 -> 财务经理审核 -> 采购委员会复核 -> 分管VP终审。",
-      "contexts": [
-        "采购管理制度：单笔金额>10万元的IT设备采购需经过IT部门负责人审批、财务经理审核、采购委员会复核以及分管VP终审节点。"
+      "category": "HR",
+      "question": "员工每年有几天全额带薪病假？申请病假需要在复工后几个工作日内上传什么医院凭证？",
+      "history": [],
+      "ground_truth": "公司为入职员工提供每年5天全额带薪病假。申请病假须在复工后2个工作日内上传二级及以上公立医院开具的《诊断证明书》及挂号缴费单据。",
+      "expected_sources": [
+        {
+          "source_file": "01_HR_行政与人事规章.md",
+          "section": "2.2 带薪病假与医疗期规定"
+        }
       ],
-      "answer": "采购额超过10万元需依次经由IT部门负责人、财务经理、采购委员会及分管VP审批。"
+      "answerable": true,
+      "tags": [
+        "single_turn",
+        "table_numeric"
+      ]
     },
     {
       "id": "sample_007",
-      "category": "Procurement",
-      "question": "紧急物资采购的绿色通道触发条件是什么？",
-      "ground_truth": "遭遇突发机房故障、重大线上P0事故或安全隐患时，可由运维负责人申请开启紧急采购绿色通道，事后24小时内补办手续。",
-      "contexts": [
-        "紧急采购特例条款：遭遇突发机房故障、重大线上P0事故或安全隐患时，可由运维负责人申请开启紧急采购绿色通道，事后24小时内补办审批手续。"
+      "category": "HR",
+      "question": "那超出的部分进入医疗期后，工资怎么发放？",
+      "history": [
+        {
+          "role": "user",
+          "content": "我今年身体不好，可能得请超过5天的病假，超出全额带薪病假额度后按什么标准处理？"
+        },
+        {
+          "role": "assistant",
+          "content": "公司每年提供5天全额带薪病假，超过5天的病假按国家法定医疗期标准执行。"
+        }
       ],
-      "answer": "在发生P0级故障或严重安全隐患时可开启紧急绿色通道，事后24小时内补齐采购单据。"
+      "ground_truth": "超过5天的病假按国家法定医疗期标准执行，病假期间发放基准工资的80%，且不得低于当地最低工资标准的80%。",
+      "expected_sources": [
+        {
+          "source_file": "01_HR_行政与人事规章.md",
+          "section": "2.2 带薪病假与医疗期规定"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "multi_turn",
+        "coreference",
+        "table_numeric"
+      ]
     },
     {
       "id": "sample_008",
-      "category": "Procurement",
-      "question": "供应商入库资质审查需要提交哪些材料？",
-      "ground_truth": "需提交三证合一营业执照、ISO9001认证证书、近两年财务审计报告及同类项目3个以上成功案例合同。",
-      "contexts": [
-        "供应商资质管理：初次入库需提交三证合一营业执照、ISO9001认证证书、近两年财务审计报告及同类项目3个以上成功案例合同。"
+      "category": "HR",
+      "question": "家里娃才两岁，我和爱人一年分别能休几天带薪育儿假？",
+      "history": [],
+      "ground_truth": "子女3周岁以内的员工，父母双方每年各享受10天带薪育儿假。",
+      "expected_sources": [
+        {
+          "source_file": "01_HR_行政与人事规章.md",
+          "section": "2.3 婚假、产假、陪产假与育儿假"
+        }
       ],
-      "answer": "供应商入库需提交营业执照、ISO9001证书、近两年审计报告及3份同类案例合同。"
+      "answerable": true,
+      "tags": [
+        "single_turn",
+        "colloquial"
+      ]
     },
     {
       "id": "sample_009",
-      "category": "Procurement",
-      "question": "采购框架协议签定的有效期及续签流程如何规定？",
-      "ground_truth": "采购框架协议有效期通常为1年，期满前30天由采购部发起年度考核，综合评分高于85分可直接续签1年。",
-      "contexts": [
-        "框架协议规定：采购框架协议有效期通常为1年，期满前30天由采购部发起年度考核，综合评分高于85分可直接续签1年。"
+      "category": "HR",
+      "question": "公司的婚假、女员工产假及男员工陪产假天数分别是多少？申请婚假有什么材料和提前期要求？",
+      "history": [],
+      "ground_truth": "法定婚假3天，符合国家晚婚政策及当地规定可增加至10天，须附结婚证复印件提前2周申请；女员工享受158天产假（难产增加15天）；男员工享受15天带薪陪产假。",
+      "expected_sources": [
+        {
+          "source_file": "01_HR_行政与人事规章.md",
+          "section": "2.3 婚假、产假、陪产假与育儿假"
+        }
       ],
-      "answer": "协议有效期1年，到期前30天进行考核，评估分85分以上可续签1年。"
+      "answerable": true,
+      "tags": [
+        "single_turn"
+      ]
     },
     {
       "id": "sample_010",
-      "category": "Procurement",
-      "question": "付款流程中预付款与尾款的比例限制是多少？",
-      "ground_truth": "标准合同预付款比例不超过30%，验收合格后支付至90%，剩余10%作为质保金在质保期满（通常1年）后付清。",
-      "contexts": [
-        "财务付款管理：标准合同预付款比例不超过30%，验收合格后支付至90%，剩余10%作为质保金在质保期满（通常1年）后付清。"
+      "category": "HR",
+      "question": "请事假的日薪扣除怎么计算？单次请事假超过几天需要三重审批，由谁审批？",
+      "history": [],
+      "ground_truth": "事假按日扣减全额日薪，计算公式为日薪 = 月基本工资 / 21.75。单次事假超过3天须经过直属主管、部门VP及HR负责人三重审批。",
+      "expected_sources": [
+        {
+          "source_file": "01_HR_行政与人事规章.md",
+          "section": "2.4 事假与无薪假"
+        }
       ],
-      "answer": "预付款不超过30%，终验付至90%，10%质保金在质保期满1年后支付。"
+      "answerable": true,
+      "tags": [
+        "single_turn",
+        "table_numeric"
+      ]
     },
     {
       "id": "sample_011",
-      "category": "IT_Ops",
-      "question": "VPN远程办公访问失败常见的排查步骤有哪些？",
-      "ground_truth": "1. 检查网络连接与双因子Authenticator验证码；2. 确认客户端版本为v3.2以上；3. 检查本地防火墙端口443通畅性；4. 提交IT工单重置秘钥。",
-      "contexts": [
-        "IT运维指南：VPN访问失败排查步骤包括检查网络连接与双因子Authenticator验证码、确认客户端版本为v3.2以上、检查本地防火墙端口443通畅性，必要时提交IT工单重置秘钥。"
+      "category": "HR",
+      "question": "OKR + 360度双轨绩效评估中两个维度的权重分别是多少？360度评估由哪些角色按什么比例打分？",
+      "history": [],
+      "ground_truth": "OKR目标达成占60%，360度价值观与协作占40%。其中360度打分由直属主管（50%）、跨部门平级（30%）及下属（20%）共同完成。",
+      "expected_sources": [
+        {
+          "source_file": "01_HR_行政与人事规章.md",
+          "section": "3.1 OKR + 360 度双轨绩效评估体系"
+        }
       ],
-      "answer": "先确认网络与双因子验证码，检查客户端是否升至v3.2+，确认443端口通畅，若仍异常联系IT重置秘钥。"
+      "answerable": true,
+      "tags": [
+        "single_turn",
+        "table_numeric"
+      ]
     },
     {
       "id": "sample_012",
-      "category": "IT_Ops",
-      "question": "公司生产环境数据库变更的安全禁令与窗口时间是什么？",
-      "ground_truth": "生产数据库变更禁令：严禁在工作日9:00-18:00执行高危DDL；变更窗口统一为每周二/周四深夜23:00-02:00，须双人复核。",
-      "contexts": [
-        "生产运维防线：生产数据库变更禁令规定严禁在工作日9:00-18:00执行高危DDL；变更窗口统一为每周二/周四深夜23:00-02:00，操作须双人复核。"
+      "category": "HR",
+      "question": "绩效等级矩阵中S级、A级、B级、C级的分布比例和季度绩效奖金系数分别是多少？",
+      "history": [],
+      "ground_truth": "S级（卓越）占前10%，季度绩效奖金系数为1.5-2.0倍，优先具备跨级晋升资格并纳入核心人才梯队发放期权激励；A级（优秀）占前30%，系数为1.0-1.2倍；B级（合格）占前50%，系数为1.0倍基准；C级（需改进）占后10%，系数为0倍，冻结晋升与调薪并触发90天PIP。",
+      "expected_sources": [
+        {
+          "source_file": "01_HR_行政与人事规章.md",
+          "section": "3.2 绩效等级正态分布与奖惩矩阵"
+        }
       ],
-      "answer": "变更窗口为周二/周四深夜23:00-02:00，白天严禁变更，且必须由双人协同复核操作。"
+      "answerable": true,
+      "tags": [
+        "single_turn",
+        "table_numeric"
+      ]
     },
     {
       "id": "sample_013",
-      "category": "IT_Ops",
-      "question": "应用服务发生内存泄漏 (OOM) 事故的应急响应 SOP 流程？",
-      "ground_truth": "1. 立即挂载金丝雀隔离流量；2. 保留JVM Heap Dump快照；3. 执行容器自动重启恢复业务；4. 提交P1事故Post-Mortem报告。",
-      "contexts": [
-        "P1事故SOP：发生OOM事故时须立即挂载金丝雀隔离流量，保留JVM Heap Dump快照，执行容器自动重启恢复业务，并于24小时内提交P1事故Post-Mortem报告。"
+      "category": "HR",
+      "question": "进了这个改进计划之后，几天内要定好目标，第几天做中期辅导和终审？",
+      "history": [
+        {
+          "role": "user",
+          "content": "季度绩效被评为C级会有什么结果？"
+        },
+        {
+          "role": "assistant",
+          "content": "考核为C级（需改进）会冻结晋升与调薪，季度绩效奖金系数为0倍，并触发90天PIP（绩效改进计划）。"
+        }
       ],
-      "answer": "隔离节点流量，导出Heap Dump快照，重启容器恢复业务，并在24小时内提交Post-Mortem总结。"
+      "ground_truth": "考核结果为C级后，须由直属主管与HRBP在5个工作日内共同制定可量化的PIP改进目标；第45天进行中期Check-in评估完成度；第90天由绩效委员会进行终审。",
+      "expected_sources": [
+        {
+          "source_file": "01_HR_行政与人事规章.md",
+          "section": "3.3 PIP (Performance Improvement Plan) 90 天改善 SOP"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "multi_turn",
+        "coreference",
+        "colloquial"
+      ]
     },
     {
       "id": "sample_014",
-      "category": "IT_Ops",
-      "question": "开发人员申请生产环境只读权限的审批流程？",
-      "ground_truth": "提交堡垒机只读权限申请，需经直属技术经理审批及安全团队审计备案，权限有效期最长7天，到期自动收回。",
-      "contexts": [
-        "安全权限管理：开发人员提交堡垒机只读权限申请后，需经直属技术经理审批及安全团队审计备案，权限有效期最长7天，到期自动收回。"
+      "category": "HR",
+      "question": "如果员工90天PIP终期考核仍未达标，公司会依据什么条款处理？",
+      "history": [],
+      "ground_truth": "若第90天由绩效委员会进行的PIP终期考核仍未达标，公司将依据《劳动合同法》第40条依法解除劳动合同。",
+      "expected_sources": [
+        {
+          "source_file": "01_HR_行政与人事规章.md",
+          "section": "3.3 PIP (Performance Improvement Plan) 90 天改善 SOP"
+        }
       ],
-      "answer": "通过堡垒机提交申请，经技术经理与安全团队审批，最高赋予7天只读权限。"
+      "answerable": true,
+      "tags": [
+        "single_turn"
+      ]
     },
     {
       "id": "sample_015",
-      "category": "IT_Ops",
-      "question": "K8s集群微服务高可用副本数与Pod拓扑分布约束要求？",
-      "ground_truth": "生产环境核心服务最小副本数不少于3个，且须配置 podAntiAffinity 实现跨可用区 (AZ) 物理节点分布。",
-      "contexts": [
-        "云原生架构规范：生产环境核心服务最小副本数不少于3个，须配置 podAntiAffinity 反亲和性规则以实现跨可用区 (AZ) 物理节点分布。"
+      "category": "HR",
+      "question": "公司的P序列和M序列双通道职级有哪些级别？每年几月开展集中晋升答辩，需要几票赞成才能通过？",
+      "history": [],
+      "ground_truth": "P序列包括P4（初级工程师）至P9（科学家），依次为P4、P5、P6、P7、P8、P9；M序列包括M1（组长）至M5（VP），依次为M1、M2、M3、M4、M5。每年6月与12月开启两次集中晋升评审答辩，答辩委员会由5位P7+/M3+专家组成，赞成票数>=4票方可晋升。",
+      "expected_sources": [
+        {
+          "source_file": "01_HR_行政与人事规章.md",
+          "section": "4. 职级体系与双通道晋升 (P/M Dual Ladder)"
+        }
       ],
-      "answer": "核心微服务最小保持3副本，配置Pod反亲和性以实现跨可用区物理分布。"
+      "answerable": true,
+      "tags": [
+        "single_turn"
+      ]
     },
     {
       "id": "sample_016",
-      "category": "Inventory",
-      "question": "服务器资产盘点与报废处置的执行规范？",
-      "ground_truth": "每半年进行一次物理资产盘点；使用年限满5年或严重损坏机器可申请报废，经资产管理员与财务核销后由指定机构回收。",
-      "contexts": [
-        "固定资产管理：每半年进行一次物理资产盘点；服务器使用年限满5年或严重损坏机器可申请报废，经资产管理员与财务核销后由指定机构回收。"
+      "category": "HR",
+      "question": "公司为全职员工购买的补充商业医疗保险保额是多少，门诊和住院报销比例各是多少？",
+      "history": [],
+      "ground_truth": "公司为全体全职员工购买保额50万元的补充商业医疗险，涵盖门诊报销90%及住院100%赔付。",
+      "expected_sources": [
+        {
+          "source_file": "01_HR_行政与人事规章.md",
+          "section": "5. 员工福利、健康保障与津贴标准"
+        }
       ],
-      "answer": "每半年盘点一次。使用满5年或损坏可申请报废，经资产与财务部门核销后回收处理。"
+      "answerable": true,
+      "tags": [
+        "single_turn",
+        "table_numeric"
+      ]
     },
     {
       "id": "sample_017",
-      "category": "Inventory",
-      "question": "领用测试用移动终端设备的归还期限规定？",
-      "ground_truth": "测试终端借用期限最长为15个工作日，到期需办理续借或归还；未按期归还者暂停后续领用资格。",
-      "contexts": [
-        "设备领用制度：测试终端借用期限最长为15个工作日，到期需办理续借或归还；未按期归还者系统自动暂停并冻结后续领用资格。"
+      "category": "HR",
+      "question": "我是P5工程师，每年公司组织的体检额度是多少钱？能不能带家人一起去？",
+      "history": [],
+      "ground_truth": "公司每年10月统一组织年度健康体检，P4-P6员工标准为1,200元/人（P7+/M2+为2,500元/人），可携带1名家属享5折优惠。",
+      "expected_sources": [
+        {
+          "source_file": "01_HR_行政与人事规章.md",
+          "section": "5. 员工福利、健康保障与津贴标准"
+        }
       ],
-      "answer": "借用上限15个工作日，到期归还或续借，超期将暂停领用资格。"
+      "answerable": true,
+      "tags": [
+        "single_turn",
+        "colloquial",
+        "table_numeric"
+      ]
     },
     {
       "id": "sample_018",
-      "category": "Inventory",
-      "question": "数据中心备品备件安全库存警告线的触发逻辑？",
-      "ground_truth": "当易损备件（如硬盘、光模块）库存低于最低安全水准（初始配置的20%）时，系统自动触发采购预警并抄送运维主管。",
-      "contexts": [
-        "备件管理说明：当硬盘、光模块等易损备件库存低于最低安全水准（初始配置的20%）时，系统自动触发采购预警并抄送运维主管。"
+      "category": "HR",
+      "question": "我们组想搞团建，公司每人每月给多少团建费？平时每日餐补是多少？",
+      "history": [],
+      "ground_truth": "团队建设费按300元/人/月标准划拨至各部门团建账户；平时每日发放餐补40元（随工资发放）。",
+      "expected_sources": [
+        {
+          "source_file": "01_HR_行政与人事规章.md",
+          "section": "5. 员工福利、健康保障与津贴标准"
+        }
       ],
-      "answer": "备件库存低于20%安全线时自动触发预警并提醒发起补充采购。"
+      "answerable": true,
+      "tags": [
+        "single_turn",
+        "colloquial",
+        "table_numeric"
+      ]
     },
     {
       "id": "sample_019",
-      "category": "Inventory",
-      "question": "异地分公司调拨IT硬件资产的过户流转手续？",
-      "ground_truth": "调出方发起资产调拨单 -> 调入方接收确认 -> 资产管理组在ERP更新资产归属及成本中心。",
-      "contexts": [
-        "跨区域资产转移：由调出方发起资产调拨单，调入方点验后接收确认，资产管理组在ERP更新资产归属及成本中心(Cost Center)。"
-      ],
-      "answer": "调出方发起ERP调拨单，调入方确认接收，资产组更新 Cost Center。"
+      "category": "HR",
+      "question": "员工入职满10年且父母在外地居住，每年可以申请多少天带薪探亲假和探亲路费报销？",
+      "history": [],
+      "ground_truth": "企业知识库《行政与人事规章说明书》仅规定了带薪年休假、病假、婚假、产假、陪产假、育儿假与事假，未包含带薪探亲假及探亲路费报销政策，暂无直接依据。",
+      "expected_sources": [],
+      "answerable": false,
+      "tags": [
+        "single_turn",
+        "refusal",
+        "false_premise"
+      ]
     },
     {
       "id": "sample_020",
-      "category": "Inventory",
-      "question": "员工离职时办公设备退还与数据清退安全检查？",
-      "ground_truth": "离职当日交还笔记本及配件，IT运维人员使用专用工具完成磁盘全盘擦除与数据安全清退并签署移交单。",
-      "contexts": [
-        "离职交接规范：离职当日需交还笔记本及配件，IT运维人员使用专用工具完成磁盘全盘擦除与数据安全清退并签署移交单。"
+      "category": "Procurement",
+      "question": "采购一批三万块钱的办公设备，得找谁审批，至少要准备几家供应商的报价单？",
+      "history": [],
+      "ground_truth": "采购金额在5,000<金额<=50,000元区间（如30,000元），审批节点为部门主管单签（Supervisor Only），系统会触发Interrupt挂起等待主管确认，必须提供至少2家供应商书面报价单以及采购申请单和比价单。",
+      "expected_sources": [
+        {
+          "source_file": "02_PROCUREMENT_采购与审批SOP.md",
+          "section": "1. 采购申请与多级审批权限矩阵 (Approval Threshold Matrix)"
+        }
       ],
-      "answer": "离职当日退还设备，IT完成全盘数据擦除与安全清退后签署移交单。"
+      "answerable": true,
+      "tags": [
+        "single_turn",
+        "colloquial",
+        "table_numeric"
+      ]
     },
     {
       "id": "sample_021",
-      "category": "General",
-      "question": "企业 AI 数字员工平台系统架构的核心设计原则？",
-      "ground_truth": "采用 Harness Engineering 强约束架构，实现需求拆解、增量编码、审查门禁、文档同步及RAGAS评估自闭环循环。",
-      "contexts": [
-        "Master Architecture: 采用 Harness Engineering 强约束架构，以代码库为唯一真理源，实现需求拆解、增量编码、审查门禁、文档同步及RAGAS评估自闭环循环。"
+      "category": "Procurement",
+      "question": "单笔采购金额超过50,000元但不超过200,000元，以及金额大于200,000元时，分别需要哪些审批节点和比价招投标要求？",
+      "history": [],
+      "ground_truth": "50,000<金额<=200,000元需经过部门主管+财务总监+采购总监多重会签并校验部门季度Budget余额，必须提供至少3家合格供应商比价分析表、合同初稿和预算证明；金额>200,000元需主管+财务总监+法务VP+CEO+董事会审批，强制执行正式招投标（RFP）且评审委员会>=5人，交付招投标报告、法务意见书与董事会决议。",
+      "expected_sources": [
+        {
+          "source_file": "02_PROCUREMENT_采购与审批SOP.md",
+          "section": "1. 采购申请与多级审批权限矩阵 (Approval Threshold Matrix)"
+        }
       ],
-      "answer": "基于 Harness Engineering 架构，以代码库为唯一真理源，实现全生命周期的自闭环循环。"
+      "answerable": true,
+      "tags": [
+        "single_turn",
+        "table_numeric"
+      ]
     },
     {
       "id": "sample_022",
-      "category": "General",
-      "question": "BOOTSTRAP MODE 与 DEVELOPMENT MODE 的核心区别？",
-      "ground_truth": "BOOTSTRAP MODE 专注于基础设施与脚手架骨架搭建，禁止开发上层业务流程；满足 Exit Criteria 后升级至 DEVELOPMENT MODE。",
-      "contexts": [
-        "BOOTSTRAP.md: BOOTSTRAP MODE 专注于基础设施与脚手架骨架搭建，禁止开发上层业务流程；满足 Exit Criteria 后升级至 DEVELOPMENT MODE。"
+      "category": "Procurement",
+      "question": "如果金额涨到80,000元呢，还要校验部门预算和找哪些总监会签？",
+      "history": [
+        {
+          "role": "user",
+          "content": "我要申请一笔3,500元的办公配件采购，系统怎么审批？"
+        },
+        {
+          "role": "assistant",
+          "content": "金额<=5,000元时系统自动通过（Auto Approve），Agent直接调用create_purchase()提交ERP，仅需推荐1家合格供应商与电子采购申请单。"
+        }
       ],
-      "answer": "BOOTSTRAP MODE 聚焦脚手架与基础设施搭建，退出条件全部满足后升级至 DEVELOPMENT MODE。"
+      "ground_truth": "80,000元属于50,000<金额<=200,000元区间，需要部门主管、财务总监和采购总监多重会签，系统会校验部门季度Budget余额，且必须提供至少3家合格供应商比价分析表、合同初稿与预算证明。",
+      "expected_sources": [
+        {
+          "source_file": "02_PROCUREMENT_采购与审批SOP.md",
+          "section": "1. 采购申请与多级审批权限矩阵 (Approval Threshold Matrix)"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "multi_turn",
+        "coreference",
+        "table_numeric"
+      ]
     },
     {
       "id": "sample_023",
-      "category": "General",
-      "question": "Harness 8 大只读证据包的存储路径与文件清单？",
-      "ground_truth": "物理存储在 `.harness/runs/Issue-XXXX/`，包含 issue.md, plan.md, developer.md, review.md, documentation.md, verification.md, summary.json, timeline.md。",
-      "contexts": [
-        "Runtime.md: 证据包物理存储在 .harness/runs/Issue-XXXX/，包含 issue.md, plan.md, developer.md, review.md, documentation.md, verification.md, summary.json, timeline.md 共8大文件。"
+      "category": "Procurement",
+      "question": "新引进一家IT或软件类供应商入库，需要通过哪两个部门联合审核，要提交哪些文件，对注册资本有什么最低要求？",
+      "history": [],
+      "ground_truth": "新入库供应商必须通过采购部与法务部联合资质审核，需提交：1. 营业执照副本（最新年检，注册资本不少于200万元RMB）；2. ISO9001质量体系认证及ISO27001信息安全认证证书（IT/软件类供应商必具）；3. 开户许可证及近2年第三方会计师事务所审计的财务报告；4. 法定代表人签字并加盖公章的《反商业贿赂与廉洁合作承诺书》。",
+      "expected_sources": [
+        {
+          "source_file": "02_PROCUREMENT_采购与审批SOP.md",
+          "section": "2.1 供应商准入资质审查 SOP"
+        }
       ],
-      "answer": "存储在 `.harness/runs/Issue-XXXX/`，包含 issue.md, plan.md, developer.md, review.md 等8大证据文件。"
+      "answerable": true,
+      "tags": [
+        "single_turn"
+      ]
     },
     {
       "id": "sample_024",
-      "category": "General",
-      "question": "Reviewer Agent 审查代码时的通过分数线是多少？",
-      "ground_truth": "Reviewer Agent 从 11 个工程维度进行审查，计算 ReviewScore，只有得分 ≥ 90 且输出 APPROVED 状态方可通过。",
-      "contexts": [
-        "AGENTS.md DoD: Reviewer Agent 从 11 个工程维度进行审查并计算 ReviewScore，只有得分 >= 90 且输出 APPROVED 状态方可通过。"
+      "category": "Procurement",
+      "question": "采购金额超过多少钱的非单一来源项目必须发起3家以上询价？综合评标法中商务、技术和价格分的占比各是多少？",
+      "history": [],
+      "ground_truth": "采购金额>10,000元的非单一来源项目须在采购系统发起3家以上询价。综合评标法按商务分（40%）+技术分（40%）+价格分（20%）综合打分，严禁低价劣质中标。",
+      "expected_sources": [
+        {
+          "source_file": "02_PROCUREMENT_采购与审批SOP.md",
+          "section": "2.2 三方比价与询价原则"
+        }
       ],
-      "answer": "必须满足 ReviewScore ≥ 90 且审查结论为 APPROVED 方可通过。"
+      "answerable": true,
+      "tags": [
+        "single_turn",
+        "table_numeric"
+      ]
     },
     {
       "id": "sample_025",
-      "category": "IT_Ops",
-      "question": "如果我成为UX工程师，公司会给我配备什么设备",
-      "ground_truth": "UI/UX设计师新员工入职标准配置电脑为MacBook Pro 16英寸(M3 Pro, 36GB RAM)，辅助硬件配发4K专业广色域显示器与数位板，审批周期为2个工作日。",
-      "contexts": [
-        "[章节路径: 2. 办公硬件设备全生命周期领用与归还 SOP > 2.1 新员工入职设备标准配置矩阵]\n| 岗位类别 | 标准配置电脑 | 辅助硬件配发 | 审批周期 |\n| UI/UX 设计师 | MacBook Pro 16\" (M3 Pro, 36GB RAM) | 4K 专业广色域显示器 + 数位板 | 2个工作日 |"
+      "category": "Procurement",
+      "question": "如果供应商坚持用他们自己提供的非标合同模板，需要提前几天走法务审查？",
+      "history": [
+        {
+          "role": "user",
+          "content": "平时签采购合同优先使用哪个版本的标准模板？"
+        },
+        {
+          "role": "assistant",
+          "content": "应优先使用公司法务部颁布的《标准采购合同模板 v2026》。"
+        }
       ],
-      "answer": "根据新员工入职设备标准配置矩阵，UI/UX设计师标配MacBook Pro 16\" (M3 Pro, 36GB RAM)，并配发4K专业广色域显示器与数位板，审批周期为2个工作日。"
+      "ground_truth": "使用供应商提供的非标合同模板时，须提前5个工作日提交法务系统审查。",
+      "expected_sources": [
+        {
+          "source_file": "02_PROCUREMENT_采购与审批SOP.md",
+          "section": "3. 采购合同审查、签署与法务合规 SOP"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "multi_turn",
+        "coreference"
+      ]
     },
     {
       "id": "sample_026",
-      "category": "HR",
-      "question": "上班偶尔迟到几分钟算违纪扣工资吗，每月有豁免次数吗",
-      "ground_truth": "公司实行弹性打卡制度，员工每月享有有限次数的迟到豁免窗口，超出豁免额度或未履行补打卡手续将按考勤制度进行扣罚。",
-      "contexts": [
-        "考勤与打卡管理制度：公司实行弹性打卡制度，员工每月享有有限次数的迟到豁免窗口，超出豁免额度或未履行补打卡手续将按考勤制度进行扣罚。"
+      "category": "Procurement",
+      "question": "采购合同条款中关于违约金比例、硬件与服务采购的首付及尾款比例、外包开发知识产权归属的阻断要求是什么？",
+      "history": [],
+      "ground_truth": "违约方须支付不少于合同总金额20%的违约金；除SaaS订阅外，硬件与服务采购首付款不得高于30%，尾款（不少于10%）须在验收合格后支付；外包开发产生的全量源代码与专利权归本公司独家所有。",
+      "expected_sources": [
+        {
+          "source_file": "02_PROCUREMENT_采购与审批SOP.md",
+          "section": "3. 采购合同审查、签署与法务合规 SOP"
+        }
       ],
-      "answer": "公司提供弹性打卡窗口与每月迟到豁免次数，超出豁免额度且未补打卡将按考勤制度扣罚。"
+      "answerable": true,
+      "tags": [
+        "single_turn",
+        "table_numeric"
+      ]
     },
     {
       "id": "sample_027",
-      "category": "Finance",
-      "question": "普通员工去北京上海出差住酒店每晚报销上限是多少钱",
-      "ground_truth": "普通员工赴北京、上海等一类城市出差，酒店住宿费报销标准上限为550元/晚。",
-      "contexts": [
-        "员工差旅报销标准：北京、上海、广州、深圳属于一类城市，普通员工赴一类城市出差酒店住宿费报销标准上限为550元/晚。"
+      "category": "Procurement",
+      "question": "采购设备到货后由哪两个部门在几个工作日内完成物理开箱验收？单价和年限满足什么条件的设备需要粘贴固定资产二维码标签？",
+      "history": [],
+      "ground_truth": "货物到达园区后，由行政部与IT运维部共同在2个工作日内开展物理开箱验收，填写《采购到货验收单》核对SN码并由IT部检测固件与性能。单价超过2,000元且使用期限>1年的设备，统一粘贴固定资产二维码标签并录入资产库。",
+      "expected_sources": [
+        {
+          "source_file": "02_PROCUREMENT_采购与审批SOP.md",
+          "section": "4.1 到货验收 SOP"
+        }
       ],
-      "answer": "北京、上海属于一类城市，普通员工出差酒店住宿费报销上限为550元/晚。"
+      "answerable": true,
+      "tags": [
+        "single_turn",
+        "table_numeric"
+      ]
     },
     {
       "id": "sample_028",
       "category": "Procurement",
-      "question": "要买一批六万块钱的办公硬件得找哪几位领导批准",
-      "ground_truth": "单笔采购金额超过50,000元（如60,000元），必须提交CFO与VP联合会签审批。",
-      "contexts": [
-        "采购与审批SOP：单笔采购金额超过50,000元（如60,000元）时，必须提交CFO与VP联合会签审批。"
+      "question": "遇到线上P0/P1系统中断需要紧急扩容服务器时，采购绿色通道怎么报备，事后多少小时内补办手续？",
+      "history": [],
+      "ground_truth": "因线上P0/P1系统中断所需的服务器扩展或应急软件授权，可由IT负责人口头报备VP后先采购，并在24小时内补办补签手续。",
+      "expected_sources": [
+        {
+          "source_file": "02_PROCUREMENT_采购与审批SOP.md",
+          "section": "5. 紧急采购绿色通道与反腐败防线"
+        }
       ],
-      "answer": "单笔金额超过50,000元（如60,000元）的采购需提交CFO与VP联合会签审批。"
+      "answerable": true,
+      "tags": [
+        "single_turn"
+      ]
     },
     {
       "id": "sample_029",
-      "category": "Security",
-      "question": "能把客户手机号和公司合同直接发给外部ChatGPT润色吗",
-      "ground_truth": "严禁将客户手机号等PII个人敏感信息或公司合同机密数据输入外部公有云大模型LLM（如ChatGPT），涉密内容须先脱敏或使用内部AI助手。",
-      "contexts": [
-        "数据安全与保密合规制度：严禁将客户手机号等PII个人敏感信息或公司合同机密数据输入外部公有云大模型LLM（如ChatGPT），涉密内容须先脱敏或使用内部AI助手。"
+      "category": "Procurement",
+      "question": "财务付款前执行三方匹配（3-Way Matching）必须校验哪三项凭证？校验通过后按多少天账期划款？",
+      "history": [],
+      "ground_truth": "财务部门划款前必须执行三方匹配（3-Way Matching），校验：1. 批准的ERP采购单（Approved Purchase Order）；2. 部门签字的到货验收单（Signed Goods Receipt Note）；3. 合规的增值税专用发票（Validated VAT Invoice）。校验金额一致后在Net 30天账期内完成在线划款。",
+      "expected_sources": [
+        {
+          "source_file": "02_PROCUREMENT_采购与审批SOP.md",
+          "section": "4.2 财务三方对账与划款流程"
+        },
+        {
+          "source_file": "采购与审批SOP_图文版.pdf",
+          "section": "Section 2: 3-Way Invoice Matching & Audit SOP"
+        }
       ],
-      "answer": "严禁将客户手机号等PII或公司合同机密信息输入外部公有云大模型LLM（如ChatGPT），须先脱敏或使用内部AI助手。"
+      "answerable": true,
+      "tags": [
+        "single_turn",
+        "cross_domain",
+        "pdf"
+      ]
     },
     {
       "id": "sample_030",
-      "category": "CS",
-      "question": "客户反馈遇到最高级别的Critical故障客服多久必须首次响应",
-      "ground_truth": "客服工单分级矩阵规定Critical级别最高优先级故障须在规定分钟级SLA内首次响应并立即升级至L2/L3处理。",
-      "contexts": [
-        "客户服务与售后支持SOP：客服工单分级矩阵规定Critical级别最高优先级故障须在规定分钟级SLA内首次响应，并立即升级至L2/L3技术支持处理。"
+      "category": "Procurement",
+      "question": "在办公设备库存明细表里，DEV-001 MacBook Pro 16 和 DEV-006 Mac Studio 的单价、当前库存及保管部门分别是什么？",
+      "history": [],
+      "ground_truth": "设备库存明细表中，DEV-001 MacBook Pro 16（M3 Max / 36G / 1TB）单价22999元，当前库存12，由IT运维部保管；DEV-006 Mac Studio（M2 Ultra / 64G / 2TB）单价31999元，当前库存5，由设计部保管。",
+      "expected_sources": [
+        {
+          "source_file": "办公设备采购清单与库存表.xlsx",
+          "section": "设备库存明细"
+        }
       ],
-      "answer": "Critical最高级别客服工单须在规定SLA内快速首次响应，并立即升级至L2/L3处理。"
+      "answerable": true,
+      "tags": [
+        "single_turn",
+        "excel",
+        "table_numeric"
+      ]
+    },
+    {
+      "id": "sample_031",
+      "category": "Procurement",
+      "question": "公司库存表里 Herman Miller 人体工学椅和 Logitech MX Master 3S 鼠标还有多少库存，单价分别是多少？",
+      "history": [],
+      "ground_truth": "设备库存明细表显示，DEV-003 Herman Miller 办公椅（Aeron 人体工学椅）单价9800元，当前库存8；DEV-005 Logitech MX Master 3S（无线蓝牙鼠标 8000DPI）单价699元，当前库存45，均由行政后勤部保管且状态为在库。",
+      "expected_sources": [
+        {
+          "source_file": "办公设备采购清单与库存表.xlsx",
+          "section": "设备库存明细"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "single_turn",
+        "colloquial",
+        "excel",
+        "table_numeric"
+      ]
+    },
+    {
+      "id": "sample_032",
+      "category": "Procurement",
+      "question": "这台服务器的当前库存、保管部门以及状态和备注是什么？",
+      "history": [
+        {
+          "role": "user",
+          "content": "设备库存明细表里 DEV-007 Dell PowerEdge R760 的规格型号和单价是多少？"
+        },
+        {
+          "role": "assistant",
+          "content": "DEV-007 Dell PowerEdge R760 的规格型号为服务器 2x Xeon 6430 / 256G，单价为85000元。"
+        }
+      ],
+      "ground_truth": "DEV-007 Dell PowerEdge R760 当前库存为3，保管部门为IT运维部，状态为运行中，备注为IDC本地测试节点。",
+      "expected_sources": [
+        {
+          "source_file": "办公设备采购清单与库存表.xlsx",
+          "section": "设备库存明细"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "multi_turn",
+        "coreference",
+        "excel",
+        "table_numeric"
+      ]
+    },
+    {
+      "id": "sample_033",
+      "category": "Procurement",
+      "question": "固定资产折旧表中，AST-2024-001 MacBook Pro 集体采购的购置日期、原值、残值率、折旧年限、月折旧额和资产净值分别是多少？",
+      "history": [],
+      "ground_truth": "AST-2024-001 MacBook Pro 集体采购的购置日期为2024-01-15，原值275988元，残值率5%，折旧年限3年，月折旧额7283.02元，资产净值145660.4元。",
+      "expected_sources": [
+        {
+          "source_file": "办公设备采购清单与库存表.xlsx",
+          "section": "固定资产折旧表"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "single_turn",
+        "excel",
+        "table_numeric"
+      ]
+    },
+    {
+      "id": "sample_034",
+      "category": "Procurement",
+      "question": "固定资产折旧表里，AST-2024-002 Dell 显示器批次 A 和 AST-2025-001 IDC 服务器节点集群的折旧年限和当前资产净值各是多少？",
+      "history": [],
+      "ground_truth": "AST-2024-002 Dell 显示器批次 A 购置日期为2024-03-10，原值97972元，残值率5%，折旧年限4年，月折旧额1938.61元，资产净值48465.25元；AST-2025-001 IDC 服务器节点集群购置日期为2025-06-20，原值255000元，残值率5%，折旧年限5年，月折旧额4037.5元，资产净值218625元。",
+      "expected_sources": [
+        {
+          "source_file": "办公设备采购清单与库存表.xlsx",
+          "section": "固定资产折旧表"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "single_turn",
+        "excel",
+        "table_numeric"
+      ]
+    },
+    {
+      "id": "sample_035",
+      "category": "Procurement",
+      "question": "采购申请记录表中，PO-2026-0102 和 PO-2026-0103 的申请人、采购物品、估算金额、审批状态及供应商分别是什么？",
+      "history": [],
+      "ground_truth": "PO-2026-0102 由研发部李娜申请，采购物品为MacBook Pro 5台，估算金额114995元，审批状态为已完成，供应商为苹果电脑贸易(上海)有限公司；PO-2026-0103 由行政部王强申请，采购物品为人体工学椅3把，估算金额29400元，审批状态为审批中，供应商为赫曼米勒家具(上海)有限公司。",
+      "expected_sources": [
+        {
+          "source_file": "办公设备采购清单与库存表.xlsx",
+          "section": "采购申请记录"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "single_turn",
+        "excel",
+        "table_numeric"
+      ]
+    },
+    {
+      "id": "sample_036",
+      "category": "Procurement",
+      "question": "这笔采购单目前的审批状态和供应商名称是什么？",
+      "history": [
+        {
+          "role": "user",
+          "content": "采购申请记录表里张伟提交的采购单号是多少，买了多少台什么设备，金额多少？"
+        },
+        {
+          "role": "assistant",
+          "content": "IT运维部张伟提交的采购单号为 PO-2026-0101，采购物品为显示器 10 台，估算金额为 34990 元。"
+        }
+      ],
+      "ground_truth": "PO-2026-0101 的审批状态为已完成，供应商为戴尔中国有限公司。",
+      "expected_sources": [
+        {
+          "source_file": "办公设备采购清单与库存表.xlsx",
+          "section": "采购申请记录"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "multi_turn",
+        "coreference",
+        "excel",
+        "table_numeric"
+      ]
+    },
+    {
+      "id": "sample_037",
+      "category": "Procurement",
+      "question": "According to the English PDF procurement SOP table, what are the approval node, system control action, and required documents when 5,000 < Amount <= 50,000 RMB?",
+      "history": [],
+      "ground_truth": "For 5,000 < Amount <= 50,000 RMB in Enterprise Procurement SOP & Approval Thresholds, the Approval Node is Supervisor Approval, System Control Action is Agent triggers Interrupt for Human-in-the-loop, and Required Documents are PR + 2 Vendor Quotes.",
+      "expected_sources": [
+        {
+          "source_file": "采购与审批SOP_图文版.pdf",
+          "section": "Enterprise Procurement SOP & Approval Thresholds"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "single_turn",
+        "pdf",
+        "table_numeric"
+      ]
+    },
+    {
+      "id": "sample_038",
+      "category": "Procurement",
+      "question": "在英文图文版采购SOP PDF表格中，金额在 50,000 < Amount <= 200,000 和 Amount > 200,000 时对应的 Approval Node 和 Required Documents 分别是什么？",
+      "history": [],
+      "ground_truth": "在PDF表格中，50,000 < Amount <= 200,000 对应 Approval Node 为 Manager + CFO + Director，Triggers multi-signature approval chain，Required Documents 为 PR + 3 Quotes + Contract；Amount > 200,000 对应 Approval Node 为 Manager + VP + CEO + Board，Mandatory RFP & Board resolution required，Required Documents 为 RFP Report + Board Resolution。",
+      "expected_sources": [
+        {
+          "source_file": "采购与审批SOP_图文版.pdf",
+          "section": "Enterprise Procurement SOP & Approval Thresholds"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "single_turn",
+        "pdf",
+        "table_numeric"
+      ]
+    },
+    {
+      "id": "sample_039",
+      "category": "Procurement",
+      "question": "英文图文版采购SOP PDF中，Amount <= 5,000 时 Agent 会执行什么动作？该文档第二节的 3-Way Invoice Matching 包含哪三项凭证及付款账期？",
+      "history": [],
+      "ground_truth": "在PDF中，Amount <= 5,000 时为 Auto Approve，Agent directly calls create_purchase()，需提供 Purchase Request。Section 2: 3-Way Invoice Matching & Audit SOP 规定付款前须执行 3-Way Matching，核对 (1) Approved Purchase Order、(2) Signed Goods Receipt Note 与 (3) Validated VAT Invoice，并在 Net 30 payment terms 内完成划款。",
+      "expected_sources": [
+        {
+          "source_file": "采购与审批SOP_图文版.pdf",
+          "section": "Enterprise Procurement SOP & Approval Thresholds"
+        },
+        {
+          "source_file": "采购与审批SOP_图文版.pdf",
+          "section": "Section 2: 3-Way Invoice Matching & Audit SOP"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "single_turn",
+        "pdf"
+      ]
+    },
+    {
+      "id": "sample_040",
+      "category": "Procurement",
+      "question": "如果一台固定资产达到折旧年限需要报废拍卖，公司规定的竞拍底价折算公式和员工内购折扣率是多少？",
+      "history": [],
+      "ground_truth": "企业知识库《企业采购与审批 SOP 流程规范》及《办公设备采购清单与库存表.xlsx》仅规定了入库验收、三方对账与折旧台账，未规定报废设备拍卖底价公式或员工内购折扣率，暂无直接依据。",
+      "expected_sources": [],
+      "answerable": false,
+      "tags": [
+        "single_turn",
+        "refusal",
+        "false_premise"
+      ]
+    },
+    {
+      "id": "sample_041",
+      "category": "IT_Ops",
+      "question": "IT故障矩阵中P0（灾难级）故障的响应SLA、解决SLA、自动化控制动作和升级告知节点分别是什么？",
+      "history": [],
+      "ground_truth": "P0（灾难级）故障适用于核心生产环境中断、数据丢失或全园区网络瘫痪，响应SLA为<5分钟，解决/恢复SLA为<30分钟，系统自动触发PagerDuty电话告警并拉起应急指挥群，升级告知CTO和运维总监。",
+      "expected_sources": [
+        {
+          "source_file": "03_IT_运维与资产借用指南.md",
+          "section": "1. IT 故障分级与服务响应 SLA 矩阵"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "single_turn",
+        "table_numeric"
+      ]
+    },
+    {
+      "id": "sample_042",
+      "category": "IT_Ops",
+      "question": "主要API接口错误率超过5%或者局部服务器宕机了，属于几级故障，几分钟内必须响应，几个小时内恢复？",
+      "history": [],
+      "ground_truth": "局部服务器宕机或主要API接口错误率>5%属于P1（紧急故障），响应SLA为<15分钟，解决/恢复SLA为<2小时，Agent自动调用create_ticket()并发送P1邮件，升级告知运维经理和研发总监。",
+      "expected_sources": [
+        {
+          "source_file": "03_IT_运维与资产借用指南.md",
+          "section": "1. IT 故障分级与服务响应 SLA 矩阵"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "single_turn",
+        "colloquial",
+        "table_numeric"
+      ]
+    },
+    {
+      "id": "sample_043",
+      "category": "IT_Ops",
+      "question": "这个等级的响应和解决SLA分别规定了多少小时，工单由谁处理？",
+      "history": [
+        {
+          "role": "user",
+          "content": "软件安装授权、VPN权限申请或密码重置在IT故障矩阵里算什么等级？"
+        },
+        {
+          "role": "assistant",
+          "content": "软件安装授权、VPN权限申请与密码重置属于P3（一般需求）等级，系统会自动引导自助服务机器人处理。"
+        }
+      ],
+      "ground_truth": "P3（一般需求）的响应SLA为<4小时，解决/恢复SLA为<24小时，升级告知节点为值班工程师。",
+      "expected_sources": [
+        {
+          "source_file": "03_IT_运维与资产借用指南.md",
+          "section": "1. IT 故障分级与服务响应 SLA 矩阵"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "multi_turn",
+        "coreference",
+        "table_numeric"
+      ]
+    },
+    {
+      "id": "sample_044",
+      "category": "IT_Ops",
+      "question": "新入职的研发/算法工程师标准配置电脑、外接显示器、配套外设及资产换新周期各是什么？",
+      "history": [],
+      "ground_truth": "研发/算法工程师标配电脑为MacBook Pro 16\"（M3 Max / 36G / 1TB）或ThinkPad P1，外接Dell 27\" 4K双屏，配套机械键盘+罗技MX Master 3S，资产换新周期为3年。",
+      "expected_sources": [
+        {
+          "source_file": "03_IT_运维与资产借用指南.md",
+          "section": "2.1 新员工入职设备标准配置矩阵"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "single_turn",
+        "table_numeric"
+      ]
+    },
+    {
+      "id": "sample_045",
+      "category": "IT_Ops",
+      "question": "新来的UI/UX设计师、商务/市场/HR以及实习生，分别配什么电脑和显示器，换新周期一样吗？",
+      "history": [],
+      "ground_truth": "UI/UX设计师配Mac Studio / iMac 27\"（64G / 2TB）与Pro Display XDR / LG UltraFine显示器及Wacom绘图板+颜色校准仪，换新周期3年；商务/市场/HR配MacBook Air 15\"或ThinkPad X1 Carbon（32G / 512G）与Dell 27\" 4K单屏及罗技无线键鼠套装，换新周期4年；实习生/临时人员配ThinkPad T14（16G / 512G）、24\"标准显示器与标准办公键鼠，换新周期为N/A。",
+      "expected_sources": [
+        {
+          "source_file": "03_IT_运维与资产借用指南.md",
+          "section": "2.1 新员工入职设备标准配置矩阵"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "single_turn",
+        "colloquial",
+        "table_numeric"
+      ]
+    },
+    {
+      "id": "sample_046",
+      "category": "IT_Ops",
+      "question": "出差或展会想临时借用备用机或投影仪，需要提前几天在系统申请，一次最多借几天？",
+      "history": [],
+      "ground_truth": "因出差、测试或展会临时借用备用机、测试机或投影仪，须提前1天在IT系统提交申请，单次借用期限最长为14天。",
+      "expected_sources": [
+        {
+          "source_file": "03_IT_运维与资产借用指南.md",
+          "section": "2.2 临时设备借用 SOP"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "single_turn",
+        "colloquial",
+        "table_numeric"
+      ]
+    },
+    {
+      "id": "sample_047",
+      "category": "IT_Ops",
+      "question": "万一超期没还也没续借会怎么处罚？归还的时候数据怎么擦除？",
+      "history": [
+        {
+          "role": "user",
+          "content": "我在IT系统临时借了一台测试机，单次借用期限最长几天？"
+        },
+        {
+          "role": "assistant",
+          "content": "临时设备单次借用期限最长为14天。"
+        }
+      ],
+      "ground_truth": "超期未归还且未办理续借者，IT系统将自动冻结该员工域账号的设备借用权限，并在当月绩效中扣减200元管理费。归还时由IT工程师现场检测硬件无损坏，并执行DoD 5220.22-M标准数据擦除后办理物理归还签收。",
+      "expected_sources": [
+        {
+          "source_file": "03_IT_运维与资产借用指南.md",
+          "section": "2.2 临时设备借用 SOP"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "multi_turn",
+        "coreference",
+        "ellipsis",
+        "table_numeric"
+      ]
+    },
+    {
+      "id": "sample_048",
+      "category": "IT_Ops",
+      "question": "公司域账号密码的长度、字符复杂度、强制更换周期以及历史密码重复限制各是什么？",
+      "history": [],
+      "ground_truth": "密码长度不得少于12位，必须同时包含大写字母、小写字母、数字及特殊符号（如@#$%^&*）。域账号密码每90天强制失效并要求重置，历史前5次旧密码不得重复使用。",
+      "expected_sources": [
+        {
+          "source_file": "03_IT_运维与资产借用指南.md",
+          "section": "3.1 域账号与密码安全策略"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "single_turn",
+        "table_numeric"
+      ]
+    },
+    {
+      "id": "sample_049",
+      "category": "IT_Ops",
+      "question": "登录企业邮箱、VPN和内部服务时，多因素认证（MFA）要求绑定哪两种动态令牌？",
+      "history": [],
+      "ground_truth": "登录企业邮箱、VPN及内部服务必须强制绑定Google Authenticator或企业微信MFA动态令牌。",
+      "expected_sources": [
+        {
+          "source_file": "03_IT_运维与资产借用指南.md",
+          "section": "3.1 域账号与密码安全策略"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "single_turn"
+      ]
+    },
+    {
+      "id": "sample_050",
+      "category": "IT_Ops",
+      "question": "哪些员工可以申请远程VPN或ZTNA权限，每次连接会话最长能保持几小时？",
+      "history": [],
+      "ground_truth": "远程VPN/ZTNA访问权限仅限出差、居家办公及紧急值班人员申请开通，远程连接会话保持最大时长为12小时。",
+      "expected_sources": [
+        {
+          "source_file": "03_IT_运维与资产借用指南.md",
+          "section": "3.2 远程 VPN / ZTNA 访问规章"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "single_turn",
+        "colloquial",
+        "table_numeric"
+      ]
+    },
+    {
+      "id": "sample_051",
+      "category": "IT_Ops",
+      "question": "使用远程VPN或ZTNA接入公司内网时，所有网络流量会经过哪些安全系统审计？",
+      "history": [],
+      "ground_truth": "远程连接的全量网络流量均经过DLP（防泄密）与IDS（入侵检测）审计。",
+      "expected_sources": [
+        {
+          "source_file": "03_IT_运维与资产借用指南.md",
+          "section": "3.2 远程 VPN / ZTNA 访问规章"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "single_turn"
+      ]
+    },
+    {
+      "id": "sample_052",
+      "category": "IT_Ops",
+      "question": "商业产品代码库禁止引入哪两种开源协议？如果源码硬编码了API Key或数据库密码，Git Push会被什么机制阻断？",
+      "history": [],
+      "ground_truth": "严禁在商业产品代码库中引入GPL / AGPL许可协议的开源代码；源码严禁硬编码数据库密码、API Key或私钥证书，Pre-commit钩子将调用trufflehog自动扫描，一经发现物理阻断Git Push并通报批评。",
+      "expected_sources": [
+        {
+          "source_file": "03_IT_运维与资产借用指南.md",
+          "section": "4. 开源软件合规与密钥安全防线规章"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "single_turn"
+      ]
+    },
+    {
+      "id": "sample_053",
+      "category": "IT_Ops",
+      "question": "研发写代码和做AI测试时，在开源软件引入、硬编码密钥以及向外部公有云大模型发送Prompt方面分别有哪些安全红线？",
+      "history": [],
+      "ground_truth": "在代码库层面，严禁引入GPL/AGPL开源代码并严禁硬编码数据库密码、API Key或私钥证书（trufflehog扫描阻断）；在外部大模型使用方面，严禁将核心业务源码、客户PII、数据库连接字符串及绝密/机密文件上传至外部公有云AI模型（如ChatGPT、Claude公共版），测试发送Prompt须先通过内部脱敏工具过滤姓名、手机号、身份证号、IP地址及密钥。",
+      "expected_sources": [
+        {
+          "source_file": "03_IT_运维与资产借用指南.md",
+          "section": "4. 开源软件合规与密钥安全防线规章"
+        },
+        {
+          "source_file": "05_SECURITY_数据安全与保密合规制度.md",
+          "section": "2.1 外部公有云 LLM 使用禁令"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "single_turn",
+        "cross_domain"
+      ]
+    },
+    {
+      "id": "sample_054",
+      "category": "IT_Ops",
+      "question": "局部网络拥堵或编译集群变慢属于几级IT故障、解决SLA是几小时？如果遇到P0故障急需购买扩展服务器，紧急采购绿色通道多久内补齐手续？",
+      "history": [],
+      "ground_truth": "局部网络拥堵或编译集群变慢属于P2（重要故障），响应SLA<1小时、解决SLA<8小时；因线上P0/P1系统中断急需服务器扩展时，可由IT负责人口头报备VP后先采购，并在24小时内补办补签手续。",
+      "expected_sources": [
+        {
+          "source_file": "03_IT_运维与资产借用指南.md",
+          "section": "1. IT 故障分级与服务响应 SLA 矩阵"
+        },
+        {
+          "source_file": "02_PROCUREMENT_采购与审批SOP.md",
+          "section": "5. 紧急采购绿色通道与反腐败防线"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "single_turn",
+        "cross_domain"
+      ]
+    },
+    {
+      "id": "sample_055",
+      "category": "IT_Ops",
+      "question": "公司内网私有Docker镜像仓库的管理员账号和SSH跳板机默认端口密码是多少？",
+      "history": [],
+      "ground_truth": "企业知识库《IT 运维与资产借用指南》未包含内网 Docker 镜像仓库账号及 SSH 跳板机密码等敏感凭证信息，且此类凭证属于安全受限信息，暂无直接依据。",
+      "expected_sources": [],
+      "answerable": false,
+      "tags": [
+        "single_turn",
+        "refusal",
+        "false_premise"
+      ]
+    },
+    {
+      "id": "sample_056",
+      "category": "Finance",
+      "question": "普通员工（P4-P6 / M1）去北京、上海出差住酒店每晚报销上限是多少，每天伙食补贴多少钱，能坐什么等级的火车和飞机？",
+      "history": [],
+      "ground_truth": "北京、上海属于一类城市。普通员工（P4-P6 / M1）一类城市住宿上限为550元/晚，每日伙食包干补贴120元/天，允许乘坐高铁二等座或飞机经济舱。",
+      "expected_sources": [
+        {
+          "source_file": "04_FINANCE_财务与差旅报销标准.md",
+          "section": "1. 差旅住宿与交通补贴阶梯标准矩阵"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "single_turn",
+        "colloquial",
+        "table_numeric"
+      ]
+    },
+    {
+      "id": "sample_057",
+      "category": "Finance",
+      "question": "部门经理（P7-P8 / M2-M3）与高管/VP（P9+/M4+）在一类、二类、三类城市的住宿上限和每日伙食补贴分别是多少？",
+      "history": [],
+      "ground_truth": "部门经理（P7-P8 / M2-M3）一类城市住宿上限850元/晚、二类600元/晚、三类450元/晚，每日伙食补贴180元/天，可乘高铁一等座/飞机经济舱；高管/VP（P9+/M4+）一类1,500元（据实报销）、二类1,000元（据实报销）、三类800元，每日伙食280元/天，可乘高铁商务座/飞机公务舱。",
+      "expected_sources": [
+        {
+          "source_file": "04_FINANCE_财务与差旅报销标准.md",
+          "section": "1. 差旅住宿与交通补贴阶梯标准矩阵"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "single_turn",
+        "table_numeric"
+      ]
+    },
+    {
+      "id": "sample_058",
+      "category": "Finance",
+      "question": "那淡旺季涨价超标需要发起的审批单叫什么，由哪位领导签署？",
+      "history": [
+        {
+          "role": "user",
+          "content": "出差去深圳赶上展会酒店价格暴涨，超过了住宿标准上限还能报销吗？"
+        },
+        {
+          "role": "assistant",
+          "content": "深圳属于一类城市。当淡旺季价格浮动幅度超过20%时，可通过提前发起超标住宿特批流程进行报销。"
+        }
+      ],
+      "ground_truth": "淡旺季价格浮动幅度超过20%时，须提前在报销系统发起《超标住宿特批单》，由部门VP签署后方可报销。",
+      "expected_sources": [
+        {
+          "source_file": "04_FINANCE_财务与差旅报销标准.md",
+          "section": "1. 差旅住宿与交通补贴阶梯标准矩阵"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "multi_turn",
+        "coreference"
+      ]
+    },
+    {
+      "id": "sample_059",
+      "category": "Finance",
+      "question": "员工出差期间在当地市内坐出租车或网约车每日报销上限是多少元？优先推荐什么出行方式？",
+      "history": [],
+      "ground_truth": "差旅市内交通优先使用公共交通（地铁/公交）并凭电子票据报销；乘坐出租车/网约车日上限为150元/天。",
+      "expected_sources": [
+        {
+          "source_file": "04_FINANCE_财务与差旅报销标准.md",
+          "section": "2. 市内交通与夜间打车报销规范"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "single_turn",
+        "table_numeric"
+      ]
+    },
+    {
+      "id": "sample_060",
+      "category": "Finance",
+      "question": "工作日加班超过20:30或者周末加班超过4小时，打车回家用自己先垫钱吗？工作日加班到20:30以后还能领多少夜宵津贴？",
+      "history": [],
+      "ground_truth": "工作日加班至20:30以后或周末加班超过4小时，允许使用企业滴滴打车回家，费用直接由企业账户结算，无需个人垫付；此外，工作日加班超过20:30还可享受30元夜宵津贴。",
+      "expected_sources": [
+        {
+          "source_file": "04_FINANCE_财务与差旅报销标准.md",
+          "section": "2. 市内交通与夜间打车报销规范"
+        },
+        {
+          "source_file": "01_HR_行政与人事规章.md",
+          "section": "5. 员工福利、健康保障与津贴标准"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "single_turn",
+        "colloquial",
+        "cross_domain"
+      ]
+    },
+    {
+      "id": "sample_061",
+      "category": "Finance",
+      "question": "商务招待前需要事先填写什么申请单？一类城市和二类/三类城市商务宴请人均标准（含酒水）各是多少？",
+      "history": [],
+      "ground_truth": "发起商务招待前须在财务系统填写《商务招待事前申请单》，注明招待对象、人数、事由及预计金额。一类城市商务宴请标准不超过400元/人（含酒水），二类/三类城市不超过250元/人（含酒水）。",
+      "expected_sources": [
+        {
+          "source_file": "04_FINANCE_财务与差旅报销标准.md",
+          "section": "3. 商务招待费与宴请报销规范"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "single_turn",
+        "table_numeric"
+      ]
+    },
+    {
+      "id": "sample_062",
+      "category": "Finance",
+      "question": "如果来了4位客户，我们最多可以安排几个人陪餐？要是客户超过5人呢？",
+      "history": [
+        {
+          "role": "user",
+          "content": "下周要在杭州请客户吃工作餐，商务宴请人均预算上限是多少？"
+        },
+        {
+          "role": "assistant",
+          "content": "杭州属于省会二类城市，商务宴请人均标准为不超过250元/人（含酒水），且需提前填写《商务招待事前申请单》。"
+        }
+      ],
+      "ground_truth": "客户人数在5人以内的，本公司陪餐人数不得超过3人；客户人数>5人的，陪餐人数不得超过客户人数的50%。",
+      "expected_sources": [
+        {
+          "source_file": "04_FINANCE_财务与差旅报销标准.md",
+          "section": "3. 商务招待费与宴请报销规范"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "multi_turn",
+        "coreference",
+        "table_numeric"
+      ]
+    },
+    {
+      "id": "sample_063",
+      "category": "Finance",
+      "question": "报销发票抬头里的公司全称和统一社会信用代码（纳税人识别号）分别是什么？",
+      "history": [],
+      "ground_truth": "公司全称为：企业数字员工科技有限公司；统一社会信用代码（纳税人识别号）为：91310115MA1K99999X。",
+      "expected_sources": [
+        {
+          "source_file": "04_FINANCE_财务与差旅报销标准.md",
+          "section": "4. 发票开立规范与税务合规明细"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "single_turn"
+      ]
+    },
+    {
+      "id": "sample_064",
+      "category": "Finance",
+      "question": "开增值税专用发票要用的公司注册地址、电话和开户银行账号是什么？发票品名能不能笼统写成“办公用品”或“会议费”？",
+      "history": [],
+      "ground_truth": "公司注册地址与电话为：上海市浦东新区张江高科技园区科苑路888号 / 021-58889999；开户银行与账号为：招商银行上海张江支行 / 121908888810901。发票开具内容必须为真实货物或服务明细，严禁开具“办公用品”、“会议费”等模糊统称发票。",
+      "expected_sources": [
+        {
+          "source_file": "04_FINANCE_财务与差旅报销标准.md",
+          "section": "4. 发票开立规范与税务合规明细"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "single_turn",
+        "colloquial"
+      ]
+    },
+    {
+      "id": "sample_065",
+      "category": "Finance",
+      "question": "出差回来后要在多少个工作日内交报销单？超过30天和超过60天分别会怎么处理？",
+      "history": [],
+      "ground_truth": "费用发生或差旅结束返回后15个工作日内必须在财务系统完成报销单提交。超过30天未提交的报销单须由部门VP及财务总监共同签署《超期报销特批说明》，超期超过60天不予受理。",
+      "expected_sources": [
+        {
+          "source_file": "04_FINANCE_财务与差旅报销标准.md",
+          "section": "5. 报销提交时限、超期特批与违规处罚"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "single_turn",
+        "table_numeric"
+      ]
+    },
+    {
+      "id": "sample_066",
+      "category": "Finance",
+      "question": "如果员工使用假发票报销、重复报销或者虚报行程，财务查实后会面临什么处罚？",
+      "history": [],
+      "ground_truth": "严禁伪造发票、重复报销或虚报行程，一经查实将追回非法所得，取消当年度绩效奖金，情节严重者直接开除。",
+      "expected_sources": [
+        {
+          "source_file": "04_FINANCE_财务与差旅报销标准.md",
+          "section": "5. 报销提交时限、超期特批与违规处罚"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "single_turn"
+      ]
+    },
+    {
+      "id": "sample_067",
+      "category": "Finance",
+      "question": "去香港、澳门或海外主要城市出差按几类城市算？哪些城市归为二类城市和三类城市？",
+      "history": [],
+      "ground_truth": "北京、上海、广州、深圳、香港、澳门及海外主要城市划分为一类城市；各省会城市、直辖市及经济特区划分为二类城市；其他地级市及县级市划分为三类城市。",
+      "expected_sources": [
+        {
+          "source_file": "04_FINANCE_财务与差旅报销标准.md",
+          "section": "1. 差旅住宿与交通补贴阶梯标准矩阵"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "single_turn",
+        "colloquial"
+      ]
+    },
+    {
+      "id": "sample_068",
+      "category": "Finance",
+      "question": "外地调动来上海工作的员工每月租房补贴是多少钱，以及用个人信用卡垫付零星小额费用时免贴发票的限额是多少？",
+      "history": [],
+      "ground_truth": "企业知识库《财务与差旅报销标准》未包含异地调动租房补贴及个人垫付免发票限额的相关条款，暂无直接依据。",
+      "expected_sources": [],
+      "answerable": false,
+      "tags": [
+        "single_turn",
+        "refusal",
+        "false_premise"
+      ]
+    },
+    {
+      "id": "sample_069",
+      "category": "Security",
+      "question": "公司将数据资产分为哪四个密级？绝密级包含哪些典型数据，存储、传输和访问控制有什么要求？",
+      "history": [],
+      "ground_truth": "公司将数据资产划分为绝密（Top Secret）、机密（Confidential）、内部（Internal）和公开（Public）4个密级。绝密级包括核心算法源码、AI模型权重、未公开财务报表和用户核心PII，要求AES-256存储加密、TLS 1.3传输及离线物理隔离，仅限CEO及指定项目组专人访问且须MFA+审批，违规泄漏将被开除并移交司法机关。",
+      "expected_sources": [
+        {
+          "source_file": "05_SECURITY_数据安全与保密合规制度.md",
+          "section": "1. 企业数据安全分级分类标准"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "single_turn"
+      ]
+    },
+    {
+      "id": "sample_070",
+      "category": "Security",
+      "question": "客户合同、采购报价单、员工薪酬数据和系统架构设计图属于哪个密级，加密、授权原则和泄密惩罚是什么？",
+      "history": [],
+      "ground_truth": "客户合同、采购报价单、员工薪酬数据和系统架构设计图属于机密（Confidential）密级，须采用数据库行级加密并限制外网下载，仅限部门经理及以上人员基于RBAC动态授权访问，违规泄漏将记大过或解除劳动合同。",
+      "expected_sources": [
+        {
+          "source_file": "05_SECURITY_数据安全与保密合规制度.md",
+          "section": "1. 企业数据安全分级分类标准"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "single_turn"
+      ]
+    },
+    {
+      "id": "sample_071",
+      "category": "Security",
+      "question": "这个密级的数据对外部链接访问有什么限制，泄密了会怎么处罚？",
+      "history": [
+        {
+          "role": "user",
+          "content": "内部SOP指南、员工通讯录、部门周报和会议纪要属于公司哪个数据密级？"
+        },
+        {
+          "role": "assistant",
+          "content": "内部SOP指南、员工通讯录、部门周报和会议纪要属于“内部 (Internal)”密级，全体正式员工与长期外包人员可访问。"
+        }
+      ],
+      "ground_truth": "内部（Internal）密级数据仅限内部网络访问，禁用公共外网链接；违规泄漏的惩罚为警告或扣减当月绩效。",
+      "expected_sources": [
+        {
+          "source_file": "05_SECURITY_数据安全与保密合规制度.md",
+          "section": "1. 企业数据安全分级分类标准"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "multi_turn",
+        "coreference"
+      ]
+    },
+    {
+      "id": "sample_072",
+      "category": "Security",
+      "question": "能把客户手机号、公司核心源码或机密合同直接丢给外面的 ChatGPT 或 Claude 公共版帮我改写吗？",
+      "history": [],
+      "ground_truth": "严禁将公司核心业务源码、客户个人信息（PII）、数据库连接字符串及绝密/机密文件上传至未经公司安全团队评估许可的外部公有云AI模型（如ChatGPT、Claude公共版）。",
+      "expected_sources": [
+        {
+          "source_file": "05_SECURITY_数据安全与保密合规制度.md",
+          "section": "2.1 外部公有云 LLM 使用禁令"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "single_turn",
+        "colloquial"
+      ]
+    },
+    {
+      "id": "sample_073",
+      "category": "Security",
+      "question": "研发测试如果确实需要向外部模型提交Prompt，必须先通过内部脱敏工具过滤哪几类敏感信息？",
+      "history": [],
+      "ground_truth": "如因研发测试确需向外部模型提交Prompt，必须先通过公司内部脱敏工具过滤所有姓名、手机号、身份证号、IP地址及密钥。",
+      "expected_sources": [
+        {
+          "source_file": "05_SECURITY_数据安全与保密合规制度.md",
+          "section": "2.1 外部公有云 LLM 使用禁令"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "single_turn"
+      ]
+    },
+    {
+      "id": "sample_074",
+      "category": "Security",
+      "question": "内部AI助手和Agent在执行写数据库、划扣资金或删除资产等破坏性动作前，制度规定了什么安全控制？",
+      "history": [],
+      "ground_truth": "AI Agent在执行写数据库、划扣资金、删除资产等破坏性动作前，必须触发Interrupt挂起，等待人类主管手写确认。",
+      "expected_sources": [
+        {
+          "source_file": "05_SECURITY_数据安全与保密合规制度.md",
+          "section": "2.2 内部 AI 助手与 Agent 权限边界"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "single_turn"
+      ]
+    },
+    {
+      "id": "sample_075",
+      "category": "Security",
+      "question": "内部AI Agent的思考链与API调用轨迹审计日志要求写入比例是多少，最少留存几年？",
+      "history": [],
+      "ground_truth": "AI Agent的所有Thought-Action思考链与API调用轨迹，均须100%写入不可篡改的审计日志库，留存期不少于3年。",
+      "expected_sources": [
+        {
+          "source_file": "05_SECURITY_数据安全与保密合规制度.md",
+          "section": "2.2 内部 AI 助手与 Agent 权限边界"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "single_turn",
+        "table_numeric"
+      ]
+    },
+    {
+      "id": "sample_076",
+      "category": "Security",
+      "question": "在数据安全制度与采购SOP中，AI Agent在哪些场景下必须触发Interrupt挂起并等待人类主管确认？",
+      "history": [],
+      "ground_truth": "在《数据安全与保密合规制度》中，AI Agent在执行写数据库、划扣资金、删除资产等破坏性动作前必须触发Interrupt挂起等待人类主管手写确认；在《企业采购与审批SOP》中，单笔采购金额满足5,000<金额<=50,000元时Agent也会触发Interrupt挂起状态等待部门主管确认。",
+      "expected_sources": [
+        {
+          "source_file": "05_SECURITY_数据安全与保密合规制度.md",
+          "section": "2.2 内部 AI 助手与 Agent 权限边界"
+        },
+        {
+          "source_file": "02_PROCUREMENT_采购与审批SOP.md",
+          "section": "1. 采购申请与多级审批权限矩阵 (Approval Threshold Matrix)"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "single_turn",
+        "cross_domain"
+      ]
+    },
+    {
+      "id": "sample_077",
+      "category": "Security",
+      "question": "公司欧盟 GDPR 数据保护官（DPO）的专职邮箱和发生数据泄露后向网信办报备的外部联络专线号码是多少？",
+      "history": [],
+      "ground_truth": "企业知识库《数据安全与保密合规制度》未记载欧盟 GDPR DPO 专职邮箱及外部监管报备专线号码，暂无直接依据。",
+      "expected_sources": [],
+      "answerable": false,
+      "tags": [
+        "single_turn",
+        "refusal",
+        "false_premise"
+      ]
+    },
+    {
+      "id": "sample_078",
+      "category": "CS",
+      "question": "客户报了一个最紧急的Critical故障工单，最慢几分钟得首次响应、多久必须解决？L1处理不了分别多久往L2和L3升级？",
+      "history": [],
+      "ground_truth": "Critical（紧急故障）工单要求响应时间SLA<10分钟，解决时间SLA<1小时；由L1值班客服接单，15分钟未解决升至L2资深技术支持，30分钟升至L3研发架构师与产品总监。",
+      "expected_sources": [
+        {
+          "source_file": "06_CS_客户服务与售后支持SOP.md",
+          "section": "1. 客服工单分级与 Upgrade 升级矩阵"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "single_turn",
+        "colloquial",
+        "table_numeric"
+      ]
+    },
+    {
+      "id": "sample_079",
+      "category": "CS",
+      "question": "Major（重大问题）级别客服工单的响应时间SLA、解决时间SLA，以及L2、L3升级时间节点和负责角色是什么？",
+      "history": [],
+      "ground_truth": "Major（重大问题）工单要求响应时间SLA<30分钟，解决时间SLA<4小时；由L1客服响应，1小时未解决升至L2工程师，2小时升至部门经理。",
+      "expected_sources": [
+        {
+          "source_file": "06_CS_客户服务与售后支持SOP.md",
+          "section": "1. 客服工单分级与 Upgrade 升级矩阵"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "single_turn",
+        "table_numeric"
+      ]
+    },
+    {
+      "id": "sample_080",
+      "category": "CS",
+      "question": "这类工单还有没有往L2或L3升级的节点要求？",
+      "history": [
+        {
+          "role": "user",
+          "content": "客户问了一个常规使用问题属于Minor一般咨询工单，响应和解决SLA分别是几小时？"
+        },
+        {
+          "role": "assistant",
+          "content": "Minor（一般咨询）工单的响应时间SLA为<2小时，解决时间SLA为<24小时，由L1客服在线解答。"
+        }
+      ],
+      "ground_truth": "Minor（一般咨询）工单的二级升级节点（L2）和三级专家节点（L3）均为N/A，不需要向上升级，由L1客服在线解答即可。",
+      "expected_sources": [
+        {
+          "source_file": "06_CS_客户服务与售后支持SOP.md",
+          "section": "1. 客服工单分级与 Upgrade 升级矩阵"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "multi_turn",
+        "coreference",
+        "table_numeric"
+      ]
+    },
+    {
+      "id": "sample_081",
+      "category": "CS",
+      "question": "我是L1一线客服，客户投诉要退钱或送代金券，我最多能直接赔多少钱？L2客服主管呢？",
+      "history": [],
+      "ground_truth": "L1级客服人员授权直接赔偿或代金券赠送上限为500元RMB；L2级客服主管授权赔偿上限为5,000元RMB。",
+      "expected_sources": [
+        {
+          "source_file": "06_CS_客户服务与售后支持SOP.md",
+          "section": "2. 客户退款与赔偿授权限额"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "single_turn",
+        "colloquial",
+        "table_numeric"
+      ]
+    },
+    {
+      "id": "sample_082",
+      "category": "CS",
+      "question": "那L3级客服总监的赔偿授权限额是多少，超过这个数要找谁批？",
+      "history": [
+        {
+          "role": "user",
+          "content": "L2级客服主管处理客户退款赔偿时最高能批多少人民币？"
+        },
+        {
+          "role": "assistant",
+          "content": "L2级客服主管的客户退款与赔偿授权上限为5,000元RMB。"
+        }
+      ],
+      "ground_truth": "L3级客服总监的授权赔偿上限为50,000元RMB，超过50,000元须经CEO批准。",
+      "expected_sources": [
+        {
+          "source_file": "06_CS_客户服务与售后支持SOP.md",
+          "section": "2. 客户退款与赔偿授权限额"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "multi_turn",
+        "coreference",
+        "table_numeric"
+      ]
+    },
+    {
+      "id": "sample_083",
+      "category": "CS",
+      "question": "要是遇上大客户严重投诉需要赔8万元，客服总监能直接签字放款吗，最后得谁点头？",
+      "history": [],
+      "ground_truth": "不能。L3级客服总监的授权赔偿上限为50,000元RMB，超过50,000元（如80,000元）的赔偿必须经CEO批准。",
+      "expected_sources": [
+        {
+          "source_file": "06_CS_客户服务与售后支持SOP.md",
+          "section": "2. 客户退款与赔偿授权限额"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "single_turn",
+        "colloquial",
+        "table_numeric"
+      ]
+    },
+    {
+      "id": "sample_084",
+      "category": "CS",
+      "question": "请汇总对比Critical、Major、Minor三种客服工单的响应时间SLA和解决时间SLA。",
+      "history": [],
+      "ground_truth": "Critical（紧急故障）响应时间SLA<10分钟、解决时间SLA<1小时；Major（重大问题）响应时间SLA<30分钟、解决时间SLA<4小时；Minor（一般咨询）响应时间SLA<2小时、解决时间SLA<24小时。",
+      "expected_sources": [
+        {
+          "source_file": "06_CS_客户服务与售后支持SOP.md",
+          "section": "1. 客服工单分级与 Upgrade 升级矩阵"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "single_turn",
+        "table_numeric"
+      ]
+    },
+    {
+      "id": "sample_085",
+      "category": "CS",
+      "question": "客服Critical工单多少分钟未解决会升级到L3研发架构师与产品总监？如果内部同时触发了IT P0灾难级故障，IT运维的响应与解决SLA分别是多少？",
+      "history": [],
+      "ground_truth": "客服Critical工单在30分钟未解决时会升级至L3研发架构师与产品总监；IT P0（灾难级）故障的响应SLA为<5分钟，解决/恢复SLA为<30分钟。",
+      "expected_sources": [
+        {
+          "source_file": "06_CS_客户服务与售后支持SOP.md",
+          "section": "1. 客服工单分级与 Upgrade 升级矩阵"
+        },
+        {
+          "source_file": "03_IT_运维与资产借用指南.md",
+          "section": "1. IT 故障分级与服务响应 SLA 矩阵"
+        }
+      ],
+      "answerable": true,
+      "tags": [
+        "single_turn",
+        "cross_domain"
+      ]
+    },
+    {
+      "id": "sample_086",
+      "category": "CS",
+      "question": "客户购买年费企业版 SaaS 订阅后提出无理由全额退费，7天冷静期和已使用月份的折旧扣费比例怎么算？",
+      "history": [],
+      "ground_truth": "企业知识库《客户服务与售后支持 SOP》仅规定了客服工单 SLA 与退款赔偿授权限额，未包含 SaaS 订阅 7 天冷静期及已使用月份折旧扣费规则，暂无直接依据。",
+      "expected_sources": [],
+      "answerable": false,
+      "tags": [
+        "single_turn",
+        "refusal",
+        "false_premise"
+      ]
+    },
+    {
+      "id": "sample_087",
+      "category": "Out_Of_Scope",
+      "question": "公司园区每天早上和晚上的员工班车发车时刻表及各站点路线是什么？",
+      "history": [],
+      "ground_truth": "当前企业知识库中未包含员工班车发车时刻表及站点路线信息，暂无直接依据，应予以拒答。",
+      "expected_sources": [],
+      "answerable": false,
+      "tags": [
+        "single_turn",
+        "refusal",
+        "out_of_scope"
+      ]
+    },
+    {
+      "id": "sample_088",
+      "category": "Out_Of_Scope",
+      "question": "咱们公司地下车库每月固定停车位怎么申请，月租收费多少钱？",
+      "history": [],
+      "ground_truth": "当前企业知识库未包含地下车库固定停车位申请流程及月租收费标准，暂无直接依据，应予以拒答。",
+      "expected_sources": [],
+      "answerable": false,
+      "tags": [
+        "single_turn",
+        "colloquial",
+        "refusal",
+        "out_of_scope"
+      ]
+    },
+    {
+      "id": "sample_089",
+      "category": "Out_Of_Scope",
+      "question": "公司员工期权激励的行权价格、归属期（Vesting）安排以及离职后行权窗口是多久？",
+      "history": [],
+      "ground_truth": "企业知识库仅在绩效等级说明中提及S级员工纳入核心人才梯队并发放期权激励，但未规定期权行权价格、归属期（Vesting）及离职后行权窗口，暂无直接依据。",
+      "expected_sources": [],
+      "answerable": false,
+      "tags": [
+        "single_turn",
+        "refusal",
+        "out_of_scope"
+      ]
+    },
+    {
+      "id": "sample_090",
+      "category": "Out_Of_Scope",
+      "question": "员工成功内推一名研发或算法工程师入职并转正后，可以拿到多少元伯乐内推奖金？",
+      "history": [],
+      "ground_truth": "当前企业知识库未包含招聘内部推荐（伯乐奖）奖金金额及发放规则，暂无直接依据，应予以拒答。",
+      "expected_sources": [],
+      "answerable": false,
+      "tags": [
+        "single_turn",
+        "refusal",
+        "out_of_scope"
+      ]
+    },
+    {
+      "id": "sample_091",
+      "category": "Out_Of_Scope",
+      "question": "公司对核心技术人员离职后的竞业限制协议期限是几年，每月竞业补偿金按离职前工资的百分之多少发放？",
+      "history": [],
+      "ground_truth": "当前企业知识库未包含离职竞业限制协议期限及竞业补偿金比例的相关制度，暂无直接依据，应予以拒答。",
+      "expected_sources": [],
+      "answerable": false,
+      "tags": [
+        "single_turn",
+        "refusal",
+        "out_of_scope"
+      ]
+    },
+    {
+      "id": "sample_092",
+      "category": "Out_Of_Scope",
+      "question": "公司年度员工大会和春节年会抽奖一等奖及阳光普照奖的具体预算金额是多少？",
+      "history": [],
+      "ground_truth": "当前企业知识库未包含春节年会抽奖奖项设置及预算金额规定，暂无直接依据，应予以拒答。",
+      "expected_sources": [],
+      "answerable": false,
+      "tags": [
+        "single_turn",
+        "refusal",
+        "out_of_scope"
+      ]
+    },
+    {
+      "id": "sample_093",
+      "category": "Out_Of_Scope",
+      "question": "企业数字员工科技有限公司的股票代码、上市交易所以及最新一季度的对外财报营收总额是多少？",
+      "history": [],
+      "ground_truth": "当前企业知识库未记载公司股票代码、上市交易所及对外季度财报营收数据，暂无直接依据，应予以拒答。",
+      "expected_sources": [],
+      "answerable": false,
+      "tags": [
+        "single_turn",
+        "refusal",
+        "out_of_scope"
+      ]
+    },
+    {
+      "id": "sample_094",
+      "category": "Out_Of_Scope",
+      "question": "员工因公赴欧美或日本长期驻外工作时，护照商务签证代办机构和外派安家费补贴标准是什么？",
+      "history": [],
+      "ground_truth": "当前企业知识库未包含出国商务签证代办机构及长期外派安家费补贴标准，暂无直接依据，应予以拒答。",
+      "expected_sources": [],
+      "answerable": false,
+      "tags": [
+        "single_turn",
+        "refusal",
+        "out_of_scope"
+      ]
+    },
+    {
+      "id": "sample_095",
+      "category": "Out_Of_Scope",
+      "question": "公司研发园区食堂早中晚餐的供餐时间和刷卡折扣优惠标准是怎样的？",
+      "history": [],
+      "ground_truth": "当前企业知识库仅提及每日餐补40元与加班夜宵津贴30元，未包含园区食堂早中晚餐供餐时间及刷卡折扣信息，暂无直接依据。",
+      "expected_sources": [],
+      "answerable": false,
+      "tags": [
+        "single_turn",
+        "refusal",
+        "out_of_scope"
+      ]
+    },
+    {
+      "id": "sample_096",
+      "category": "Out_Of_Scope",
+      "question": "女员工生完宝宝返岗后，园区母婴室在哪栋楼几层，每天哺乳假怎么打卡？",
+      "history": [],
+      "ground_truth": "当前企业知识库未包含园区母婴室楼层位置及哺乳假打卡细则，暂无直接依据，应予以拒答。",
+      "expected_sources": [],
+      "answerable": false,
+      "tags": [
+        "single_turn",
+        "colloquial",
+        "refusal",
+        "out_of_scope"
+      ]
+    },
+    {
+      "id": "sample_097",
+      "category": "Out_Of_Scope",
+      "question": "公司办公室消防应急疏散演习每季度安排在几号举行，各楼层安全员名单在哪里查？",
+      "history": [],
+      "ground_truth": "当前企业知识库未包含办公室消防应急疏散演习日程及各楼层安全员名单，暂无直接依据，应予以拒答。",
+      "expected_sources": [],
+      "answerable": false,
+      "tags": [
+        "single_turn",
+        "refusal",
+        "out_of_scope"
+      ]
+    },
+    {
+      "id": "sample_098",
+      "category": "Out_Of_Scope",
+      "question": "公司合作银行的企业商务信用卡额度上限和个人申请免年费条件是什么？",
+      "history": [],
+      "ground_truth": "当前企业知识库仅记录了公司开票开户银行及账号信息，未包含企业商务信用卡额度上限及个人申请免年费条件，暂无直接依据。",
+      "expected_sources": [],
+      "answerable": false,
+      "tags": [
+        "single_turn",
+        "refusal",
+        "out_of_scope"
+      ]
+    },
+    {
+      "id": "sample_099",
+      "category": "Out_Of_Scope",
+      "question": "那公司工会每逢端午和中秋节发放的节日礼盒或购物卡标准是多少钱？",
+      "history": [
+        {
+          "role": "user",
+          "content": "我想问一下员工直系亲属住院或去世有没有慰问金或者丧假政策？"
+        },
+        {
+          "role": "assistant",
+          "content": "《行政与人事规章说明书》中记录了年休假、病假、婚假、产假、陪产假、育儿假与事假，未包含丧假天数及家属住院慰问金的具体规定。"
+        }
+      ],
+      "ground_truth": "当前企业知识库未包含工会端午、中秋节日礼盒或购物卡发放金额标准，暂无直接依据，应予以拒答。",
+      "expected_sources": [],
+      "answerable": false,
+      "tags": [
+        "multi_turn",
+        "coreference",
+        "refusal",
+        "out_of_scope"
+      ]
+    },
+    {
+      "id": "sample_100",
+      "category": "Out_Of_Scope",
+      "question": "那如果年底还是没花完，能申请直接折现发到员工个人工资卡吗，手续费扣几个点？",
+      "history": [
+        {
+          "role": "user",
+          "content": "部门团建费300元/人/月如果当月没用完，可以跨季度累积使用吗？"
+        },
+        {
+          "role": "assistant",
+          "content": "《行政与人事规章说明书》规定团队建设费按300元/人/月标准划拨至各部门团建账户，但制度中未明确未使用的团建费是否支持跨季度结转。"
+        }
+      ],
+      "ground_truth": "当前企业知识库未规定团队建设费年底未花完可折现发放至个人工资卡及相应手续费比例，暂无直接依据，应予以拒答。",
+      "expected_sources": [],
+      "answerable": false,
+      "tags": [
+        "multi_turn",
+        "coreference",
+        "refusal",
+        "false_premise"
+      ]
     }
   ]
 }
