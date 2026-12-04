@@ -14,6 +14,8 @@ from backend.core.llm import get_llm_info
 from backend.core.rbac import RoleEnum, UserPayload, require_role
 from backend.core.runtime_config import (
     LLMProviderType,
+    RerankDeviceType,
+    RerankProviderType,
     get_runtime_config,
     get_sanitized_admin_config,
     reset_runtime_config,
@@ -72,7 +74,52 @@ class AdminConfigUpdateRequest(BaseModel):
         default=None,
         ge=0.0,
         le=1.0,
+        allow_inf_nan=False,
         description="Rerank 语义相关性截断阈值 [0.0, 1.0]",
+    )
+    rerank_provider: Optional[RerankProviderType] = Field(
+        default=None,
+        description="重排引擎模式 (auto / siliconflow / local / lexical_fallback)",
+    )
+    rerank_model: Optional[str] = Field(
+        default=None,
+        min_length=1,
+        max_length=160,
+        description="重排模型标识符 (默认 BAAI/bge-reranker-v2-m3)",
+    )
+    rerank_api_base: Optional[str] = Field(
+        default=None,
+        max_length=300,
+        description="远程重排网关基础 URL (http:// 或 https://)",
+    )
+    rerank_top_k: Optional[int] = Field(
+        default=None,
+        ge=1,
+        le=20,
+        description="重排输出片段数上限 [1, 20]",
+    )
+    rerank_min_score: Optional[float] = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+        allow_inf_nan=False,
+        description="重排相关性最低截断分 [0.0, 1.0] (与 rag_min_score 双向同步)",
+    )
+    rerank_max_chunks_per_doc: Optional[int] = Field(
+        default=None,
+        ge=1,
+        le=16,
+        description="SiliconFlow 长文档重排每篇最多切分块数 [1, 16]",
+    )
+    rerank_overlap_tokens: Optional[int] = Field(
+        default=None,
+        ge=0,
+        le=512,
+        description="SiliconFlow 长文档重排相邻块重叠 Token 数 [0, 512]",
+    )
+    rerank_local_device: Optional[RerankDeviceType] = Field(
+        default=None,
+        description="本地重排推理设备 (auto / cuda / cpu)",
     )
     system_prompt_instruction: Optional[str] = Field(
         default=None,
@@ -137,8 +184,17 @@ class AdminConfigUpdateRequest(BaseModel):
         default=False,
         description="设为 true 时显式清空内存中已配置的外部 API Key",
     )
+    rerank_api_key: Optional[str] = Field(
+        default=None,
+        max_length=300,
+        description="可选：仅写入的重排网关 API Key（空字符串或含掩码将保留原密钥）",
+    )
+    clear_rerank_api_key: bool = Field(
+        default=False,
+        description="设为 true 时显式清空内存中已配置的重排网关 API Key",
+    )
 
-    @field_validator("llm_api_base")
+    @field_validator("llm_api_base", "rerank_api_base")
     @classmethod
     def validate_api_base(cls, value: Optional[str]) -> Optional[str]:
         if value is None:
@@ -147,7 +203,7 @@ class AdminConfigUpdateRequest(BaseModel):
         if not cleaned:
             return ""
         if not (cleaned.startswith("http://") or cleaned.startswith("https://")):
-            raise ValueError("LLM_API_BASE 必须以 http:// 或 https:// 开头")
+            raise ValueError("API_BASE 必须以 http:// 或 https:// 开头")
         return cleaned.rstrip("/")
 
 
@@ -212,11 +268,13 @@ async def update_admin_runtime_config(
 ):
     """Validates and hot-applies whitelisted LLM & LangGraph node settings for Admins only."""
     raw_updates: Dict[str, Any] = body.model_dump(
-        exclude={"llm_api_key", "clear_api_key"},
+        exclude={"llm_api_key", "clear_api_key", "rerank_api_key", "clear_rerank_api_key"},
         exclude_unset=True,
     )
     if "llm_api_base" in raw_updates and raw_updates["llm_api_base"] == "":
         raw_updates["llm_api_base"] = None
+    if "rerank_api_base" in raw_updates and raw_updates["rerank_api_base"] == "":
+        raw_updates["rerank_api_base"] = None
 
     try:
         update_runtime_config(
@@ -224,6 +282,8 @@ async def update_admin_runtime_config(
             updated_by=current_user.username,
             llm_api_key=body.llm_api_key,
             clear_api_key=body.clear_api_key,
+            rerank_api_key=body.rerank_api_key,
+            clear_rerank_api_key=body.clear_rerank_api_key,
         )
     except (ValidationError, ValueError) as exc:
         raise AppException(message=f"参数校验失败: {exc}", code=400) from exc

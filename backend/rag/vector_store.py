@@ -1,9 +1,12 @@
 """Qdrant Vector Database Connection Manager & RBAC Security Filter Engine."""
 
+import gc
 import hashlib
 import logging
 import math
 from pathlib import Path
+import shutil
+import time
 from typing import Any, Dict, List, Optional, Sequence
 import uuid
 
@@ -16,6 +19,7 @@ from qdrant_client.http.models import (
     Filter,
     MatchAny,
     MatchValue,
+    PointIdsList,
     PointStruct,
     Range,
     VectorParams,
@@ -23,10 +27,13 @@ from qdrant_client.http.models import (
 
 from backend.core.config import settings
 from backend.rag.embeddings import (
+    get_active_embedding_dimension,
     get_embedding,
-    get_embeddings_batch,
+    get_embedding_engine,
     get_embedding_engine_info,
+    get_embeddings_batch,
 )
+from backend.rag.splitter import CHUNKING_VERSION
 
 logger = logging.getLogger(__name__)
 
@@ -156,6 +163,225 @@ def get_qdrant_client(
     return _global_qdrant_client
 
 
+def _safe_embedding_engine_info() -> Dict[str, Any]:
+    """Fetches embedding engine diagnostics without crashing monitoring endpoints if unconfigured."""
+    try:
+        return get_embedding_engine_info()
+    except Exception as exc:
+        return {
+            "provider": settings.EMBEDDING_PROVIDER,
+            "model": settings.EMBEDDING_MODEL,
+            "dimension": settings.EMBEDDING_DIMENSION,
+            "fingerprint": None,
+            "status": "unavailable",
+            "error": str(exc),
+        }
+
+
+def _extract_collection_vector_size(client: QdrantClient, collection_name: str) -> Optional[int]:
+    """Reads vector dimension from an existing Qdrant collection configuration."""
+    try:
+        col_info = client.get_collection(collection_name=collection_name)
+        vectors_cfg = getattr(getattr(getattr(col_info, "config", None), "params", None), "vectors", None)
+        if vectors_cfg is None:
+            return None
+        if hasattr(vectors_cfg, "size") and getattr(vectors_cfg, "size") is not None:
+            return int(vectors_cfg.size)
+        if isinstance(vectors_cfg, dict) and vectors_cfg:
+            first_cfg = next(iter(vectors_cfg.values()))
+            if hasattr(first_cfg, "size") and getattr(first_cfg, "size") is not None:
+                return int(first_cfg.size)
+            if isinstance(first_cfg, dict) and first_cfg.get("size") is not None:
+                return int(first_cfg["size"])
+    except Exception:
+        return None
+    return None
+
+
+def _close_and_delete_collection(client: QdrantClient, collection_name: str) -> None:
+    """Deletes a Qdrant collection and ensures Windows SQLite locks in QdrantLocal are released."""
+    local_impl = getattr(client, "_client", None)
+    col_path_str: Optional[str] = None
+    if local_impl is not None and hasattr(local_impl, "collections"):
+        col_obj = local_impl.collections.get(collection_name)
+        if col_obj is not None and hasattr(col_obj, "close"):
+            try:
+                col_obj.close()
+            except Exception:
+                pass
+        if hasattr(local_impl, "_collection_path"):
+            try:
+                raw_path = local_impl._collection_path(collection_name)
+                if raw_path is not None:
+                    col_path_str = str(raw_path)
+            except Exception:
+                col_path_str = None
+
+    client.delete_collection(collection_name=collection_name)
+    gc.collect()
+
+    if col_path_str:
+        col_dir = Path(col_path_str)
+        if col_dir.exists():
+            for attempt in range(5):
+                try:
+                    shutil.rmtree(col_dir)
+                    break
+                except PermissionError:
+                    gc.collect()
+                    time.sleep(0.05 * (attempt + 1))
+            if col_dir.exists():
+                shutil.rmtree(col_dir, ignore_errors=True)
+
+
+def _scroll_sample_payload(client: QdrantClient, collection_name: str) -> Dict[str, Any]:
+    """Inspects 1 stored point payload from Qdrant without fetching vectors."""
+    try:
+        res = client.scroll(
+            collection_name=collection_name,
+            limit=1,
+            with_payload=True,
+            with_vectors=False,
+        )
+        points = res[0] if isinstance(res, tuple) else getattr(res, "points", res)
+        if not points:
+            return {}
+        payload = getattr(points[0], "payload", None) or {}
+        return dict(payload) if isinstance(payload, dict) else {}
+    except Exception:
+        return {}
+
+
+def _extract_collection_fingerprint(client: QdrantClient, collection_name: str) -> Optional[str]:
+    """Inspects 1 stored point payload to determine the embedding fingerprint of indexed vectors."""
+    fp = _scroll_sample_payload(client, collection_name).get("embedding_fingerprint")
+    return str(fp) if fp else None
+
+
+def _extract_collection_chunking_version(client: QdrantClient, collection_name: str) -> Optional[str]:
+    """Inspects 1 stored point payload to determine the chunking_version of indexed vectors."""
+    ver = _scroll_sample_payload(client, collection_name).get("chunking_version")
+    return str(ver) if ver else None
+
+
+def ensure_collection_aligned(
+    collection_name: str = settings.QDRANT_COLLECTION,
+    client: Optional[QdrantClient] = None,
+    expected_dim: Optional[int] = None,
+    expected_fingerprint: Optional[str] = None,
+    expected_chunking_version: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Ensures Qdrant collection exists and aligns with embedding dimension, fingerprint & chunking_version.
+
+    Rebuilds (delete + recreate) the collection whenever:
+    1. Existing `vector_size` differs from target embedding dimension.
+    2. Indexed points carry a different `embedding_fingerprint` (or lack it when neural engine is active).
+    3. `expected_chunking_version` is specified and indexed points have a different or missing `chunking_version`.
+    """
+    if client is None:
+        client = get_qdrant_client()
+
+    engine = None
+    if expected_dim is None or expected_fingerprint is None:
+        try:
+            engine = get_embedding_engine()
+        except Exception:
+            if expected_dim is None:
+                raise
+
+    target_dim = int(expected_dim if expected_dim is not None else engine.dimension)  # type: ignore[union-attr]
+    target_fp: Optional[str] = expected_fingerprint
+    if target_fp is None and engine is not None and int(engine.dimension) == target_dim:
+        target_fp = engine.fingerprint
+    active_provider = (
+        engine.provider_name
+        if engine is not None
+        else (target_fp.split(":", 1)[0] if target_fp and ":" in target_fp else "custom")
+    )
+
+    col_names = [c.name for c in client.get_collections().collections]
+    if collection_name not in col_names:
+        client.create_collection(
+            collection_name=collection_name,
+            vectors_config=VectorParams(size=target_dim, distance=Distance.COSINE),
+        )
+        return {
+            "collection_name": collection_name,
+            "aligned": True,
+            "rebuilt": False,
+            "created": True,
+            "reason": "created",
+            "vector_size": target_dim,
+            "embedding_fingerprint": target_fp,
+            "chunking_version": expected_chunking_version,
+            "points_count": 0,
+        }
+
+    try:
+        points_count = int(client.count(collection_name=collection_name).count or 0)
+    except Exception:
+        points_count = 0
+
+    existing_size = _extract_collection_vector_size(client, collection_name)
+    existing_fp = _extract_collection_fingerprint(client, collection_name) if points_count > 0 else None
+    existing_chunk_ver = (
+        _extract_collection_chunking_version(client, collection_name) if points_count > 0 else None
+    )
+
+    mismatch_reason: Optional[str] = None
+    if existing_size is not None and int(existing_size) != target_dim:
+        mismatch_reason = f"dimension_mismatch:{existing_size}->{target_dim}"
+    elif points_count > 0 and target_fp is not None:
+        if existing_fp is None and active_provider != "local_semantic":
+            mismatch_reason = f"legacy_pseudo_vectors->{target_fp}"
+        elif existing_fp is not None and existing_fp != target_fp:
+            mismatch_reason = f"fingerprint_mismatch:{existing_fp}->{target_fp}"
+
+    if mismatch_reason is None and points_count > 0 and expected_chunking_version is not None:
+        if existing_chunk_ver != expected_chunking_version:
+            mismatch_reason = (
+                f"chunking_version_mismatch:{existing_chunk_ver or 'legacy'}->{expected_chunking_version}"
+            )
+
+    if mismatch_reason:
+        logger.warning(
+            "[Qdrant] Rebuilding collection '%s' due to %s",
+            collection_name,
+            mismatch_reason,
+        )
+        _close_and_delete_collection(client, collection_name)
+        client.create_collection(
+            collection_name=collection_name,
+            vectors_config=VectorParams(size=target_dim, distance=Distance.COSINE),
+        )
+        return {
+            "collection_name": collection_name,
+            "aligned": True,
+            "rebuilt": True,
+            "created": False,
+            "reason": mismatch_reason,
+            "previous_vector_size": existing_size,
+            "previous_fingerprint": existing_fp,
+            "previous_chunking_version": existing_chunk_ver,
+            "vector_size": target_dim,
+            "embedding_fingerprint": target_fp,
+            "chunking_version": expected_chunking_version,
+            "points_count": 0,
+        }
+
+    return {
+        "collection_name": collection_name,
+        "aligned": True,
+        "rebuilt": False,
+        "created": False,
+        "reason": "aligned",
+        "vector_size": existing_size or target_dim,
+        "embedding_fingerprint": existing_fp or target_fp,
+        "chunking_version": existing_chunk_ver or expected_chunking_version,
+        "points_count": points_count,
+    }
+
+
 def get_qdrant_info(client: Optional[QdrantClient] = None) -> Dict[str, Any]:
     """Returns comprehensive diagnostic telemetry for the Qdrant vector database."""
     global _global_qdrant_mode
@@ -165,6 +391,8 @@ def get_qdrant_info(client: Optional[QdrantClient] = None) -> Dict[str, Any]:
 
     mode = _global_qdrant_mode if client == _global_qdrant_client else "custom_instance"
     storage_loc = settings.QDRANT_STORAGE_PATH if mode == "local_storage" else f"{settings.QDRANT_HOST}:{settings.QDRANT_PORT}"
+    emb_info = _safe_embedding_engine_info()
+    fallback_dim = emb_info.get("dimension") or settings.EMBEDDING_DIMENSION or 512
 
     try:
         col_res = client.get_collections()
@@ -172,7 +400,9 @@ def get_qdrant_info(client: Optional[QdrantClient] = None) -> Dict[str, Any]:
         target_col = settings.QDRANT_COLLECTION
 
         points_count = 0
-        vector_size = settings.EMBEDDING_DIMENSION
+        vector_size = fallback_dim
+        collection_fp: Optional[str] = None
+        collection_chunking_ver: Optional[str] = None
 
         if target_col in col_names:
             try:
@@ -181,14 +411,20 @@ def get_qdrant_info(client: Optional[QdrantClient] = None) -> Dict[str, Any]:
             except Exception:
                 points_count = 0
 
-            try:
-                col_info = client.get_collection(collection_name=target_col)
-                if hasattr(col_info.config.params, "vectors"):
-                    vectors_cfg = col_info.config.params.vectors
-                    if hasattr(vectors_cfg, "size"):
-                        vector_size = vectors_cfg.size
-            except Exception:
-                pass
+            detected_size = _extract_collection_vector_size(client, target_col)
+            if detected_size is not None:
+                vector_size = detected_size
+            if points_count > 0:
+                collection_fp = _extract_collection_fingerprint(client, target_col)
+                collection_chunking_ver = _extract_collection_chunking_version(client, target_col)
+
+        active_dim = emb_info.get("dimension")
+        active_fp = emb_info.get("fingerprint")
+        aligned = (
+            target_col in col_names
+            and (active_dim is None or int(vector_size) == int(active_dim))
+            and (points_count == 0 or active_fp is None or collection_fp == active_fp)
+        )
 
         return {
             "status": "healthy",
@@ -199,7 +435,11 @@ def get_qdrant_info(client: Optional[QdrantClient] = None) -> Dict[str, Any]:
             "collection_exists": target_col in col_names,
             "points_count": points_count,
             "vector_size": vector_size,
-            "embedding_engine": get_embedding_engine_info(),
+            "embedding_fingerprint": collection_fp,
+            "chunking_version": collection_chunking_ver,
+            "expected_chunking_version": CHUNKING_VERSION,
+            "dimension_aligned": aligned,
+            "embedding_engine": emb_info,
         }
     except Exception as exc:
         return {
@@ -210,32 +450,168 @@ def get_qdrant_info(client: Optional[QdrantClient] = None) -> Dict[str, Any]:
             "collection_name": settings.QDRANT_COLLECTION,
             "collection_exists": False,
             "points_count": 0,
-            "vector_size": settings.EMBEDDING_DIMENSION,
-            "embedding_engine": get_embedding_engine_info(),
+            "vector_size": fallback_dim,
+            "embedding_fingerprint": None,
+            "chunking_version": None,
+            "expected_chunking_version": CHUNKING_VERSION,
+            "dimension_aligned": False,
+            "embedding_engine": emb_info,
         }
 
 
 def init_qdrant_collection(
     collection_name: str = settings.QDRANT_COLLECTION,
-    vector_size: int = 1024,
+    vector_size: Optional[int] = None,
     client: Optional[QdrantClient] = None,
 ) -> bool:
-    """Ensures Qdrant collection exists with Cosine similarity configuration."""
+    """Ensures Qdrant collection exists and matches vector_size (rebuilding on mismatch)."""
     if client is None:
         client = get_qdrant_client()
 
     try:
-        collections = client.get_collections().collections
-        collection_names = [c.name for c in collections]
-
-        if collection_name not in collection_names:
-            client.create_collection(
-                collection_name=collection_name,
-                vectors_config=VectorParams(size=vector_size, distance=Distance.COSINE),
-            )
+        ensure_collection_aligned(
+            collection_name=collection_name,
+            client=client,
+            expected_dim=vector_size,
+        )
         return True
     except Exception:
         return False
+
+
+def _derive_source_file(meta: Dict[str, Any]) -> str:
+    raw = meta.get("source_file") or meta.get("filename") or meta.get("source") or ""
+    text = str(raw).strip()
+    if not text:
+        return "unknown_doc"
+    return Path(text).name or text
+
+
+def _compute_point_id(doc: Document) -> str:
+    """Computes a deterministic UUID5 point_id for a Document chunk."""
+    meta = getattr(doc, "metadata", None) or {}
+    source_file = _derive_source_file(meta)
+    source_key = meta.get("source") or meta.get("filename") or source_file
+    chunk_idx = meta.get("chunk_index", 0)
+    content_hash = hashlib.md5((doc.page_content or "").encode("utf-8")).hexdigest()
+    parent_id = meta.get("parent_id")
+    if parent_id:
+        unique_seed = f"{source_key}__{parent_id}__chunk_{chunk_idx}__{content_hash}"
+    else:
+        unique_seed = f"{source_key}__chunk_{chunk_idx}__{content_hash}"
+    return str(uuid.uuid5(uuid.NAMESPACE_DNS, unique_seed))
+
+
+def delete_documents_by_filename(
+    filename: str,
+    collection_name: str = settings.QDRANT_COLLECTION,
+    client: Optional[QdrantClient] = None,
+) -> int:
+    """Deletes all Qdrant points belonging to a given source filename to prevent ghost chunks."""
+    clean_name = Path(str(filename or "")).name.strip()
+    if not clean_name:
+        return 0
+    if client is None:
+        client = get_qdrant_client()
+
+    try:
+        col_names = [c.name for c in client.get_collections().collections]
+    except Exception:
+        return 0
+    if collection_name not in col_names:
+        return 0
+
+    flt = Filter(
+        should=[
+            FieldCondition(key="source_file", match=MatchValue(value=clean_name)),
+            FieldCondition(key="filename", match=MatchValue(value=clean_name)),
+        ]
+    )
+    ids_to_delete: List[Any] = []
+    offset: Any = None
+    while True:
+        res = client.scroll(
+            collection_name=collection_name,
+            scroll_filter=flt,
+            limit=500,
+            offset=offset,
+            with_payload=False,
+            with_vectors=False,
+        )
+        points = res[0] if isinstance(res, tuple) else getattr(res, "points", res)
+        next_offset = res[1] if isinstance(res, tuple) and len(res) > 1 else getattr(res, "next_page_offset", None)
+        if not points:
+            break
+        ids_to_delete.extend(p.id for p in points if getattr(p, "id", None) is not None)
+        if next_offset is None:
+            break
+        offset = next_offset
+
+    if not ids_to_delete:
+        return 0
+
+    for start in range(0, len(ids_to_delete), 500):
+        batch = ids_to_delete[start : start + 500]
+        client.delete(
+            collection_name=collection_name,
+            points_selector=PointIdsList(points=batch),
+        )
+    return len(ids_to_delete)
+
+
+def reconcile_collection_with_docs(
+    docs: List[Document],
+    collection_name: str = settings.QDRANT_COLLECTION,
+    client: Optional[QdrantClient] = None,
+) -> Dict[str, Any]:
+    """Reconciles Qdrant point IDs with an authoritative chunk list (1:1 Qdrant <-> BM25 parity)."""
+    if client is None:
+        client = get_qdrant_client()
+
+    expected_map: Dict[str, Document] = {_compute_point_id(doc): doc for doc in docs}
+
+    col_names = [c.name for c in client.get_collections().collections]
+    if collection_name not in col_names:
+        upserted = upsert_documents(list(expected_map.values()), collection_name=collection_name, client=client)
+        return {"deleted": 0, "upserted": upserted, "expected": len(expected_map)}
+
+    existing_id_objs: Dict[str, Any] = {}
+    offset: Any = None
+    while True:
+        res = client.scroll(
+            collection_name=collection_name,
+            limit=1000,
+            offset=offset,
+            with_payload=False,
+            with_vectors=False,
+        )
+        points = res[0] if isinstance(res, tuple) else getattr(res, "points", res)
+        next_offset = res[1] if isinstance(res, tuple) and len(res) > 1 else getattr(res, "next_page_offset", None)
+        if not points:
+            break
+        for p in points:
+            pid = getattr(p, "id", None)
+            if pid is not None:
+                existing_id_objs[str(pid)] = pid
+        if next_offset is None:
+            break
+        offset = next_offset
+
+    stale_ids = [raw_id for pid_str, raw_id in existing_id_objs.items() if pid_str not in expected_map]
+    missing_docs = [doc for pid, doc in expected_map.items() if pid not in existing_id_objs]
+
+    if stale_ids:
+        for start in range(0, len(stale_ids), 500):
+            client.delete(
+                collection_name=collection_name,
+                points_selector=PointIdsList(points=stale_ids[start : start + 500]),
+            )
+
+    upserted = 0
+    if missing_docs:
+        upserted = upsert_documents(missing_docs, collection_name=collection_name, client=client)
+
+    return {"deleted": len(stale_ids), "upserted": upserted, "expected": len(expected_map)}
 
 
 def upsert_documents(
@@ -244,9 +620,9 @@ def upsert_documents(
     client: Optional[QdrantClient] = None,
     default_security: Optional[DocumentSecurity] = None,
 ) -> int:
-    """Upserts a batch of Document objects into Qdrant collection with embeddings
+    """Upserts a batch of Document objects into Qdrant collection with real embeddings
 
-    and enforces RBAC security metadata.
+    and enforces RBAC + citation + Parent-Child tracking metadata.
     """
     if not docs:
         return 0
@@ -254,8 +630,15 @@ def upsert_documents(
     if client is None:
         client = get_qdrant_client()
 
-    dim = settings.EMBEDDING_DIMENSION
-    init_qdrant_collection(collection_name=collection_name, vector_size=dim, client=client)
+    engine = get_embedding_engine()
+    dim = engine.dimension
+    fp = engine.fingerprint
+    ensure_collection_aligned(
+        collection_name=collection_name,
+        client=client,
+        expected_dim=dim,
+        expected_fingerprint=fp,
+    )
 
     sec = default_security or DocumentSecurity()
     texts = [d.page_content for d in docs]
@@ -273,12 +656,20 @@ def upsert_documents(
         if "security_clearance_level" not in meta:
             meta["security_clearance_level"] = sec.security_clearance_level
 
-        # Deterministic UUID5 based on source, chunk_index, and content hash for idempotent upserts
-        source_key = meta.get("source") or meta.get("filename") or "doc"
+        # Deterministic UUID5 & traceable citation metadata
+        source_file = _derive_source_file(meta)
+        section_path = str(meta.get("section_path") or meta.get("section_header") or "").strip()
         chunk_idx = meta.get("chunk_index", 0)
         content_hash = hashlib.md5(doc.page_content.encode("utf-8")).hexdigest()
-        unique_seed = f"{source_key}__chunk_{chunk_idx}__{content_hash}"
-        point_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, unique_seed))
+        point_id = _compute_point_id(doc)
+        chunk_id = str(meta.get("chunk_id") or f"{source_file}#chunk_{chunk_idx}_{content_hash[:8]}")
+
+        meta["source_file"] = source_file
+        if section_path:
+            meta["section_path"] = section_path
+        meta["chunk_id"] = chunk_id
+        meta["point_id"] = point_id
+        meta["embedding_fingerprint"] = fp
 
         payload: Dict[str, Any] = {
             "page_content": doc.page_content,
@@ -342,10 +733,10 @@ def search_similar_documents(
     if client is None:
         client = get_qdrant_client()
 
-    dim = settings.EMBEDDING_DIMENSION
     if query_vector_override is not None:
         query_vector = list(query_vector_override)
     else:
+        dim = get_active_embedding_dimension()
         query_vector = get_embedding(query, dim=dim)
         if hyde_query and hyde_query.strip():
             hyde_vector = get_embedding(hyde_query.strip(), dim=dim)
@@ -381,7 +772,18 @@ def search_similar_documents(
         payload = hit.payload or {}
         content = payload.get("page_content", "")
         meta = {k: v for k, v in payload.items() if k != "page_content"}
-        meta["score"] = getattr(hit, "score", 0.0)
+        meta["score"] = float(getattr(hit, "score", 0.0) or 0.0)
+        hit_id = getattr(hit, "id", None)
+        if hit_id is not None and not meta.get("point_id"):
+            meta["point_id"] = str(hit_id)
+        if not meta.get("source_file"):
+            meta["source_file"] = _derive_source_file(meta)
+        if not meta.get("section_path") and meta.get("section_header"):
+            meta["section_path"] = str(meta["section_header"])
+        if not meta.get("chunk_id"):
+            c_idx = meta.get("chunk_index", 0)
+            c_hash = hashlib.md5(content.encode("utf-8")).hexdigest()[:8]
+            meta["chunk_id"] = f"{meta['source_file']}#chunk_{c_idx}_{c_hash}"
         results.append(Document(page_content=content, metadata=meta))
 
     return results

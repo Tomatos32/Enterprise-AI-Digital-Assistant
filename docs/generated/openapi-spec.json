@@ -2790,6 +2790,124 @@
             "title": "Rag Min Score",
             "description": "Rerank 语义相关性截断阈值 [0.0, 1.0]"
           },
+          "rerank_provider": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "auto",
+                  "siliconflow",
+                  "local",
+                  "lexical_fallback"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rerank Provider",
+            "description": "重排引擎模式 (auto / siliconflow / local / lexical_fallback)"
+          },
+          "rerank_model": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rerank Model",
+            "description": "重排模型标识符 (默认 BAAI/bge-reranker-v2-m3)"
+          },
+          "rerank_api_base": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rerank Api Base",
+            "description": "远程重排网关基础 URL (http:// 或 https://)"
+          },
+          "rerank_top_k": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 20.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rerank Top K",
+            "description": "重排输出片段数上限 [1, 20]"
+          },
+          "rerank_min_score": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rerank Min Score",
+            "description": "重排相关性最低截断分 [0.0, 1.0] (与 rag_min_score 双向同步)"
+          },
+          "rerank_max_chunks_per_doc": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 16.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rerank Max Chunks Per Doc",
+            "description": "SiliconFlow 长文档重排每篇最多切分块数 [1, 16]"
+          },
+          "rerank_overlap_tokens": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 512.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rerank Overlap Tokens",
+            "description": "SiliconFlow 长文档重排相邻块重叠 Token 数 [0, 512]"
+          },
+          "rerank_local_device": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "auto",
+                  "cuda",
+                  "cpu"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rerank Local Device",
+            "description": "本地重排推理设备 (auto / cuda / cpu)"
+          },
           "system_prompt_instruction": {
             "anyOf": [
               {
@@ -2936,6 +3054,25 @@
             "type": "boolean",
             "title": "Clear Api Key",
             "description": "设为 true 时显式清空内存中已配置的外部 API Key",
+            "default": false
+          },
+          "rerank_api_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rerank Api Key",
+            "description": "可选：仅写入的重排网关 API Key（空字符串或含掩码将保留原密钥）"
+          },
+          "clear_rerank_api_key": {
+            "type": "boolean",
+            "title": "Clear Rerank Api Key",
+            "description": "设为 true 时显式清空内存中已配置的重排网关 API Key",
             "default": false
           }
         },

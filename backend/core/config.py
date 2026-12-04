@@ -1,6 +1,7 @@
 """Application Configuration Center powered by Pydantic BaseSettings."""
 
 from typing import Optional
+from urllib.parse import quote_plus
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -20,6 +21,10 @@ class Settings(BaseSettings):
     MYSQL_PASSWORD: str = "rootpassword"
     MYSQL_DB: str = "enterprise_ai"
 
+    # Explicit Testing Isolation Config (set TESTING=1 in pytest; never silent fallback)
+    TESTING: bool = False
+    TEST_DATABASE_URL: Optional[str] = None
+
     # Redis Config
     REDIS_HOST: str = "localhost"
     REDIS_PORT: int = 6379
@@ -32,11 +37,25 @@ class Settings(BaseSettings):
     QDRANT_STORAGE_PATH: str = "backend/data/qdrant_storage"
 
     # Embedding Vector Engine Config
-    EMBEDDING_PROVIDER: str = "auto"  # 'auto', 'fastembed', 'openai', 'local_semantic'
+    EMBEDDING_PROVIDER: str = "auto"  # 'auto', 'fastembed', 'openai', 'openai_compatible', 'siliconflow', 'local_semantic'
     EMBEDDING_MODEL: str = "BAAI/bge-small-zh-v1.5"
-    EMBEDDING_DIMENSION: int = 1024
+    EMBEDDING_DIMENSION: Optional[int] = None  # None = auto-detect native model dimension (e.g., 512 or 1024)
     EMBEDDING_API_BASE: Optional[str] = None
     EMBEDDING_API_KEY: Optional[str] = None
+    EMBEDDING_TIMEOUT: float = 15.0
+
+    # Cross-Encoder Reranker Config (Dual-Mode: SiliconFlow API + Local CUDA FP16/ONNX)
+    RERANK_PROVIDER: str = "auto"  # 'auto', 'siliconflow', 'local', 'lexical_fallback'
+    RERANK_MODEL: str = "BAAI/bge-reranker-v2-m3"
+    RERANK_API_BASE: Optional[str] = None  # Defaults to https://api.siliconflow.cn/v1 when using siliconflow
+    RERANK_API_KEY: Optional[str] = None
+    RERANK_TOP_K: int = 5
+    RERANK_MIN_SCORE: float = 0.16
+    RERANK_MAX_CHUNKS_PER_DOC: int = 4
+    RERANK_OVERLAP_TOKENS: int = 80
+    RERANK_LOCAL_DEVICE: str = "auto"  # 'auto', 'cuda', 'cpu'
+    RERANK_LOCAL_FP16: bool = True
+    RERANK_TIMEOUT: float = 10.0
 
     # LLM & Chat Model Config (OpenAI-compatible: DeepSeek, Qwen, SiliconFlow, Ollama, vLLM)
     LLM_PROVIDER: str = "auto"  # 'auto', 'openai', 'deepseek', 'vllm', 'ollama', 'local_fallback'
@@ -82,14 +101,19 @@ class Settings(BaseSettings):
     DIFY_API_KEY: Optional[str] = None
     N8N_WEBHOOK_URL: Optional[str] = None
 
-    # Database URL override (e.g. for SQLite demo / testing)
+    # Database URL override (e.g. for explicit custom SQLAlchemy URL)
     DATABASE_URL: Optional[str] = None
 
     @property
     def SQLALCHEMY_DATABASE_URI(self) -> str:
         if self.DATABASE_URL:
             return self.DATABASE_URL
-        return f"mysql+pymysql://{self.MYSQL_USER}:{self.MYSQL_PASSWORD}@{self.MYSQL_SERVER}:{self.MYSQL_PORT}/{self.MYSQL_DB}"
+        encoded_user = quote_plus(self.MYSQL_USER)
+        encoded_password = quote_plus(self.MYSQL_PASSWORD)
+        return (
+            f"mysql+pymysql://{encoded_user}:{encoded_password}"
+            f"@{self.MYSQL_SERVER}:{self.MYSQL_PORT}/{self.MYSQL_DB}?charset=utf8mb4"
+        )
 
     @property
     def REDIS_URL(self) -> str:

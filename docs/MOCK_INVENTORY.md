@@ -2,8 +2,8 @@
 # Global Asset Inventory & Feasible Realization Specification
 
 > **文档性质**：面向用户视角的真实化落地、可及性边界与 Mock 割接规范  
-> **版本定义**：V2.5 (V2.0 真实化割接规范 + Sprint R-05 ~ R-07 / Issue-0056~0067 全仓 Mock 与多部门演示数据登记台账)  
-> **最后维护**：2026-12-02  
+> **版本定义**：V2.7 (V2.0 真实化割接规范 + Sprint R-05 ~ P-01 / Issue-0056~0069 全仓 Mock、多部门演示数据、MySQL 8.4/Alembic 与真 Embedding/Reranker 核销台账)  
+> **最后维护**：2026-12-03  
 
 ---
 
@@ -177,7 +177,7 @@ WECOM_WEBHOOK_URL=
 
 ## 6. Sprint R-05 / Issue-0056 全仓 Mock 与演示数据登记台账 (Complete Mock & Demo Registry)
 
-为确保项目内所有内存模拟数据、演示身份、离线降级桩及静态展示数据集**100% 登记在案、可审计、可按环境开关隔离**，特建立本全仓台账（最后审计基线：`2026-12-02` / `Issue-0067`）。
+为确保项目内所有内存模拟数据、演示身份、离线降级桩及静态展示数据集**100% 登记在案、可审计、可按环境开关隔离**，特建立本全仓台账（最后审计基线：`2026-12-03` / `Issue-0068`）。
 
 ### 6.1 认证与角色切换演示资产（Issue-0056 ~ Issue-0067）
 
@@ -195,7 +195,7 @@ WECOM_WEBHOOK_URL=
 
 | 模块分类 | 资产 / 函数名 | 代码物理位置 | 模拟行为说明 | 控制开关 / 真实化状态 |
 | :--- | :--- | :--- | :--- | :--- |
-| **数据库种子** | `DEFAULT_USERS`, `DEFAULT_INVENTORY` | `backend/db/seed.py` | 10 名预设员工（保留 `EMP-1001`~`EMP-1005` 并新增 `EMP-1006`~`EMP-1010` 与 9 账号体系对齐）与 5 类 IT 资产库存（`DEV-001`~`DEV-005`），先调用 `ensure_schema_columns()` 升级表列再按 `employee_id`/`item_id` 幂等补齐。 | 由 `seed_initial_data(db)` 幂等初始化。 |
+| **数据库种子与迁移基座** | `DEFAULT_USERS`, `DEFAULT_INVENTORY`, `init_db.py` | `backend/db/seed.py`, `backend/db/session.py`, `backend/scripts/init_db.py`, `alembic.ini`, `backend/migrations/` | 10 名预设员工（`EMP-1001`~`EMP-1010` 与 9 账号体系对齐）与 5 类 IT 资产库存（`DEV-001`~`DEV-005`）；DDL 升级已由 `ensure_schema_columns()` 迁移至标准 Alembic（`alembic upgrade head`），并移除 `backend/core/database.py` 与非测试静默回退 `enterprise_ai_demo.db`。 | 由 `backend/scripts/init_db.py` 与 `seed_initial_data(db)` 在 MySQL 8.4 (`utf8mb4`) 中幂等初始化；pytest 通过 `TESTING=1` (`backend/tests/conftest.py`) 隔离。 |
 | **系统适配器模拟桩** | `MockHRAdapter`, `MockERPAdapter`, `MockOAAdapter`, `MOCK_EMPLOYEES_DATA`, `MOCK_INVENTORY_DATA`, `SLA_METRICS` | `backend/adapters/mock_impl.py`, `backend/core/departments.py` | 读写本地数据库（异常时回退内存样例）；`MockOAAdapter.create_ticket()` 支持六大规范部门归一化（`IT`/`HR`/`PROCUREMENT`/`FINANCE`/`SECURITY`/`CS`）、8 类 `ticket_type`、`requires_approval` 自动判定初始状态（`PENDING_APPROVAL` / `OPEN`）、申请人归属绑定与初始 `workflow_logs` 落库；`send_email()` 返回 `Mock Mail Relay` 模拟投递回执 (`MSG-EML-*`)。 | 由 `backend/adapters/factory.py` 根据 `settings.USE_MOCK_SYSTEMS` 切换 Mock / `Production*Adapter`，与 `/api/v1/tickets` 闭环工作台持久化打通。 |
 | **Mock REST 路由** | `hr_mock`, `erp_mock`, `oa_mock` | `backend/api/v1/mock/{hr,erp,oa}_mock.py` | 暴露 `/api/v1/mock/{hr,erp,oa}/*` 供本地测试与独立演示调用；`POST /api/v1/mock/oa/tickets` 对齐六大部门、8 类工单、`requires_approval`、`applicant_*` 与 `workflow_logs` 落库（与真实 `/api/v1/tickets` 共用 `resolve_ticket_creation_fields`）。 | 个人/本地演练保留标准化模拟桩（对应表 2 #08~#11）。 |
 | **邮件发送工具** | `send_email()` | `backend/tools/impl/email_tools.py` | 校验邮箱格式后本地模拟生成 `MSG-EML-*` 发送回执，不连接外部 SMTP 服务器。 | 仅用于工具链调用演示与单测。 |
@@ -212,7 +212,9 @@ WECOM_WEBHOOK_URL=
 | :--- | :--- | :--- | :--- |
 | **LLM 离线兜底引擎** | `LocalEnterpriseChatModel`, `ResilientChatModel` | `backend/core/llm.py` | 主模型（Ollama / DeepSeek / OpenAI / vLLM）未配置或调用失败时，自动降级为基于检索上下文与工具结果的确定性流式响应合成器。 |
 | **网关与容灾测试桩** | `LLMGateway` (`_default_primary`, `_default_fallback`) | `backend/core/llm_gateway.py`, `backend/core/llm_infra.py` | 未传入真实 `llm_caller` / `primary_func` 时提供轻量离线模拟响应，用于网关缓存与熔断单测。 |
-| **本地语义向量兜底** | `LocalSemanticEngine` (`local-semantic-ngram-v1`) | `backend/rag/embeddings.py` | 当 `fastembed` 与外部 Embedding API 不可用或配置为 `local_semantic` 时，生成 1024 维确定性特征向量保障离线可用性。 |
+| **本地语义向量兜底（仅测试/显式配置）** | `LocalSemanticEngine` (`local-semantic-ngram-v1`) | `backend/rag/embeddings.py` | `[Issue-0069 已收紧]` 彻底消除非测试模式下静默 SHA-256 哈希伪向量默认降级与 `_adapt_dimension()` 伪填充；生产/开发默认使用真实 `FastEmbedEngine` (`BAAI/bge-small-zh-v1.5`, 512-d ONNX) 或 `OpenAIEmbeddingEngine`，仅当 `is_testing_mode()` 或显式 `EMBEDDING_PROVIDER=local_semantic` 时允许启用并输出显著告警（非测试 `auto` 不可用时显式抛出 `RuntimeError`）。 |
+| **重排词面兜底（仅测试/显式配置）** | `Reranker` (`lexical_fallback`) | `backend/rag/retriever.py` | `[Issue-0069 已收紧]` 默认采用双模 `BAAI/bge-reranker-v2-m3`（SiliconFlow `POST /v1/rerank` 与本地 CUDA FP16/ONNX 互为 Failover）；`lexical_fallback` 仅限显式指定或 `is_testing_mode()` 无模型单测兜底，并在日志及文档元数据中显式标注 `rerank_mode="lexical_fallback"`。 |
+| **已核销假引用/假拒答历史 Mock** | `SOP-2026-0{idx}` 伪引用、`len > 20` 拒答绕过、SHA-256 默认伪向量 | `backend/api/v1/chat_ws.py`, `backend/graph/nodes/generate_node.py`, `backend/rag/embeddings.py` | `[RESOLVED in Issue-0069]` ① `chat_ws.py` 已移除 `SOP-2026-0{idx}` 伪造编号，改用 `build_traceable_sources()` 构造 `{source_file}::{section_path}::{chunk_id}` 真引用并受置信度门禁控制；② `generate_node.py` 已移除 `len > 20` 绕过与 `bm25_score > 0` 覆盖低 `rerank_score` 漏洞，落实工程层硬拒答；③ `embeddings.py` 已消除默认静默 SHA-256 伪向量降级并联动 `ensure_collection_aligned()` 动态对齐重建 Qdrant 集合。 |
 | **认知超时与融合单次调用离线兜底** | `QueryRewriter` (`arewrite`), `HyDEGenerator` (`generate_fallback`), `router_node` Tier 3, `KBCatalogManager` | `backend/rag/query_rewriter.py`, `backend/rag/hyde.py`, `backend/graph/nodes/router_node.py`, `backend/rag/kb_catalog.py` | `5.0s` 默认认知超时或本地 Ollama/远程 LLM 离线时，自动无缝回退至确定性改写与 6 域离线 HyDE 合成（`unified_pass=False`、0 次额外 LLM 调用）；`KBCatalogManager` 仅动态读取已入库文档标题与章节摘要，不内置任何静态业务 Q&A 模拟映射。 |
 | **前端静态制度展示集** | `enterpriseKnowledgeDocs` | `frontend/src/data/knowledgeBase.js` | 同步自 `docs/sample_kb/` 的 6 份企业规章制度静态副本，供 `KnowledgeView.vue` 前端快速浏览与检索预览（其中文本内的 `confidentiality` 元数据仅作制度归档属性展示，**Issue-0056 不含 4 级安全密级切换功能**）。 |
 

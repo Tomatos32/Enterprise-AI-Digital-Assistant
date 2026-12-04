@@ -214,18 +214,27 @@
   }
   ```
 
-- **RAG 检索上下文推送 (Event: `node_retrieve_result`)**
+- **RAG 检索上下文推送 (Event: `sources` / `node_retrieve_result`)**
+  - **触发门禁与伪引用消除 (`Issue-0069` / `Issue-0070`)**：仅当 `retrieve` 输出通过 `_is_low_confidence_context(context, min_score=effective_min_score)` 置信度校验时，服务端才会下发 `"type": "thought_step"` (`step="rerank"`)、`"type": "sources"` 事件以及持久化 `ChatMessage.sources`；低置信度拒答时不推送来源卡片。`doc_id` 已彻底移除早期 `SOP-2026-0{idx}` 伪造编号，统一由 `build_traceable_sources()` 构造确定性可追溯标识 `{source_file}::{section_path}::{chunk_id}`（无 `section_path` 时为 `{source_file}::{chunk_id}`，纯 BM25 命中缺少 `chunk_id` 时附加内容 MD5 短摘要）。在 `parent_child_v1` Parent 回填模式下，`snippet` 优先提取胜出 Child 的 `matched_child_content[:180]`，保证高亮摘录精确对应命中的条款句段而非整段 Parent 头部文本。
   ```json
   {
-    "event": "node_retrieve_result",
+    "type": "sources",
     "sources": [
       {
-        "doc_id": 12,
-        "title": "IT采购管理条例.pdf",
-        "chunk_id": 156,
-        "score": 0.892
+        "doc_id": "02_PROCUREMENT_采购与供应链合规SOP.md::采购审批分级标准::02_PROCUREMENT_采购与供应链合规SOP.md#chunk_3",
+        "title": "《02_PROCUREMENT_采购与供应链合规SOP.md》",
+        "source_file": "02_PROCUREMENT_采购与供应链合规SOP.md",
+        "section_path": "采购审批分级标准",
+        "chunk_id": "02_PROCUREMENT_采购与供应链合规SOP.md#chunk_3",
+        "point_id": "9f18c72e-6d4b-5a12-901e-22ab33cd44ef",
+        "snippet": "单笔采购金额超过 5,000 元须提交部门主管审批...",
+        "tag": "PROCUREMENT",
+        "score": 0.892,
+        "rerank_score": 0.9412
       }
-    ]
+    ],
+    "thread_id": "ws_thread_c1",
+    "session_id": "s_ws_c1"
   }
   ```
 
@@ -303,7 +312,7 @@
 #### 2.4.3 上传知识库文档（管理员专属）
 - **接口路径**：`POST /knowledge/upload`
 - **鉴权要求**：仅限 `admin`（非管理员返回 `403`）
-- **功能描述**：接收单文件（白名单 `.md`、`.pdf`、`.xlsx`、`.xls`、`.txt`，防路径穿越、非空且 ≤ 20 MB），支持同步快速入库（`is_async=false`）与异步入库（`is_async=true`：优先 Celery 队列，Redis/Worker 未启动时自动平滑降级至 FastAPI 后台异步任务队列 `async_fallback`）。入库完成时自动执行 `upsert_kb_catalog_documents`（标记 `source_type="uploaded"`），将新文档标题与章节摘要热刷新至动态知识库目录（`backend/rag/kb_catalog.py`，上传文档优先保留且硬控 `<= 400` tokens），无需修改代码枚举词表即可立即参与 Rewriter/Router 的目录感知检索与改写。
+- **功能描述**：接收单文件（白名单 `.md`、`.pdf`、`.docx`、`.xlsx`、`.xls`、`.txt`，防路径穿越、非空且 ≤ 20 MB；PDF 通过 `pdfplumber` + `pymupdf` 解析矢量表格与多栏正文，DOCX 通过 `python-docx` 解析标题层级与合并单元格表格，损坏流返回 HTTP `400` 并清理暂存文件），采用 `parent_child_v1` 分层切片（~256-token Child 建向量与 BM25 索引、~1024-token Parent 上下文绑定 payload，并在覆盖同名文件前清理旧切片）入库；支持同步快速入库（`is_async=false`）与异步入库（`is_async=true`：优先 Celery 队列，Redis/Worker 未启动时自动平滑降级至 FastAPI 后台异步任务队列 `async_fallback`）。入库完成时自动执行 `upsert_kb_catalog_documents`（标记 `source_type="uploaded"`），将新文档标题与章节摘要热刷新至动态知识库目录（`backend/rag/kb_catalog.py`，上传文档优先保留且硬控 `<= 400` tokens），无需修改代码枚举词表即可立即参与 Rewriter/Router 的目录感知检索与改写。
 - **Content-Type**: `multipart/form-data`
 - **请求参数**:
   - `file`: 二进制文件数据
@@ -524,7 +533,7 @@
 
 #### 2.7.1 读取脱敏运行时配置与引擎预设
 - **接口路径**：`GET /admin/config`
-- **功能描述**：读取当前生效的白名单大模型参数、LangGraph / RAG 检索配置、脱敏凭据状态、引擎遥测及预设清单。
+- **功能描述**：读取当前生效的白名单大模型参数、LangGraph / RAG / Reranker 检索重排配置、脱敏凭据状态（含 `api_key_masked`、`rerank_api_key_masked`、`embedding_api_key_masked`，严禁返回明文密钥）、引擎遥测及预设清单。
 - **响应 Data**:
   ```json
   {
@@ -539,6 +548,14 @@
       "llm_max_tokens": 4096,
       "rag_top_k": 3,
       "rag_min_score": 0.16,
+      "rerank_provider": "auto",
+      "rerank_model": "BAAI/bge-reranker-v2-m3",
+      "rerank_api_base": null,
+      "rerank_top_k": 5,
+      "rerank_min_score": 0.16,
+      "rerank_max_chunks_per_doc": 4,
+      "rerank_overlap_tokens": 80,
+      "rerank_local_device": "auto",
       "system_prompt_instruction": "",
       "router_llm_enabled": true,
       "router_llm_timeout": 5.0,
@@ -551,6 +568,10 @@
       "unified_cognitive_pass_enabled": true,
       "api_key_configured": false,
       "api_key_masked": "未配置",
+      "rerank_api_key_configured": false,
+      "rerank_api_key_masked": "未配置",
+      "embedding_api_key_configured": false,
+      "embedding_api_key_masked": "未配置",
       "jwt_secret_configured": true,
       "jwt_secret_masked": "****** (HS256 已启用保护)",
       "active_engine": "LocalEnterpriseChatModel",
@@ -562,7 +583,7 @@
 
 #### 2.7.2 更新并热生效白名单参数
 - **接口路径**：`PUT /admin/config`
-- **功能描述**：校验并热更新白名单参数（同步刷新内存 `settings`、持久化非密钥字段至 `logs/runtime_config.json`，并立即作用于 `get_chat_llm`、`HybridRetriever`、`retrieve_node`、`generate_node`、`router_node`、`QueryRewriter`、`HyDEGenerator` 与 `slot_extractor`）。支持只写字段 `llm_api_key`（留空或含 `****` 掩码保留原值）与 `clear_api_key`。其中 `router_llm_timeout`、`query_rewriter_llm_timeout`、`slot_extractor_llm_timeout`、`hyde_llm_timeout` 默认均为 `5.0` 秒，并强制要求在 `[0.2, 15.0]` 秒合法范围内（越界或非有限浮点返回 `400/422`）；`unified_cognitive_pass_enabled`（默认 `true`）控制是否在 `query_rewriter_llm_enabled` 与 `hyde_enabled` 同时启用时合并 Rewriter 与 HyDE 为单次非思考 JSON 调用。
+- **功能描述**：校验并热更新白名单参数（同步刷新内存 `settings`、持久化非密钥字段至 `logs/runtime_config.json`，并立即作用于 `get_chat_llm`、`HybridRetriever`、`Reranker`、`retrieve_node`、`generate_node`、`router_node`、`QueryRewriter`、`HyDEGenerator` 与 `slot_extractor`）。支持只写字段 `llm_api_key` / `clear_api_key` 及重排网关只写字段 `rerank_api_key` / `clear_rerank_api_key`（留空或含 `****` 掩码保留原值，绝不回传明文或写入 `runtime_config.json`）。`rerank_min_score` 与 `rag_min_score` 保持双向同步（`[0.0, 1.0]`，`allow_inf_nan=False`）；`rerank_provider` 支持 `auto | siliconflow | local | lexical_fallback`，`rerank_local_device` 支持 `auto | cuda | cpu`，`rerank_top_k` 范围 `[1, 20]`，`rerank_max_chunks_per_doc` 范围 `[1, 16]`，`rerank_overlap_tokens` 范围 `[0, 512]`。`router_llm_timeout`、`query_rewriter_llm_timeout`、`slot_extractor_llm_timeout`、`hyde_llm_timeout` 默认均为 `5.0` 秒，并强制要求在 `[0.2, 15.0]` 秒合法范围内（越界或非有限浮点返回 `400/422`）；`unified_cognitive_pass_enabled`（默认 `true`）控制是否在 `query_rewriter_llm_enabled` 与 `hyde_enabled` 同时启用时合并 Rewriter 与 HyDE 为单次非思考 JSON 调用。
 - **请求 Body (JSON)**:
   ```json
   {
@@ -574,6 +595,14 @@
     "llm_max_tokens": 4096,
     "rag_top_k": 5,
     "rag_min_score": 0.24,
+    "rerank_provider": "auto",
+    "rerank_model": "BAAI/bge-reranker-v2-m3",
+    "rerank_api_base": "https://api.siliconflow.cn/v1",
+    "rerank_top_k": 5,
+    "rerank_min_score": 0.24,
+    "rerank_max_chunks_per_doc": 4,
+    "rerank_overlap_tokens": 80,
+    "rerank_local_device": "auto",
     "system_prompt_instruction": "涉及报销与采购金额时须列出审批层级。",
     "router_llm_enabled": true,
     "router_llm_timeout": 5.0,
@@ -589,7 +618,7 @@
 
 #### 2.7.3 恢复启动基线默认配置
 - **接口路径**：`POST /admin/config/reset`
-- **功能描述**：将全部运行时白名单参数（含 `5.0s` 认知超时基线与 `unified_cognitive_pass_enabled: true`）与 `LLM_API_KEY` 恢复至进程启动期基线值，并清理 `logs/runtime_config.json` 覆盖文件。
+- **功能描述**：将全部运行时白名单参数（含 `rerank_*` 配置、`5.0s` 认知超时基线与 `unified_cognitive_pass_enabled: true`）以及 `LLM_API_KEY` / `RERANK_API_KEY` 恢复至进程启动期基线值，并清理 `logs/runtime_config.json` 覆盖文件。
 
 #### 2.7.4 非破坏性连通性探活测试
 - **接口路径**：`POST /admin/config/probe`
@@ -691,8 +720,10 @@
           "status": "healthy",
           "client_mode": "local_storage",
           "collection_name": "enterprise_knowledge",
-          "points_count": 7452,
-          "vector_size": 1024
+          "points_count": 61,
+          "vector_size": 512,
+          "dimension_aligned": true,
+          "embedding_fingerprint": "fastembed:BAAI/bge-small-zh-v1.5:512"
         },
         "active_ingestion_tasks": 0
       },

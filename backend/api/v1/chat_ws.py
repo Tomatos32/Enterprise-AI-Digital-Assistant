@@ -2,10 +2,11 @@
 
 import asyncio
 from datetime import datetime
+import hashlib
 import json
 import logging
 import re
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
 from starlette.websockets import WebSocketState
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
@@ -15,8 +16,14 @@ from backend.core.exceptions import AuthenticationError
 from backend.core.guardrails import StreamingSanitizer, sanitize_text, validate_input
 from backend.core.metrics import record_ttft, set_active_ws_connections
 from backend.core.rbac import UserPayload, resolve_user_from_token
+from backend.core.runtime_config import get_runtime_config
 from backend.core.task_manager import task_manager
 from backend.db.session import SessionLocal
+from backend.graph.nodes.generate_node import (
+    _is_low_confidence_context,
+    _safe_float,
+    resolve_effective_min_score,
+)
 from backend.graph.state import AgentState
 from backend.graph.workflow import graph
 from backend.models.chat import ChatMessage, ChatSession
@@ -159,6 +166,100 @@ def strip_internal_answer_tags(text: str) -> str:
     return cleaned.strip()
 
 
+def build_traceable_sources(
+    context: List[Dict[str, Any]],
+    limit: int = 5,
+) -> List[Dict[str, Any]]:
+    """Builds deterministic, traceable citation payloads from retrieved chunk metadata."""
+    if not context or limit <= 0:
+        return []
+
+    sources: List[Dict[str, Any]] = []
+    seen_doc_ids: set[str] = set()
+
+    for idx, doc in enumerate(context, 1):
+        if not isinstance(doc, dict):
+            continue
+        meta = doc.get("metadata")
+        if not isinstance(meta, dict):
+            meta = {}
+        content = str(doc.get("content") or "").strip()
+
+        raw_source = (
+            meta.get("source_file")
+            or meta.get("filename")
+            or meta.get("source")
+            or meta.get("title")
+            or f"kb_doc_{idx}"
+        )
+        source_file = str(raw_source).replace("\\", "/").split("/")[-1].strip() or f"kb_doc_{idx}"
+        section_path = str(meta.get("section_path") or meta.get("section_header") or "").strip()
+
+        raw_point_id = meta.get("point_id")
+        point_id = (
+            str(raw_point_id).strip()
+            if raw_point_id is not None and str(raw_point_id).strip()
+            else None
+        )
+
+        raw_chunk_id = meta.get("chunk_id")
+        if raw_chunk_id is not None and str(raw_chunk_id).strip():
+            chunk_id = str(raw_chunk_id).strip()
+        elif point_id:
+            chunk_id = point_id
+        else:
+            content_md5 = hashlib.md5(content.encode("utf-8")).hexdigest()[:8]
+            chunk_idx = meta.get("chunk_index")
+            if chunk_idx is not None and str(chunk_idx).strip() != "":
+                chunk_id = f"{source_file}#chunk_{chunk_idx}_{content_md5}"
+            else:
+                chunk_id = f"{source_file}#{content_md5}"
+
+        doc_id = (
+            f"{source_file}::{section_path}::{chunk_id}"
+            if section_path
+            else f"{source_file}::{chunk_id}"
+        )
+        if doc_id in seen_doc_ids:
+            continue
+        seen_doc_ids.add(doc_id)
+
+        title = (
+            "《企业知识图谱》"
+            if source_file == "enterprise_knowledge_graph"
+            else f"《{source_file}》"
+        )
+        default_tag = (
+            "知识图谱"
+            if meta.get("type") == "graph_rag_topological_reasoning"
+            else "制度条款"
+        )
+        tag = str(meta.get("category") or default_tag)
+
+        parsed_score = _safe_float(meta.get("score"))
+        parsed_rerank = _safe_float(meta.get("rerank_score"))
+        snippet_source = str(meta.get("matched_child_content") or content).strip()
+
+        sources.append(
+            {
+                "doc_id": doc_id,
+                "title": title,
+                "source_file": source_file,
+                "section_path": section_path,
+                "chunk_id": chunk_id,
+                "point_id": point_id,
+                "snippet": snippet_source[:180],
+                "tag": tag,
+                "score": round(parsed_score, 4) if parsed_score is not None else None,
+                "rerank_score": round(parsed_rerank, 4) if parsed_rerank is not None else None,
+            }
+        )
+        if len(sources) >= limit:
+            break
+
+    return sources
+
+
 async def safe_send_json(websocket: WebSocket, payload: dict) -> bool:
     """Safely transmits JSON over WebSocket, preventing RuntimeError if socket has already closed."""
     try:
@@ -294,12 +395,22 @@ async def process_ws_chat_stream(
             elif kind == "on_chain_end" and name == "retrieve":
                 output = event.get("data", {}).get("output", {})
                 context = output.get("context", []) if isinstance(output, dict) else []
-                if context:
-                    top_doc = context[0]
-                    meta = top_doc.get("metadata", {})
-                    doc_name = meta.get("filename") or meta.get("source") or meta.get("title") or "企业制度指南"
-                    doc_name = doc_name.replace("\\", "/").split("/")[-1]
-                    score = meta.get("rerank_score") or meta.get("score")
+                effective_min_score = resolve_effective_min_score(get_runtime_config())
+                if context and not _is_low_confidence_context(context, min_score=effective_min_score):
+                    top_doc = context[0] if isinstance(context[0], dict) else {}
+                    raw_meta = top_doc.get("metadata")
+                    meta: Dict[str, Any] = raw_meta if isinstance(raw_meta, dict) else {}
+                    doc_name = (
+                        meta.get("source_file")
+                        or meta.get("filename")
+                        or meta.get("source")
+                        or meta.get("title")
+                        or "企业制度指南"
+                    )
+                    doc_name = str(doc_name).replace("\\", "/").split("/")[-1]
+                    rerank_s = meta.get("rerank_score")
+                    dense_s = meta.get("score")
+                    score = rerank_s if rerank_s is not None else dense_s
                     score_text = f" (置信度: {score})" if score is not None else ""
                     rerank_step_title = f"语义重排并匹配核心条款 (匹配《{doc_name}》{score_text})"
                     if rerank_step_title not in thought_steps_history:
@@ -314,28 +425,18 @@ async def process_ws_chat_stream(
                             "session_id": session_id,
                         },
                     )
-                    # Push confirmed knowledge sources to frontend
-                    sources_list = []
-                    for idx, d in enumerate(context[:5], 1):
-                        d_meta = d.get("metadata", {})
-                        d_title = d_meta.get("filename") or d_meta.get("title") or f"制度文档 {idx}"
-                        d_title = d_title.replace("\\", "/").split("/")[-1]
-                        d_snippet = d.get("content", "").strip()[:180]
-                        sources_list.append({
-                            "doc_id": f"SOP-2026-0{idx}",
-                            "title": f"《{d_title}》",
-                            "snippet": d_snippet,
-                            "tag": d_meta.get("category", "制度条款"),
-                        })
-                    await safe_send_json(
-                        websocket,
-                        {
-                            "type": "sources",
-                            "sources": sources_list,
-                            "thread_id": thread_id,
-                            "session_id": session_id,
-                        },
-                    )
+                    # Push confirmed traceable knowledge sources to frontend
+                    sources_list = build_traceable_sources(context, limit=5)
+                    if sources_list:
+                        await safe_send_json(
+                            websocket,
+                            {
+                                "type": "sources",
+                                "sources": sources_list,
+                                "thread_id": thread_id,
+                                "session_id": session_id,
+                            },
+                        )
 
             # 2. LLM Streaming Tokens
             elif kind == "on_chat_model_stream":
@@ -484,17 +585,14 @@ async def process_ws_chat_stream(
         last_text = messages[-1].content if messages else ""
         sanitized_answer = strip_internal_answer_tags(sanitize_text(last_text))
 
-        # Extract sources from context if available
+        # Extract traceable sources from context only when confidence gate passes
         context_docs = final_values.get("context", [])
         sources_str = None
-        if context_docs:
-            source_list = [
-                doc.get("metadata", {}).get("filename") or doc.get("metadata", {}).get("source", "Doc")
-                for doc in context_docs
-                if isinstance(doc, dict)
-            ]
-            if source_list:
-                sources_str = json.dumps(list(set(source_list)), ensure_ascii=False)
+        effective_min_score = resolve_effective_min_score(get_runtime_config())
+        if context_docs and not _is_low_confidence_context(context_docs, min_score=effective_min_score):
+            traceable_sources = build_traceable_sources(context_docs, limit=5)
+            if traceable_sources:
+                sources_str = json.dumps(traceable_sources, ensure_ascii=False)
 
         # Calculate actual thinking duration & assemble thought trace for persistence
         elapsed_sec = round(first_token_time - stream_start_time, 1) if first_token_time else round(time.time() - stream_start_time, 1)

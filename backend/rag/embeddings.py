@@ -1,25 +1,65 @@
-"""Unified Embedding Engine Architecture with Multi-Backend Support.
+"""Unified Embedding Engine Architecture with Real Neural Backends.
 
 Supported Backends:
-1. FastEmbed: Local ONNX-based ultra-fast embeddings (e.g., BAAI/bge-small-zh-v1.5, BAAI/bge-m3).
-2. OpenAI-Compatible API: DeepSeek, Qwen/DashScope, SiliconFlow, or local vLLM / Ollama.
-3. Local Semantic Engine: Zero-dependency character N-Gram TF-IDF dense projection engine
-   producing normalized vectors with true semantic cosine differentiation.
+1. FastEmbed: Local ONNX-based ultra-fast embeddings (e.g., BAAI/bge-small-zh-v1.5 [512d], Qwen/Qwen3-Embedding-0.6B [1024d]).
+2. OpenAI-Compatible / SiliconFlow API: SiliconFlow, OpenAI, DashScope, or local vLLM / Ollama (trust_env=False).
+3. Local Semantic Engine: Explicit/test-only zero-dependency N-Gram TF-IDF projection engine (NEVER silent production fallback).
 """
 
 from abc import ABC, abstractmethod
 import hashlib
+import inspect
 import logging
 import math
 import re
+import threading
 from typing import Any, Dict, List, Optional
 import httpx
 
 from backend.core.config import settings
+from backend.core.metrics import record_llm_tokens
+from backend.db.session import is_testing_mode
 
 logger = logging.getLogger(__name__)
 
+_ENGINE_LOCK = threading.RLock()
 _global_embedding_engine: Optional["BaseEmbeddingEngine"] = None
+
+_SILICONFLOW_DEFAULT_BASE = "https://api.siliconflow.cn/v1"
+
+MODEL_NATIVE_DIMENSIONS: Dict[str, int] = {
+    "BAAI/bge-small-zh-v1.5": 512,
+    "BAAI/bge-small-en-v1.5": 384,
+    "BAAI/bge-small-en": 384,
+    "BAAI/bge-base-zh-v1.5": 768,
+    "BAAI/bge-base-en-v1.5": 768,
+    "BAAI/bge-base-en": 768,
+    "BAAI/bge-large-zh-v1.5": 1024,
+    "BAAI/bge-large-en-v1.5": 1024,
+    "BAAI/bge-large-zh": 1024,
+    "BAAI/bge-m3": 1024,
+    "Pro/BAAI/bge-m3": 1024,
+    "Qwen/Qwen3-Embedding-8B": 4096,
+    "Qwen/Qwen3-Embedding-4B": 2560,
+    "Qwen/Qwen3-Embedding-0.6B": 1024,
+    "Qwen/Qwen3-Embedding-0.6B-Q": 1024,
+    "intfloat/multilingual-e5-large": 1024,
+    "jinaai/jina-embeddings-v2-base-zh": 768,
+    "text-embedding-3-small": 1536,
+    "text-embedding-3-large": 3072,
+    "text-embedding-ada-002": 1536,
+    "nomic-embed-text": 768,
+}
+
+
+def _lookup_native_dimension(model_name: str) -> Optional[int]:
+    if model_name in MODEL_NATIVE_DIMENSIONS:
+        return MODEL_NATIVE_DIMENSIONS[model_name]
+    lowered = model_name.strip().lower()
+    for known, dim in MODEL_NATIVE_DIMENSIONS.items():
+        if known.lower() == lowered:
+            return dim
+    return None
 
 
 class BaseEmbeddingEngine(ABC):
@@ -50,27 +90,77 @@ class BaseEmbeddingEngine(ABC):
     @property
     @abstractmethod
     def default_dimension(self) -> int:
-        """Returns the default embedding vector dimension."""
+        """Returns the native embedding vector dimension."""
         pass
+
+    @property
+    def dimension(self) -> int:
+        """Alias exposing native embedding vector dimension."""
+        return self.default_dimension
+
+    @property
+    def fingerprint(self) -> str:
+        """Deterministic engine identity used to verify Qdrant collection vector compatibility."""
+        return f"{self.provider_name}:{self.model_name}:{self.dimension}"
 
 
 class FastEmbedEngine(BaseEmbeddingEngine):
-    """Local ONNX Neural Embedding Engine powered by FastEmbed."""
+    """Local ONNX Neural Embedding Engine powered by FastEmbed (native dimension, zero pseudo-padding)."""
 
-    def __init__(self, model_name: str = "BAAI/bge-small-zh-v1.5", default_dim: int = 1024):
+    def __init__(
+        self,
+        model_name: str = "BAAI/bge-small-zh-v1.5",
+        default_dim: Optional[int] = None,
+        local_files_only: Optional[bool] = None,
+    ):
         self._model_name = model_name
-        self._default_dim = default_dim
-        self._model = None
+        self._requested_dim = int(default_dim) if default_dim is not None else None
+        self._local_files_only = local_files_only
+        self._model: Any = None
+        known_dim = _lookup_native_dimension(self._model_name)
+        if self._requested_dim is not None and known_dim is not None and self._requested_dim != known_dim:
+            raise ValueError(
+                f"FastEmbed model '{self._model_name}' has native dimension {known_dim}; "
+                f"refusing pseudo-adaptation to mismatched dimension {self._requested_dim}."
+            )
+        self._dimension: Optional[int] = known_dim
         self._init_model()
 
-    def _init_model(self):
+    def _init_model(self) -> None:
         try:
             from fastembed import TextEmbedding  # type: ignore
 
-            self._model = TextEmbedding(model_name=self._model_name)
-            logger.info("FastEmbed engine initialized with model '%s'", self._model_name)
+            init_kwargs: Dict[str, Any] = {"model_name": self._model_name}
+            if self._local_files_only is not None:
+                try:
+                    params = inspect.signature(TextEmbedding.__init__).parameters
+                    accepts_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+                    if "local_files_only" in params or accepts_var_kw:
+                        init_kwargs["local_files_only"] = self._local_files_only
+                except (TypeError, ValueError):
+                    pass
+
+            self._model = TextEmbedding(**init_kwargs)
+            if self._dimension is None:
+                probe_vec = next(iter(self._model.embed(["probe"])))
+                probe_list = probe_vec.tolist() if hasattr(probe_vec, "tolist") else list(probe_vec)
+                self._dimension = len(probe_list)
+            if self._requested_dim is not None and self._dimension is not None and self._requested_dim != self._dimension:
+                native = self._dimension
+                self._model = None
+                raise ValueError(
+                    f"FastEmbed model '{self._model_name}' has native dimension {native}; "
+                    f"refusing pseudo-adaptation to mismatched dimension {self._requested_dim}."
+                )
+            logger.info(
+                "FastEmbed engine initialized with model '%s' (native dim=%s)",
+                self._model_name,
+                self._dimension,
+            )
+        except ValueError:
+            raise
         except Exception as exc:
-            logger.warning("Failed to initialize FastEmbed model: %s", exc)
+            logger.warning("Failed to initialize FastEmbed model '%s': %s", self._model_name, exc)
             self._model = None
 
     @property
@@ -87,57 +177,77 @@ class FastEmbedEngine(BaseEmbeddingEngine):
 
     @property
     def default_dimension(self) -> int:
-        return self._default_dim
+        return int(self._dimension or self._requested_dim or 512)
 
-    def _adapt_dimension(self, vector: List[float], target_dim: int) -> List[float]:
-        curr_len = len(vector)
-        if curr_len == target_dim:
-            return vector
-        if curr_len > target_dim:
-            truncated = vector[:target_dim]
-            norm = math.sqrt(sum(x * x for x in truncated)) or 1.0
-            return [x / norm for x in truncated]
-        # Pad with projection
-        padded = list(vector)
-        for i in range(target_dim - curr_len):
-            padded.append(vector[i % curr_len] * 0.1)
-        norm = math.sqrt(sum(x * x for x in padded)) or 1.0
-        return [x / norm for x in padded]
+    def _validate_dim(self, dim: Optional[int]) -> None:
+        if dim is not None and self._dimension is not None and int(dim) != int(self._dimension):
+            raise ValueError(
+                f"Dimension mismatch for FastEmbed '{self._model_name}': "
+                f"native={self._dimension}, requested={dim}"
+            )
 
     def embed_text(self, text: str, dim: Optional[int] = None) -> List[float]:
-        target_dim = dim or self._default_dim
+        self._validate_dim(dim)
         if not self.is_available:
             raise RuntimeError("FastEmbed model is not available")
-        embeddings = list(self._model.embed([text]))  # type: ignore
-        raw_vec = embeddings[0].tolist()
-        return self._adapt_dimension(raw_vec, target_dim)
+        embeddings = list(self._model.embed([text]))
+        raw_vec = embeddings[0].tolist() if hasattr(embeddings[0], "tolist") else list(embeddings[0])
+        vec = [float(x) for x in raw_vec]
+        if self._dimension is None:
+            self._dimension = len(vec)
+        self._validate_dim(dim)
+        return vec
 
     def embed_batch(self, texts: List[str], dim: Optional[int] = None) -> List[List[float]]:
-        target_dim = dim or self._default_dim
+        self._validate_dim(dim)
         if not self.is_available:
             raise RuntimeError("FastEmbed model is not available")
-        raw_embeddings = list(self._model.embed(texts))  # type: ignore
-        return [self._adapt_dimension(e.tolist(), target_dim) for e in raw_embeddings]
+        if not texts:
+            return []
+        raw_embeddings = list(self._model.embed(texts))
+        vectors = [
+            [float(x) for x in (e.tolist() if hasattr(e, "tolist") else list(e))]
+            for e in raw_embeddings
+        ]
+        if vectors and self._dimension is None:
+            self._dimension = len(vectors[0])
+        self._validate_dim(dim)
+        return vectors
 
 
 class OpenAIEmbeddingEngine(BaseEmbeddingEngine):
-    """OpenAI-Compatible Remote/Local Embedding API Engine."""
+    """OpenAI-Compatible & SiliconFlow Embedding API Engine (proxy-isolated via trust_env=False)."""
 
     def __init__(
         self,
-        api_base: str,
+        api_base: Optional[str] = None,
         api_key: Optional[str] = None,
-        model_name: str = "text-embedding-3-small",
-        default_dim: int = 1024,
+        model_name: str = "BAAI/bge-m3",
+        default_dim: Optional[int] = None,
+        provider: str = "openai_compatible",
+        timeout: Optional[float] = None,
     ):
-        self._api_base = api_base.rstrip("/")
-        self._api_key = api_key or "sk-dummy"
-        self._model_name = model_name
-        self._default_dim = default_dim
+        resolved_base = (api_base or "").strip()
+        if not resolved_base and provider == "siliconflow":
+            resolved_base = _SILICONFLOW_DEFAULT_BASE
+        if not resolved_base:
+            raise ValueError("EMBEDDING_API_BASE is required for OpenAI-compatible embedding engine")
+        self._api_base = resolved_base.rstrip("/")
+        self._api_key = api_key.strip() if isinstance(api_key, str) and api_key.strip() else None
+        self._model_name = model_name.strip() or "BAAI/bge-m3"
+        self._explicit_dim = int(default_dim) if default_dim is not None else None
+        self._detected_dim: Optional[int] = self._explicit_dim or _lookup_native_dimension(self._model_name)
+        self._provider_name = (
+            "siliconflow"
+            if provider == "siliconflow" or "siliconflow" in self._api_base.lower()
+            else "openai_compatible"
+        )
+        raw_timeout = timeout if timeout is not None else getattr(settings, "EMBEDDING_TIMEOUT", 15.0)
+        self._timeout = max(1.0, float(raw_timeout))
 
     @property
     def provider_name(self) -> str:
-        return "openai_compatible"
+        return self._provider_name
 
     @property
     def model_name(self) -> str:
@@ -145,43 +255,78 @@ class OpenAIEmbeddingEngine(BaseEmbeddingEngine):
 
     @property
     def default_dimension(self) -> int:
-        return self._default_dim
+        return int(self._detected_dim or self._explicit_dim or 1024)
+
+    @staticmethod
+    def _supports_matryoshka_dimensions(model_name: str) -> bool:
+        lowered = model_name.strip().lower()
+        return lowered.startswith("text-embedding-3") or "qwen3-embedding" in lowered
 
     def embed_text(self, text: str, dim: Optional[int] = None) -> List[float]:
         results = self.embed_batch([text], dim=dim)
         return results[0]
 
     def embed_batch(self, texts: List[str], dim: Optional[int] = None) -> List[List[float]]:
-        url = f"{self._api_base}/embeddings"
-        headers = {
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {self._api_key}",
-        }
+        if not texts:
+            return []
+        url = (
+            self._api_base
+            if self._api_base.endswith("/embeddings")
+            else f"{self._api_base}/embeddings"
+        )
+        headers: Dict[str, str] = {"Content-Type": "application/json"}
+        if self._api_key:
+            headers["Authorization"] = f"Bearer {self._api_key}"
+
         payload: Dict[str, Any] = {
             "input": texts,
             "model": self._model_name,
         }
-        target_dim = dim or self._default_dim
-        if target_dim:
-            payload["dimensions"] = target_dim
+        requested_dim = int(dim) if dim is not None else self._explicit_dim
+        if requested_dim is not None and self._supports_matryoshka_dimensions(self._model_name):
+            payload["dimensions"] = requested_dim
 
-        with httpx.Client(timeout=15.0) as client:
+        timeout_cfg = httpx.Timeout(
+            connect=min(5.0, self._timeout),
+            read=self._timeout,
+            write=min(10.0, self._timeout),
+            pool=5.0,
+        )
+        with httpx.Client(trust_env=False, timeout=timeout_cfg) as client:
             resp = client.post(url, json=payload, headers=headers)
             resp.raise_for_status()
             data = resp.json()
-            items = sorted(data["data"], key=lambda x: x["index"])
-            return [item["embedding"] for item in items]
+
+        usage = data.get("usage")
+        if isinstance(usage, dict):
+            try:
+                tok = int(usage.get("prompt_tokens") or usage.get("total_tokens") or 0)
+                if tok > 0:
+                    record_llm_tokens(f"embedding:{self._model_name}", "input", tok)
+            except Exception:
+                pass
+
+        items = sorted(data["data"], key=lambda x: x["index"])
+        vectors = [[float(v) for v in item["embedding"]] for item in items]
+        if vectors and vectors[0]:
+            actual_dim = len(vectors[0])
+            self._detected_dim = actual_dim
+            if requested_dim is not None and actual_dim != requested_dim:
+                raise ValueError(
+                    f"Embedding API returned {actual_dim}-d vectors for '{self._model_name}', "
+                    f"expected {requested_dim}."
+                )
+        return vectors
 
 
 class LocalSemanticEngine(BaseEmbeddingEngine):
-    """Zero-Dependency Semantic Projection Engine with N-Gram & Subword TF-IDF Weighting.
+    """Zero-Dependency Semantic Projection Engine (Testing & Explicit Local Mode Only).
 
-    Produces normalized, dense vectors where semantically and contextually overlapping
-    phrases yield significantly higher cosine similarity than unrelated phrases.
+    Produces normalized, dense vectors via character/bigram/trigram TF-IDF projection.
     """
 
-    def __init__(self, default_dim: int = 1024):
-        self._default_dim = default_dim
+    def __init__(self, default_dim: Optional[int] = 1024):
+        self._default_dim = int(default_dim) if default_dim is not None else 1024
         self._model_name = "local-semantic-ngram-v1"
 
     @property
@@ -257,58 +402,120 @@ class LocalSemanticEngine(BaseEmbeddingEngine):
         return [self.embed_text(t, dim=dim) for t in texts]
 
 
-def get_embedding_engine() -> BaseEmbeddingEngine:
-    """Returns the globally configured EmbeddingEngine instance."""
+def reset_embedding_engine() -> None:
+    """Resets the global embedding engine singleton in a thread-safe manner."""
     global _global_embedding_engine
-    if _global_embedding_engine is not None:
-        return _global_embedding_engine
+    with _ENGINE_LOCK:
+        _global_embedding_engine = None
 
-    provider = settings.EMBEDDING_PROVIDER.lower()
-    target_dim = settings.EMBEDDING_DIMENSION
 
-    if provider in ["fastembed"]:
-        try:
-            fast_engine = FastEmbedEngine(model_name=settings.EMBEDDING_MODEL, default_dim=target_dim)
-            if fast_engine.is_available:
-                _global_embedding_engine = fast_engine
-                return _global_embedding_engine
-        except Exception as exc:
-            logger.warning("FastEmbed requested but unavailable: %s. Falling back to local semantic.", exc)
+def get_embedding_engine() -> BaseEmbeddingEngine:
+    """Returns the globally configured EmbeddingEngine instance without silent production SHA-256 fallback."""
+    global _global_embedding_engine
+    with _ENGINE_LOCK:
+        if _global_embedding_engine is not None:
+            return _global_embedding_engine
 
-    elif provider in ["openai", "openai_compatible"]:
-        if settings.EMBEDDING_API_BASE:
+        provider = (settings.EMBEDDING_PROVIDER or "auto").strip().lower()
+        configured_dim = settings.EMBEDDING_DIMENSION
+        model_name = (settings.EMBEDDING_MODEL or "BAAI/bge-small-zh-v1.5").strip()
+        api_base = (
+            settings.EMBEDDING_API_BASE.strip()
+            if settings.EMBEDDING_API_BASE and settings.EMBEDDING_API_BASE.strip()
+            else None
+        )
+        api_key = (
+            settings.EMBEDDING_API_KEY.strip()
+            if settings.EMBEDDING_API_KEY and settings.EMBEDDING_API_KEY.strip()
+            else None
+        )
+        timeout = float(getattr(settings, "EMBEDDING_TIMEOUT", 15.0))
+
+        if provider in ("openai", "openai_compatible", "siliconflow"):
+            resolved_base = api_base or (_SILICONFLOW_DEFAULT_BASE if provider == "siliconflow" else None)
+            if not resolved_base:
+                raise RuntimeError(
+                    f"Embedding provider '{provider}' requires EMBEDDING_API_BASE to be configured."
+                )
+            if provider in ("openai", "siliconflow") and not api_key:
+                raise RuntimeError(
+                    f"Embedding provider '{provider}' requires EMBEDDING_API_KEY to be configured."
+                )
             _global_embedding_engine = OpenAIEmbeddingEngine(
-                api_base=settings.EMBEDDING_API_BASE,
-                api_key=settings.EMBEDDING_API_KEY,
-                model_name=settings.EMBEDDING_MODEL,
-                default_dim=target_dim,
+                api_base=resolved_base,
+                api_key=api_key,
+                model_name=model_name,
+                default_dim=configured_dim,
+                provider=provider,
+                timeout=timeout,
             )
             return _global_embedding_engine
 
-    # AUTO or Fallback resolution
-    if provider == "auto":
-        # Check if remote OpenAI API configured
-        if settings.EMBEDDING_API_BASE and settings.EMBEDDING_API_KEY:
-            _global_embedding_engine = OpenAIEmbeddingEngine(
-                api_base=settings.EMBEDDING_API_BASE,
-                api_key=settings.EMBEDDING_API_KEY,
-                model_name=settings.EMBEDDING_MODEL,
-                default_dim=target_dim,
-            )
+        if provider == "fastembed":
+            fast_engine = FastEmbedEngine(model_name=model_name, default_dim=configured_dim)
+            if not fast_engine.is_available:
+                raise RuntimeError(
+                    f"FastEmbed embedding provider requested for '{model_name}', "
+                    "but ONNX model initialization failed."
+                )
+            _global_embedding_engine = fast_engine
             return _global_embedding_engine
 
-        # Try fastembed if installed
-        try:
-            fast_engine = FastEmbedEngine(model_name=settings.EMBEDDING_MODEL, default_dim=target_dim)
+        if provider == "local_semantic":
+            logger.warning(
+                "[Embedding] Explicit 'local_semantic' pseudo-vector engine active; "
+                "not recommended for production semantic retrieval."
+            )
+            _global_embedding_engine = LocalSemanticEngine(default_dim=configured_dim or 1024)
+            return _global_embedding_engine
+
+        if provider == "auto":
+            is_local_api = bool(
+                api_base and any(h in api_base for h in ("127.0.0.1", "localhost", "0.0.0.0"))
+            )
+            if api_base and (api_key or is_local_api):
+                _global_embedding_engine = OpenAIEmbeddingEngine(
+                    api_base=api_base,
+                    api_key=api_key,
+                    model_name=model_name,
+                    default_dim=configured_dim,
+                    provider="siliconflow" if "siliconflow" in api_base.lower() else "openai_compatible",
+                    timeout=timeout,
+                )
+                return _global_embedding_engine
+
+            fast_engine = FastEmbedEngine(
+                model_name=model_name,
+                default_dim=configured_dim,
+                local_files_only=is_testing_mode(),
+            )
             if fast_engine.is_available:
                 _global_embedding_engine = fast_engine
                 return _global_embedding_engine
-        except Exception:
-            pass
 
-    # Default robust zero-dependency fallback
-    _global_embedding_engine = LocalSemanticEngine(default_dim=target_dim)
-    return _global_embedding_engine
+            if is_testing_mode():
+                logger.warning(
+                    "[Embedding] No real embedding backend available under TESTING mode; "
+                    "falling back to LocalSemanticEngine."
+                )
+                _global_embedding_engine = LocalSemanticEngine(default_dim=configured_dim or 1024)
+                return _global_embedding_engine
+
+            logger.error(
+                "[Embedding] CRITICAL: Neither remote embedding API nor local FastEmbed ONNX model is available "
+                "outside testing mode. Refusing silent SHA-256 fallback."
+            )
+            raise RuntimeError(
+                "No real embedding backend available: configure EMBEDDING_API_BASE/EMBEDDING_API_KEY "
+                "or ensure FastEmbed ONNX model can be loaded."
+            )
+
+        raise RuntimeError(f"Unsupported EMBEDDING_PROVIDER: '{provider}'")
+
+
+def get_active_embedding_dimension() -> int:
+    """Returns the native vector dimension of the active embedding engine."""
+    return get_embedding_engine().dimension
 
 
 def get_embedding(text: str, dim: Optional[int] = None) -> List[float]:
@@ -329,6 +536,7 @@ def get_embedding_engine_info() -> Dict[str, Any]:
     return {
         "provider": engine.provider_name,
         "model": engine.model_name,
-        "dimension": engine.default_dimension,
+        "dimension": engine.dimension,
+        "fingerprint": engine.fingerprint,
         "status": "ready",
     }

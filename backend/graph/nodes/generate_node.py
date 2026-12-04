@@ -2,7 +2,8 @@
 
 import hashlib
 import logging
-from typing import Any, Dict, List
+import math
+from typing import Any, Dict, List, Optional
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 
 from backend.core.llm import get_chat_llm
@@ -30,9 +31,14 @@ def _format_context_blocks(context: List[Dict[str, Any]], rag_top_k: int) -> str
         seen_fingerprints.add(fp)
 
         meta = doc.get("metadata", {})
-        fname = meta.get("filename") or meta.get("source") or f"制度文档_{len(context_blocks) + 1}"
-        fname = fname.replace("\\", "/").split("/")[-1]
-        sec = meta.get("section_header") or ""
+        fname = (
+            meta.get("source_file")
+            or meta.get("filename")
+            or meta.get("source")
+            or f"制度文档_{len(context_blocks) + 1}"
+        )
+        fname = str(fname).replace("\\", "/").split("/")[-1]
+        sec = meta.get("section_path") or meta.get("section_header") or ""
         header_str = f"【参考制度 {len(context_blocks) + 1}】《{fname}》" + (f" - {sec}" if sec else "")
         context_blocks.append(f"{header_str}\n{content_snippet}")
         if len(context_blocks) >= max_context_blocks:
@@ -77,39 +83,79 @@ def _build_audit_status_summary(metadata: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _safe_float(value: Any) -> Optional[float]:
+    """Converts a numeric score metadata value to a finite float or None."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(parsed):
+        return None
+    return parsed
+
+
+def resolve_effective_min_score(runtime_cfg: Any = None) -> float:
+    """Resolves the active confidence floor (preferring rerank_min_score when exposed)."""
+    cfg = runtime_cfg if runtime_cfg is not None else get_runtime_config()
+    rerank_min = getattr(cfg, "rerank_min_score", None)
+    raw_score = rerank_min if rerank_min is not None else getattr(cfg, "rag_min_score", 0.16)
+    parsed = _safe_float(raw_score)
+    return parsed if parsed is not None else 0.16
+
+
 def _is_low_confidence_context(context: List[Dict[str, Any]], min_score: float = 0.16) -> bool:
     """Evaluates whether retrieved documents have sufficient relevance confidence
 
-    or should trigger Self-Correction reflection to prevent hallucination.
+    to ground an answer, enforcing strict score thresholds without content-length bypasses.
     """
     if not context:
         return True
 
-    # Evaluate against admin-configured min_score floor (with sane lower guard)
     effective_floor = max(0.01, float(min_score))
-    has_confident_doc = False
     for doc in context:
-        meta = doc.get("metadata", {})
-        rerank_score = meta.get("rerank_score")
-        dense_score = meta.get("score")
-        bm25_score = meta.get("bm25_score")
+        if not isinstance(doc, dict):
+            continue
+        content = str(doc.get("content") or "").strip()
+        meta = doc.get("metadata")
+        if not isinstance(meta, dict):
+            meta = {}
 
-        # Any explicit score above minimal baseline counts as confident
-        if rerank_score is not None and rerank_score >= effective_floor:
-            has_confident_doc = True
-            break
-        if dense_score is not None and dense_score >= max(0.20, effective_floor):
-            has_confident_doc = True
-            break
-        if bm25_score is not None and bm25_score > 0.0:
-            has_confident_doc = True
-            break
+        # 1. Authoritative rerank_score: never allow bm25_score/dense score to override a low rerank_score
+        raw_rerank = meta.get("rerank_score")
+        if raw_rerank is not None:
+            rerank_val = _safe_float(raw_rerank)
+            if rerank_val is not None and rerank_val >= effective_floor:
+                return False
+            continue
 
-    # If context exists without explicit scores (e.g. synthetic test docs), consider it confident
-    if not has_confident_doc and any("content" in d and len(d["content"].strip()) > 20 for d in context):
-        has_confident_doc = True
+        # 2. Dense vector similarity score fallback (when rerank_score is absent)
+        raw_dense = meta.get("score")
+        if raw_dense is not None:
+            dense_val = _safe_float(raw_dense)
+            if dense_val is not None and dense_val >= max(0.20, effective_floor):
+                return False
+            continue
 
-    return not has_confident_doc
+        # 3. Graph RAG topological reasoning context (when triples are matched with non-empty content)
+        if meta.get("type") == "graph_rag_topological_reasoning":
+            try:
+                triples_count = int(meta.get("triples_count") or 0)
+            except (TypeError, ValueError):
+                triples_count = 0
+            if triples_count > 0 and content:
+                return False
+            continue
+
+        # 4. Sparse BM25 score fallback ONLY when neither rerank_score nor dense score is present
+        raw_bm25 = meta.get("bm25_score")
+        if raw_bm25 is not None:
+            bm25_val = _safe_float(raw_bm25)
+            if bm25_val is not None and bm25_val > 0.0 and content:
+                return False
+
+    return True
 
 
 async def generate_node(state: AgentState) -> Dict[str, Any]:
@@ -124,7 +170,9 @@ async def generate_node(state: AgentState) -> Dict[str, Any]:
     metadata = state.get("metadata", {})
 
     runtime_cfg = get_runtime_config()
-    llm = get_chat_llm()
+    effective_min_score = resolve_effective_min_score(runtime_cfg)
+    llm: Any = None
+    used_local_deterministic = False
     slash_command = str(metadata.get("slash_command") or "").strip().lower()
     has_tool_executed = bool(metadata.get("tool_executed"))
     has_approval_executed = bool(metadata.get("approval_executed"))
@@ -137,6 +185,7 @@ async def generate_node(state: AgentState) -> Dict[str, Any]:
         from backend.core.llm import LocalEnterpriseChatModel
 
         llm = LocalEnterpriseChatModel(streaming=True)
+        used_local_deterministic = True
         system_prompt = (
             "你是一位专业、亲切的企业 AI 智能助手。\n"
             "[Slash Command: /help]\n"
@@ -147,6 +196,7 @@ async def generate_node(state: AgentState) -> Dict[str, Any]:
         from backend.core.llm import LocalEnterpriseChatModel
 
         llm = LocalEnterpriseChatModel(streaming=True)
+        used_local_deterministic = True
         audit_summary = _build_audit_status_summary(metadata)
         system_prompt = (
             "你是一位严谨的企业 AI 智能助手。\n"
@@ -160,6 +210,7 @@ async def generate_node(state: AgentState) -> Dict[str, Any]:
         from backend.core.llm import LocalEnterpriseChatModel
 
         llm = LocalEnterpriseChatModel(streaming=True)
+        used_local_deterministic = True
         clarification_text = str(
             metadata.get("slot_clarification_question")
             or "您好，为确保业务准确办理，请补充必要的业务参数信息。"
@@ -181,7 +232,7 @@ async def generate_node(state: AgentState) -> Dict[str, Any]:
                 break
         approval_block = last_approval_msg or str(approval_res)
         rag_block = ""
-        if context and not _is_low_confidence_context(context, min_score=runtime_cfg.rag_min_score):
+        if context and not _is_low_confidence_context(context, min_score=effective_min_score):
             context_text = _format_context_blocks(context, runtime_cfg.rag_top_k)
             if context_text:
                 rag_block = f"\n\n【参考制度依据】：\n{context_text}"
@@ -196,7 +247,7 @@ async def generate_node(state: AgentState) -> Dict[str, Any]:
     elif has_tool_executed:
         tool_output = metadata.get("tool_output", "Success")
         rag_block = ""
-        if context and not _is_low_confidence_context(context, min_score=runtime_cfg.rag_min_score):
+        if context and not _is_low_confidence_context(context, min_score=effective_min_score):
             context_text = _format_context_blocks(context, runtime_cfg.rag_top_k)
             if context_text:
                 rag_block = f"\n\n【参考制度依据】：\n{context_text}"
@@ -217,9 +268,15 @@ async def generate_node(state: AgentState) -> Dict[str, Any]:
 
     # 3. RAG Knowledge Retrieval Branch
     elif intent == "retrieve":
-        is_low_conf = _is_low_confidence_context(context, min_score=runtime_cfg.rag_min_score)
+        is_low_conf = _is_low_confidence_context(context, min_score=effective_min_score)
 
         if is_low_conf or not context:
+            # Engineering-layer hard refusal: force deterministic local streaming synthesis
+            # and NEVER invoke external get_chat_llm() on low-confidence retrieval.
+            from backend.core.llm import LocalEnterpriseChatModel
+
+            llm = LocalEnterpriseChatModel(streaming=True)
+            used_local_deterministic = True
             system_prompt = (
                 "你是一位严谨的企业 AI 数字员工助手。\n"
                 "[Self-Correction: Low Confidence / No Direct Match]\n"
@@ -252,8 +309,12 @@ async def generate_node(state: AgentState) -> Dict[str, Any]:
 
     # Inject administrator-configured enterprise behavioral policy instruction if present
     extra_instruction = runtime_cfg.system_prompt_instruction.strip()
-    if extra_instruction:
+    if extra_instruction and not used_local_deterministic:
         system_prompt = f"{system_prompt}\n\n【企业管理员附加行为规范指令】：\n{extra_instruction}"
+
+    # Resolve chat LLM only for non-deterministic branches
+    if llm is None:
+        llm = get_chat_llm()
 
     # Build prompt messages for LLM execution
     prompt_messages: List[BaseMessage] = [SystemMessage(content=system_prompt)]
@@ -310,7 +371,7 @@ async def generate_node(state: AgentState) -> Dict[str, Any]:
 
     metric_model = (
         "local-enterprise-agent-v1"
-        if (used_fallback or runtime_cfg.llm_provider == "local_fallback")
+        if (used_fallback or used_local_deterministic or runtime_cfg.llm_provider == "local_fallback")
         else (runtime_cfg.llm_model or resolve_active_engine_name(runtime_cfg))
     )
     record_llm_tokens(metric_model, "input", input_tokens)
