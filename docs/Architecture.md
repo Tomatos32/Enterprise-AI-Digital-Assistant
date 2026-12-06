@@ -47,10 +47,12 @@
             ▼ (Sync Requests / Streaming)                   ▼ (Async File Tasks)
 ┌───────────────────────────────────────┐       ┌────────────────────────┐
 │       LangGraph Agent Core            │       │      Celery Worker     │
-│  ├─ Intent Router (Semantic Match)    │       │  ├─ PDF/DOCX/XLSX Parse│
-│  ├─ Planner Node                      │       │  ├─ Parent-Child Split │
-│  ├─ Memory Controller (Short/Long)    │       │  ├─ Embed & Vectorizer │
-│  └─ Checkpoint State Tracker          │       └───────────┬────────────┘
+│  ├─ Intent Router (Fast-Path + Agent) │       │  ├─ PDF/DOCX/XLSX Parse│
+│  ├─ ReAct Agent <-> Tool Loop         │       │  ├─ Parent-Child Split │
+│  │  (bind_tools / asyncio.gather /    │       │  ├─ Embed & Vectorizer │
+│  │   json-repair / MD5 Breaker)       │       └───────────┬────────────┘
+│  ├─ Bounded Re-Retrieval (<=1 Retry)  │                   │
+│  └─ MemorySaver & HITL Interrupt      │                   │
 └───────────────────┬───────────────────┘                   │
                     │                                       │ Write
                     ├───────────────────────────────────────┤
@@ -182,35 +184,43 @@
 
 ---
 
-### 4.2 LangGraph 智能体状态机设计
-与无状态的 LangChain Agent 相比，基于 LangGraph 的图编排允许我们将 Agent 的执行过程视为一个显式的**有向有环图 (DAG / Graph)**，包含节点 (Nodes)、边 (Edges) 和状态声明 (State)。
+### 4.2 LangGraph 智能体状态机设计 (`Issue-0072` 环状 ReAct 升级)
+与无状态的传统 Agent 相比，基于 LangGraph 的图编排将执行过程显式建模为**有向有环图 (Cyclic StateGraph)**，在保留高频简单意图单跳快速通道的同时，为复合多工具诉求提供受控 `agent <-> tool` ReAct 推理循环与低分检索限次自愈重检能力。
 
-#### 4.2.1 状态声明 (AgentState)
-LangGraph 的核心是共享的状态字典。我们在 Python 中定义如下结构：
-
+#### 4.2.1 状态声明 (`backend/graph/state.py` · `AgentState`)
 ```python
-from typing import Annotated, TypedDict, List, Dict, Any
+from typing import Annotated, Sequence, TypedDict, Any
 from langchain_core.messages import BaseMessage
-from langgraph.prebuilt import InjectedState
+import operator
 
-class AgentState(TypedDict):
-    messages: Annotated[List[BaseMessage], add_messages] # 会话消息历史，支持追加
-    current_intent: str                                  # 经过意图路由解析出的当前意图
-    retrieved_context: List[str]                         # 检索到的知识库上下文
-    tools_to_call: List[Dict[str, Any]]                  # 等待调用的工具列表
-    approval_needed: bool                                # 是否需要人工介入审批
-    approval_status: str                                 # 审批状态: Approved, Rejected, Pending
-    current_ticket_id: int                               # 当前关联的工单ID
-    token_usage: Dict[str, int]                          # 记录本次执行消耗的 Token
+class AgentState(TypedDict, total=False):
+    messages: Annotated[Sequence[BaseMessage], operator.add] # 会话消息历史，支持追加
+    user_id: str                                             # 当前认证用户标识
+    session_id: str                                          # 当前会话标识
+    current_step: str                                        # 当前执行阶段标记
+    metadata: dict[str, Any]                                 # 路由、抽槽、熔断与预算遥测元数据
+    intent: str                                              # 主意图: retrieve | tool | approval | agent | chat
+    secondary_intent: str                                    # 复合次意图: "" | tool | approval | agent
+    context: list[dict[str, Any]]                            # 检索与重排后的知识库上下文
+    agent_steps: int                                         # 本轮 ReAct agent_node 已执行步数
+    token_budget_used: int                                   # 本轮 ReAct 累计估算/实测 Token 预算
+    tool_call_hashes: list[str]                              # 本轮已执行的规范化 (tool_name, args) MD5 指纹
+    tool_retry_count: int                                    # 参数校验 Exception Grounding 连续自愈次数
+    retrieval_retry_count: int                               # 低分检索改写重检次数 (上限 1 次)
 ```
+注：`agent_steps`、`token_budget_used`、`tool_call_hashes`、`tool_retry_count`、`retrieval_retry_count` 均不绑定 `operator.add`，由 `router_node` 在每轮提问开始时统一清零，避免复用 `MemorySaver` 会话线程时跨轮状态污染。
 
-#### 4.2.2 流程控制节点
-- **Intent Router (意图路由节点)**：调用 LLM 进行小样本提示词分类（Few-Shot Classification），判断用户的真实意图，若为高频规则意图则直接由 Python 处理，其余按分支路由。
-- **Retrieve Node (知识检索节点)**：承接 RAG 管道，调用 Qdrant 服务，丰富 `retrieved_context`。
-- **Planner Node (计划分解节点)**：若意图为复杂任务，则生成 JSON 任务列表并写入 `tools_to_call`。
-- **Action Node (工具执行节点)**：依次调用已绑定的 API 工具，捕获异常，并把结果追加回 `messages`。
-- **Approval Checkpoint (审批检查点)**：如需发起审批，标记 `approval_needed = True` 并抛出中断。
-- **Response Generator (回答生成节点)**：将检索上下文、工具执行结果、消息历史拼装入提示词，让大模型生成最终答复。
+#### 4.2.2 流程控制节点与防死循环熔断引擎
+- **`router_node` (意图路由与快速通道守卫)**：支持 `retrieve`、`tool`、`approval`、`agent`、`chat` 五类主意图。高频单步请求（如闲聊、单次规章检索、单工具调用与缺参多轮补槽）继续走零额外开销的快速通道；复合多工具诉求或显式 `react_mode` 任务路由至 `agent` 节点。
+- **`retrieve_node` (混合检索与限次重检环 `retrieve -> retrieve`)**：Pass 1 执行 `arewrite` + `HyDE` + `HybridRetriever.retrieve` + Graph RAG。当 `route_after_retrieve` 检测到上下文仍低于 `resolve_effective_min_score()` 且 `retrieval_retry_count < RETRIEVAL_MAX_RETRIES`（默认 `1`）时，仅允许回环执行 1 次扩写重检（Pass 2 使用 `callbacks=[]`、`tags=["internal_rewriter"]` 的非思考改写或确定性关键词放宽，严禁 HyDE 泄露）；若 Pass 2 仍低置信，立即转入 `generate_node` 触发 `Issue-0069` 工程层硬拒答。
+- **`agent_node` (ReAct 规划节点 · `llm.bind_tools`)**：通过 `get_agent_llm()`（强制 `thinking=False`、`streaming=False`、`callbacks=[]`、`tags=["internal_agent"]`、超时控制与 `LocalEnterpriseChatModel` 离线回退）结合 `NativeOllamaChatModel` / `ResilientChatModel` 原生 `bind_tools(registry.get_openai_tools())` 生成结构化 `tool_calls`。每次调用前校验硬上限 `AGENT_MAX_STEPS=6` 与 `AGENT_MAX_TOKEN_BUDGET=12000`，超限即置 `react_halted=True` 并收敛输出。
+- **`tool_node` (并发工具执行、自愈校验与 MD5 熔断)**：
+  1. **并发执行**：对同一轮批量 `tool_calls` 使用 `asyncio.gather(..., return_exceptions=True)` 并发调用并按序回传 `ToolMessage`。
+  2. **`json-repair` + Pydantic Exception Grounding**：执行前通过 `registry.validate_and_repair_args()` 结合 `json-repair` 与 6 大工具 Pydantic v2 `args_schema`（`QueryEmployeeArgs`、`QueryInventoryArgs`、`CreateTicketArgs`、`CreatePurchaseArgs`、`SendEmailArgs`、`SearchKnowledgeBaseArgs`）修复并校验参数；失败时将 `ToolArgumentError` 结构化模式反馈写入 `ToolMessage`，允许 `agent_node` 自愈重试最多 `TOOL_MAX_RETRIES=2` 次，超限则标记 `validation_exhausted=True` 与 `react_halted=True`。
+  3. **MD5 重复调用熔断**：按规范化 `md5({"tool": name, "args": canonical_args})` 追踪 `tool_call_hashes`，命中重复调用即触发 `CIRCUIT_BREAKER` 阻断并结束循环。
+  4. **槽位瘦身与审批门禁**：`backend/tools/slot_extractor.py` 由 2,097 行精简至 **512 行（`-75.58%`）**，保留确定性中文/阿拉伯数字解析、枚举归一化、基于 `backend/core/departments.py` 与 MySQL `User`/`Inventory` 实体的校验及策略 5.1A/5.2A；`create_ticket` 强制绑定认证用户 `state_uid` 防越权；`create_purchase` 总额超过 `5,000` RMB 时强制升级 `approval_node`。
+- **`approval_node` (HITL 审批检查点)**：高风险超额采购挂起 `interrupt()` 并持久化审批单，待主管审批通过后按 `thread_id` 恢复执行。
+- **`generate_node` & `chat_ws.py` (纯净合成与流式隔离)**：`chat_ws.py` 在 `on_chat_model_stream` 中严格屏蔽 `langgraph_node == "agent"` 与 `"internal_agent"` 标签输出，确保中间规划推理与工具 JSON 绝不泄露至员工端；`generate_node` 清洗内部熔断/校验标记并保证发送给对话模型的末条消息为干净的 `HumanMessage`。
 
 ---
 

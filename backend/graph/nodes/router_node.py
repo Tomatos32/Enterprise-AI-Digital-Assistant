@@ -30,8 +30,8 @@ from backend.tools.slot_extractor import (
 
 logger = logging.getLogger(__name__)
 
-VALID_INTENTS = ("retrieve", "tool", "approval", "chat")
-VALID_SECONDARY_INTENTS = ("", "tool", "approval")
+VALID_INTENTS = ("retrieve", "tool", "approval", "agent", "chat")
+VALID_SECONDARY_INTENTS = ("", "tool", "approval", "agent")
 VALID_TOOL_HINTS = (
     "query_employee",
     "query_inventory",
@@ -557,6 +557,43 @@ def _detect_purchase_without_amount(q_lower: str) -> bool:
     return False
 
 
+def _detect_multi_tool_agent_intent(q_lower: str, query: str) -> bool:
+    """Detects composite multi-tool queries that require bounded ReAct planning."""
+    if _is_policy_inquiry(q_lower) and not _has_explicit_action_submission(q_lower):
+        return False
+
+    has_emp_cue = any(w in q_lower for w in ("员工", "employee", "同事")) and (
+        any(attr in q_lower for attr in EMPLOYEE_CONTACT_ATTRS)
+        or bool(re.search(r"(?:查(?:询|一下|下)?|找(?:一下|下)?)\s*(?:员工|同事)", q_lower))
+    )
+    if not has_emp_cue:
+        person_match = _PERSON_NAME_ATTR_RE.search(query)
+        if person_match and not any(person_match.group(0).startswith(np) for np in _NON_PERSON_PREFIXES):
+            has_emp_cue = True
+
+    has_inv_cue = any(w in q_lower for w in ("库存", "inventory", "余量", "现货", "备货")) or (
+        any(item in q_lower for item in INVENTORY_ITEM_WORDS)
+        and any(p in q_lower for p in INVENTORY_STOCK_PHRASES)
+        and not any(w in q_lower for w in ("借用", "借机", "期限", "多久", "几天", "归还"))
+    )
+
+    has_ticket_word = any(kw in q_lower for kw in TICKET_EXPLICIT_PHRASES) or "工单" in q_lower
+    # Preserve fast-path single ticket+notification requests like "帮忙创建工单，提交硬件申请发邮件通知"
+    if has_ticket_word and not (has_emp_cue or has_inv_cue):
+        return False
+
+    has_email_cue = any(kw in q_lower for kw in EMAIL_ACTION_PHRASES) or bool(
+        re.search(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}", query)
+        and any(w in q_lower for w in ("发", "转发", "通知", "抄送", "邮件"))
+    )
+    has_purchase_cue = any(w in q_lower for w in ("采购", "购买", "申购", "下单")) and (
+        any(item in q_lower for item in INVENTORY_ITEM_WORDS)
+        or parse_purchase_amount(query) is not None
+    )
+
+    return sum(bool(x) for x in (has_emp_cue, has_inv_cue, has_email_cue, has_ticket_word, has_purchase_cue)) >= 2
+
+
 def _detect_compound_intent(q_lower: str, query: str, amount: Optional[float]) -> Tuple[Optional[str], Optional[str], Optional[str]]:
     """Detects compound two-step requests: policy check (retrieve) + action (tool or approval).
 
@@ -727,16 +764,17 @@ _ROUTER_SYSTEM_PROMPT = """你是企业级 AI 助手的意图路由器。请根�
 - "retrieve": 查询企业规章制度、SOP流程、审批权限规定、报销/差旅/休假/考勤/借用/安全/SLA标准、入职各岗位/角色设备配发标准、制度追问（如"采购超过5万需要谁审批？"、"入职各角色会分配什么设备？"、"P1工单SLA多久？"、"如果超过这个天数呢？"）。
 - "tool": 执行实时业务查询或操作——查具体员工电话/邮箱/部门/职级(query_employee)、查仓库实时设备库存/余量/现货台数(query_inventory，仅限问库存/余量/有没有现货)、创建企业协同工单(create_ticket，覆盖 IT 报修/备用机借用、行政人事、采购验收、财务报销特批、安全合规审查、客户售后升级；注意：询问借用几天/超标怎么批/SLA等规则属于 "retrieve"，不是 "tool")、发送邮件(send_email)、提交<=5000元小额采购(create_purchase)。
 - "approval": 发起或提交大额采购审批（总金额>5000元）或明确要求发起人机协同审批申请（如"帮我买2台3500元显示器"、"那帮我提交一个吧"承接前文采购）。注意：仅询问审批规定/流程属于 "retrieve"，不是 "approval"。
+- "agent": 多工具串联/并行复合任务（例如"先查张伟邮箱再查MacBook库存"、"先查员工邮箱再给他发邮件通知"等涉及2个及以上不同业务工具协同）。单一工具查询或单个工单提交仍设 "tool"。
 - "chat": 寒暄问候、闲聊、翻译、文本润色/摘要、编程问答等与企业制度和业务操作无关的通用对话。
 
 可选次级意图 (secondary_intent):
-- 仅当用户在同一句话明确要求"先查制度/核对标准，再执行工具或提交审批"时，设 intent="retrieve"，secondary_intent="tool" 或 "approval"；否则为 null。
+- 仅当用户在同一句话明确要求"先查制度/核对标准，再执行工具或提交审批"时，设 intent="retrieve"，secondary_intent="tool"、"approval" 或 "agent"；否则为 null。
 
 tool_hint 约束:
 - 当 intent 为 "tool" 时，必须输出具体的 tool_hint（仅限 query_employee / query_inventory / create_ticket / send_email / create_purchase / search_knowledge_base），禁止返回 null；仅当 intent 不为 "tool" 且无工具关联时设 tool_hint 为 null。
 
 输出严格 JSON 格式:
-{"intent":"retrieve|tool|approval|chat","secondary_intent":null,"tool_hint":null,"confidence":0.9,"reason":"简短理由"}"""
+{"intent":"retrieve|tool|approval|agent|chat","secondary_intent":null,"tool_hint":null,"confidence":0.9,"reason":"简短理由"}"""
 
 
 def _build_llm_router_messages(
@@ -804,7 +842,7 @@ def _parse_llm_router_json(raw_text: str) -> Optional[Dict[str, Any]]:
     secondary_intent = ""
     if raw_secondary is not None:
         sec_str = str(raw_secondary).strip().lower()
-        if sec_str in ("tool", "approval") and intent == "retrieve":
+        if sec_str in ("tool", "approval", "agent") and intent == "retrieve":
             secondary_intent = sec_str
 
     raw_tool_hint = parsed.get("tool_hint")
@@ -929,6 +967,16 @@ async def _classify_with_llm(
         parsed["tool_hint"] = None
         parsed["reason"] = "safety_guard_policy_over_ticket"
     elif (
+        parsed["intent"] == "agent"
+        and _is_policy_inquiry(q_lower)
+        and not _has_explicit_action_submission(q_lower)
+    ):
+        logger.info("[RouterNode] Safety guard overrode LLM 'agent' -> 'retrieve' for policy inquiry.")
+        parsed["intent"] = "retrieve"
+        parsed["secondary_intent"] = ""
+        parsed["tool_hint"] = None
+        parsed["reason"] = "safety_guard_policy_over_agent"
+    elif (
         parsed["intent"] == "chat"
         and _is_policy_inquiry(q_lower)
         and any(kw in q_lower for kw in ENTERPRISE_KNOWLEDGE_KEYWORDS)
@@ -977,6 +1025,10 @@ def _classify_deterministic_fallback(
     if comp_primary and comp_secondary:
         return comp_primary, comp_secondary, comp_tool, 0.90, f"compound_{comp_primary}_{comp_secondary}"
 
+    # 2.5 Composite multi-tool ReAct agent intent
+    if _detect_multi_tool_agent_intent(q_lower, query):
+        return "agent", "", None, 0.88, "composite_multi_tool_agent"
+
     # 3. Multi-turn follow-up resolution (inheritance or intent shift across 6 turns)
     mt_intent, mt_tool, mt_reason = _infer_multi_turn_intent(query, q_lower, history)
     if mt_intent:
@@ -1019,6 +1071,7 @@ def _classify_deterministic_fallback(
 _ROUTING_METHOD_TIER_MAP: Dict[str, str] = {
     "explicit_state_intent": "tier_0_override",
     "metadata_override": "tier_0_override",
+    "metadata_react_mode": "tier_0_override",
     "explicit_tool_calls": "tier_0_override",
     "empty_query_guard": "tier_0_override",
     "slash_command": "tier_1_directive",
@@ -1054,15 +1107,26 @@ def _build_route_result(
 ) -> Dict[str, Any]:
     """Constructs standardized AgentState update returned by router_node."""
     updated_meta = dict(metadata)
-    # Clear per-turn execution flags so reused LangGraph threads never inherit stale tool/approval state
-    updated_meta.pop("tool_executed", None)
-    updated_meta.pop("tool_output", None)
-    updated_meta.pop("approval_executed", None)
-    updated_meta.pop("approval_result", None)
-    updated_meta.pop("slot_clarification_needed", None)
-    updated_meta.pop("slot_clarification_question", None)
-    updated_meta.pop("missing_slots", None)
-    updated_meta.pop("escalate_to_approval", None)
+    # Clear per-turn execution flags so reused LangGraph threads never inherit stale tool/approval/ReAct state
+    for stale_key in (
+        "tool_executed",
+        "tool_output",
+        "approval_executed",
+        "approval_result",
+        "slot_clarification_needed",
+        "slot_clarification_question",
+        "missing_slots",
+        "escalate_to_approval",
+        "react_active",
+        "react_halted",
+        "halt_reason",
+        "agent_draft_answer",
+        "circuit_breaker_tripped",
+        "validation_exhausted",
+        "_retrieval_pass_1_done",
+        "retrieval_retried",
+    ):
+        updated_meta.pop(stale_key, None)
     if not preserve_pending_slots:
         updated_meta.pop("pending_slot_tool", None)
         updated_meta.pop("pending_slots", None)
@@ -1112,6 +1176,11 @@ def _build_route_result(
         "secondary_intent": secondary_intent,
         "metadata": updated_meta,
         "current_step": "routed",
+        "agent_steps": 0,
+        "token_budget_used": 0,
+        "tool_call_hashes": [],
+        "tool_retry_count": 0,
+        "retrieval_retry_count": 0,
     }
 
 
@@ -1146,6 +1215,15 @@ async def router_node(state: AgentState) -> Dict[str, Any]:
             routing_method="metadata_override",
             confidence=1.0,
             reason="metadata_override_intent",
+        )
+
+    if metadata.get("react_mode") is True:
+        return _build_route_result(
+            "agent",
+            metadata,
+            routing_method="metadata_react_mode",
+            confidence=1.0,
+            reason="explicit_react_mode",
         )
 
     messages = list(state.get("messages", []))
@@ -1440,6 +1518,18 @@ async def router_node(state: AgentState) -> Dict[str, Any]:
             confidence=0.95,
             reason=f"compound_{comp_primary}_{comp_secondary}",
             tool_hint=comp_tool,
+            normalized_query=query,
+            parsed_amount=amount,
+        )
+
+    # Composite multi-tool ReAct agent requests (e.g. "先查一下张伟的邮箱，再查一下MacBook库存")
+    if _detect_multi_tool_agent_intent(q_lower, query):
+        return _build_route_result(
+            "agent",
+            metadata,
+            routing_method="deterministic_guard",
+            confidence=0.95,
+            reason="composite_multi_tool_agent",
             normalized_query=query,
             parsed_amount=amount,
         )

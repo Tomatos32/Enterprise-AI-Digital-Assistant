@@ -18,3 +18,8 @@ class AgentState(TypedDict, total=False):
     intent: str
     secondary_intent: str
     context: list[dict[str, Any]]
+    agent_steps: int
+    token_budget_used: int
+    tool_call_hashes: list[str]
+    tool_retry_count: int
+    retrieval_retry_count: int

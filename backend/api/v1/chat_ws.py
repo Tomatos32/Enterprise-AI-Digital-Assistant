@@ -368,10 +368,11 @@ async def process_ws_chat_stream(
             name = event.get("name", "")
 
             # 1. Node Execution Transition Events
-            if kind == "on_chain_start" and name in ["router", "retrieve", "tool", "approval", "generate"]:
+            if kind == "on_chain_start" and name in ["router", "retrieve", "agent", "tool", "approval", "generate"]:
                 step_mapping = {
                     "router": "意图理解与业务范畴分析",
                     "retrieve": "调取企业规章与制度知识库",
+                    "agent": "规划多步协同与工具调度",
                     "tool": "核验业务系统实时数据",
                     "approval": "生成人机协同审批确认单据",
                     "generate": "依据核验条款组织回复建议",
@@ -396,7 +397,22 @@ async def process_ws_chat_stream(
                 output = event.get("data", {}).get("output", {})
                 context = output.get("context", []) if isinstance(output, dict) else []
                 effective_min_score = resolve_effective_min_score(get_runtime_config())
+                output_meta = output.get("metadata", {}) if isinstance(output, dict) else {}
                 if context and not _is_low_confidence_context(context, min_score=effective_min_score):
+                    if isinstance(output_meta, dict) and output_meta.get("retrieval_retried"):
+                        retry_title = "扩展检索关键词并再次核验制度条款"
+                        if retry_title not in thought_steps_history:
+                            thought_steps_history.append(retry_title)
+                            await safe_send_json(
+                                websocket,
+                                {
+                                    "type": "thought_step",
+                                    "step": "rerank_retry",
+                                    "title": retry_title,
+                                    "thread_id": thread_id,
+                                    "session_id": session_id,
+                                },
+                            )
                     top_doc = context[0] if isinstance(context[0], dict) else {}
                     raw_meta = top_doc.get("metadata")
                     meta: Dict[str, Any] = raw_meta if isinstance(raw_meta, dict) else {}
@@ -446,10 +462,12 @@ async def process_ws_chat_stream(
                 event_tags = event.get("tags") or []
                 if (
                     event_meta.get("langgraph_node") in ("router", "retrieve", "tool", "approval")
+                    or event_meta.get("langgraph_node") == "agent"
                     or "internal_router" in event_tags
                     or "internal_rewriter" in event_tags
                     or "internal_slot_extractor" in event_tags
                     or "internal_hyde" in event_tags
+                    or "internal_agent" in event_tags
                 ):
                     continue
                 # Deduplicate nested ChatOpenAI / EnterpriseChatOpenAI / NativeOllamaChatModel stream events when wrapped in ResilientChatModel

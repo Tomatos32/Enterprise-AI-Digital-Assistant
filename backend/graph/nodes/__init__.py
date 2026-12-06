@@ -5,6 +5,7 @@ from backend.graph.nodes.retrieve_node import retrieve_node
 from backend.graph.nodes.tool_node import tool_node
 from backend.graph.nodes.generate_node import generate_node
 from backend.graph.nodes.approval_node import approval_node
+from backend.graph.nodes.agent_node import agent_node
 
 __all__ = [
     "router_node",
@@ -12,4 +13,5 @@ __all__ = [
     "tool_node",
     "generate_node",
     "approval_node",
+    "agent_node",
 ]

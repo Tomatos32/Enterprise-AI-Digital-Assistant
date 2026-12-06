@@ -36,9 +36,12 @@ from backend.graph.nodes.router_node import router_node
 from backend.graph.nodes.tool_node import tool_node
 from backend.graph.state import AgentState
 from backend.graph.workflow import build_graph, route_after_tool
+from pathlib import Path
 from backend.models.approval import Approval
+from backend.models.inventory import Inventory
 from backend.models.purchase import Purchase
 from backend.models.ticket import Ticket
+from backend.models.user import User
 from backend.tools import slot_extractor
 from backend.tools.slot_extractor import (
     detect_pending_clarification_context,
@@ -585,3 +588,49 @@ def test_chat_ws_stream_isolation_guards_internal_slot_extractor():
     ws_source = inspect.getsource(chat_ws_module.process_ws_chat_stream)
     assert '"internal_slot_extractor"' in ws_source
     assert '("router", "retrieve", "tool", "approval")' in ws_source
+
+
+@pytest.mark.asyncio
+async def test_slot_extractor_db_entity_lookup_and_line_budget(isolated_db_and_offline_llm):
+    """Tests dynamic SQLAlchemy entity lookup and verifies slot_extractor.py slimmed line budget."""
+    db = isolated_db_and_offline_llm
+    db.add(
+        User(
+            employee_id="EMP-9999",
+            name="赵敏",
+            department="安全合规部",
+            title="安全架构师",
+            rank="P7",
+            email="zhaomin@company.com",
+        )
+    )
+    db.add(
+        Inventory(
+            item_id="INV-T99",
+            item_name="ThinkPad P16 工作站",
+            spec="i9/64G",
+            unit_price=19999.0,
+            stock=5,
+            department="IT运维部",
+        )
+    )
+    db.commit()
+
+    emp_res = await extract_slots_for_tool(
+        "query_employee",
+        "帮我查一下赵敏的联系方式",
+        [HumanMessage(content="帮我查一下赵敏的联系方式")],
+    )
+    assert emp_res.is_complete
+    assert emp_res.slots["name"] == "赵敏"
+
+    inv_res = await extract_slots_for_tool(
+        "query_inventory",
+        "请问仓库里ThinkPad P16 工作站还有库存吗",
+        [HumanMessage(content="请问仓库里ThinkPad P16 工作站还有库存吗")],
+    )
+    assert inv_res.is_complete
+    assert inv_res.slots["item_name"] == "ThinkPad P16 工作站"
+
+    lines = Path(slot_extractor.__file__).read_text(encoding="utf-8").splitlines()
+    assert len(lines) <= 550

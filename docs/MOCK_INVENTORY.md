@@ -2,8 +2,8 @@
 # Global Asset Inventory & Feasible Realization Specification
 
 > **文档性质**：面向用户视角的真实化落地、可及性边界与 Mock 割接规范  
-> **版本定义**：V2.7 (V2.0 真实化割接规范 + Sprint R-05 ~ P-01 / Issue-0056~0069 全仓 Mock、多部门演示数据、MySQL 8.4/Alembic 与真 Embedding/Reranker 核销台账)  
-> **最后维护**：2026-12-03  
+> **版本定义**：V2.8 (V2.0 真实化割接规范 + Sprint R-05 ~ P-02 / Issue-0056~0072 全仓 Mock、多部门演示数据、MySQL 8.4/Alembic、真 Embedding/Reranker 与 ReAct 离线降级核销台账)  
+> **最后维护**：2026-12-06  
 
 ---
 
@@ -210,7 +210,8 @@ WECOM_WEBHOOK_URL=
 
 | 模块分类 | 资产 / 组件名 | 代码物理位置 | 行为与边界说明 |
 | :--- | :--- | :--- | :--- |
-| **LLM 离线兜底引擎** | `LocalEnterpriseChatModel`, `ResilientChatModel` | `backend/core/llm.py` | 主模型（Ollama / DeepSeek / OpenAI / vLLM）未配置或调用失败时，自动降级为基于检索上下文与工具结果的确定性流式响应合成器。 |
+| **LLM 离线兜底引擎** | `LocalEnterpriseChatModel`, `ResilientChatModel` | `backend/core/llm.py` | 主模型（Ollama / DeepSeek / OpenAI / vLLM）未配置或调用失败时，自动降级为基于检索上下文与工具结果的确定性流式响应合成器；`Issue-0072` 起同时支持 `bind_tools()` 与离线 `[ReAct Agent]` `tool_calls`/`ToolMessage` 确定性合成。 |
+| **槽位提取空库实体兜底** | `_FALLBACK_ITEMS`, `_load_db_entities()` | `backend/tools/slot_extractor.py` | `[Issue-0072 瘦身至 512 行]` 默认通过 `SessionLocal` 读取 MySQL `Inventory.item_name` 与 `User.name` 进行实体校验；仅当数据库离线或库存表为空时降级使用最小化 `_FALLBACK_ITEMS` 名称集合（严禁目录参考价自动回填，严守策略 5.2A）。 |
 | **网关与容灾测试桩** | `LLMGateway` (`_default_primary`, `_default_fallback`) | `backend/core/llm_gateway.py`, `backend/core/llm_infra.py` | 未传入真实 `llm_caller` / `primary_func` 时提供轻量离线模拟响应，用于网关缓存与熔断单测。 |
 | **本地语义向量兜底（仅测试/显式配置）** | `LocalSemanticEngine` (`local-semantic-ngram-v1`) | `backend/rag/embeddings.py` | `[Issue-0069 已收紧]` 彻底消除非测试模式下静默 SHA-256 哈希伪向量默认降级与 `_adapt_dimension()` 伪填充；生产/开发默认使用真实 `FastEmbedEngine` (`BAAI/bge-small-zh-v1.5`, 512-d ONNX) 或 `OpenAIEmbeddingEngine`，仅当 `is_testing_mode()` 或显式 `EMBEDDING_PROVIDER=local_semantic` 时允许启用并输出显著告警（非测试 `auto` 不可用时显式抛出 `RuntimeError`）。 |
 | **重排词面兜底（仅测试/显式配置）** | `Reranker` (`lexical_fallback`) | `backend/rag/retriever.py` | `[Issue-0069 已收紧]` 默认采用双模 `BAAI/bge-reranker-v2-m3`（SiliconFlow `POST /v1/rerank` 与本地 CUDA FP16/ONNX 互为 Failover）；`lexical_fallback` 仅限显式指定或 `is_testing_mode()` 无模型单测兜底，并在日志及文档元数据中显式标注 `rerank_mode="lexical_fallback"`。 |

@@ -12,19 +12,109 @@ import asyncio
 import json
 import logging
 import re
-from typing import Any, AsyncIterator, Dict, List, Optional
+from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Sequence, Tuple, Type, Union
 import httpx
 
 from langchain_core.callbacks import AsyncCallbackManagerForLLMRun, CallbackManagerForLLMRun
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, SystemMessage
+from langchain_core.messages import (
+    AIMessage,
+    AIMessageChunk,
+    BaseMessage,
+    HumanMessage,
+    InvalidToolCall,
+    SystemMessage,
+    ToolCall,
+    ToolMessage,
+)
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
+from langchain_core.tools import BaseTool
+from langchain_core.utils.function_calling import convert_to_openai_tool
 from langchain_openai import ChatOpenAI
-from pydantic import SecretStr
+from pydantic import BaseModel, SecretStr
 
 from backend.core.config import settings
 
 logger = logging.getLogger(__name__)
+
+
+def _normalize_openai_tools(
+    tools: Sequence[Union[Dict[str, Any], Type[BaseModel], Callable[..., Any], BaseTool]],
+) -> List[Dict[str, Any]]:
+    """Converts heterogeneous tool definitions into standard OpenAI function-calling schemas."""
+    normalized: List[Dict[str, Any]] = []
+    for item in tools:
+        if isinstance(item, dict):
+            if item.get("type") == "function" and isinstance(item.get("function"), dict):
+                normalized.append(dict(item))
+            elif "name" in item:
+                normalized.append({
+                    "type": "function",
+                    "function": {
+                        "name": str(item["name"]),
+                        "description": str(item.get("description") or ""),
+                        "parameters": item.get("parameters") or {"type": "object", "properties": {}},
+                    },
+                })
+            else:
+                normalized.append(convert_to_openai_tool(item))
+        else:
+            normalized.append(convert_to_openai_tool(item))
+    return normalized
+
+
+def _parse_ollama_tool_calls(
+    raw_calls: Any,
+) -> Tuple[List[ToolCall], List[InvalidToolCall]]:
+    """Parses Ollama message.tool_calls into LangChain valid tool_calls and invalid_tool_calls."""
+    valid_calls: List[ToolCall] = []
+    invalid_calls: List[InvalidToolCall] = []
+    if not isinstance(raw_calls, list):
+        return valid_calls, invalid_calls
+
+    for idx, call in enumerate(raw_calls):
+        if not isinstance(call, dict):
+            continue
+        raw_fn = call.get("function")
+        fn: Dict[str, Any] = raw_fn if isinstance(raw_fn, dict) else call
+        name = str(fn.get("name") or call.get("name") or "").strip()
+        if not name:
+            continue
+        call_id = str(call.get("id") or f"call_{name}_{idx}")
+        raw_args = fn.get("arguments", {})
+
+        if isinstance(raw_args, dict):
+            valid_calls.append(ToolCall(id=call_id, name=name, args=raw_args, type="tool_call"))
+        elif isinstance(raw_args, str):
+            stripped = raw_args.strip()
+            if not stripped:
+                valid_calls.append(ToolCall(id=call_id, name=name, args={}, type="tool_call"))
+                continue
+            try:
+                parsed = json.loads(stripped)
+                if isinstance(parsed, dict):
+                    valid_calls.append(ToolCall(id=call_id, name=name, args=parsed, type="tool_call"))
+                else:
+                    invalid_calls.append(
+                        InvalidToolCall(
+                            id=call_id,
+                            name=name,
+                            args=raw_args,
+                            error="Tool arguments JSON is not an object",
+                            type="invalid_tool_call",
+                        )
+                    )
+            except Exception as exc:
+                invalid_calls.append(
+                    InvalidToolCall(
+                        id=call_id,
+                        name=name,
+                        args=raw_args,
+                        error=str(exc),
+                        type="invalid_tool_call",
+                    )
+                )
+    return valid_calls, invalid_calls
 
 
 class LocalEnterpriseChatModel(BaseChatModel):
@@ -39,10 +129,215 @@ class LocalEnterpriseChatModel(BaseChatModel):
     temperature: float = 0.2
     max_tokens: int = 4096
     streaming: bool = True
+    bound_tools: Optional[List[Dict[str, Any]]] = None
+    tool_choice: Optional[Any] = None
 
     @property
     def _llm_type(self) -> str:
         return "local_enterprise_chat"
+
+    def bind_tools(
+        self,
+        tools: Sequence[Union[Dict[str, Any], Type[BaseModel], Callable[..., Any], BaseTool]],
+        *,
+        tool_choice: Optional[str] = None,
+        **kwargs: Any,
+    ) -> "LocalEnterpriseChatModel":
+        """Returns a copy of LocalEnterpriseChatModel with normalized tools bound."""
+        return self.model_copy(
+            update={
+                "bound_tools": _normalize_openai_tools(tools),
+                "tool_choice": tool_choice,
+            }
+        )
+
+    def _synthesize_bound_react_message(self, messages: List[BaseMessage]) -> AIMessage:
+        """Deterministic offline ReAct planner for bound-tool multi-step execution."""
+        last_human_idx = -1
+        query = ""
+        for idx, msg in enumerate(messages):
+            if isinstance(msg, HumanMessage) or getattr(msg, "type", "") == "human":
+                last_human_idx = idx
+                query = str(msg.content)
+
+        turn_tool_msgs: List[ToolMessage] = [
+            m for m in messages[last_human_idx + 1 :] if isinstance(m, ToolMessage)
+        ]
+        bound_names = {
+            str(t.get("function", {}).get("name") or "")
+            for t in (self.bound_tools or [])
+            if isinstance(t, dict) and isinstance(t.get("function"), dict)
+        }
+
+        # Halt cleanly if circuit breaker or validation exhaustion occurred
+        for tm in turn_tool_msgs:
+            txt = str(tm.content)
+            if "CIRCUIT_BREAKER" in txt or "VALIDATION_EXHAUSTED" in txt:
+                return AIMessage(
+                    content=self._summarize_turn_tool_messages(turn_tool_msgs),
+                    tool_calls=[],
+                    response_metadata={"model_name": self.model_name, "local_fallback": True},
+                )
+
+        executed_ok = {
+            str(getattr(tm, "name", "") or "")
+            for tm in turn_tool_msgs
+            if "VALIDATION_ERROR" not in str(tm.content)
+        }
+
+        q_lower = query.lower()
+        planned_calls: List[ToolCall] = []
+
+        if not turn_tool_msgs:
+            # Round 1: schedule independent lookups / actions requested in query
+            if "query_employee" in bound_names and any(
+                k in q_lower for k in ("员工", "同事", "邮箱", "电话", "联系方式", "工号", "职级", "发邮件", "邮件通知")
+            ):
+                emp_match = re.search(
+                    r"(?:给|向|查(?:询|一下|下)?|找(?:一下|下)?)\s*(?:[一-龥A-Za-z]{2,6}部(?:的)?)?\s*(?:员工|同事)?\s*(EMP-\d+|[一-龥]{2,4})",
+                    query,
+                )
+                emp_name = emp_match.group(1).strip() if emp_match else ""
+                if not emp_name:
+                    m2 = re.search(r"([一-龥]{2,4})(?:的)?(?:邮箱|电话|联系方式|工号|职级|部门)", query)
+                    emp_name = m2.group(1).strip() if m2 else ""
+                if emp_name:
+                    planned_calls.append(
+                        ToolCall(
+                            id="call_local_query_employee_1",
+                            name="query_employee",
+                            args={"name": emp_name},
+                            type="tool_call",
+                        )
+                    )
+
+            if "query_inventory" in bound_names and any(
+                k in q_lower for k in ("库存", "inventory", "余量", "现货", "备货")
+            ):
+                item_name = ""
+                for candidate in ("MacBook Pro 16", "MacBook Pro", "MacBook", "ThinkPad X1 Carbon", "ThinkPad", "显示器", "办公椅", "无线鼠标"):
+                    if candidate.lower() in q_lower:
+                        item_name = candidate
+                        break
+                if not item_name:
+                    im = re.search(r"([A-Za-z0-9一-龥 ._-]{2,20}?)(?:的)?(?:库存|余量|现货)", query)
+                    if im:
+                        item_name = im.group(1).strip()
+                if item_name:
+                    planned_calls.append(
+                        ToolCall(
+                            id="call_local_query_inventory_1",
+                            name="query_inventory",
+                            args={"item_name": item_name},
+                            type="tool_call",
+                        )
+                    )
+
+            if "search_knowledge_base" in bound_names and any(
+                k in q_lower for k in ("制度", "规章", "规范", "政策", "sop", "细则", "标准", "年假", "借用期限")
+            ):
+                planned_calls.append(
+                    ToolCall(
+                        id="call_local_search_kb_1",
+                        name="search_knowledge_base",
+                        args={"query": query, "top_k": 3},
+                        type="tool_call",
+                    )
+                )
+
+            if "create_ticket" in bound_names and any(
+                k in q_lower for k in ("工单", "报修", "报障", "故障", "蓝屏", "掉线", "闪退")
+            ):
+                planned_calls.append(
+                    ToolCall(
+                        id="call_local_create_ticket_1",
+                        name="create_ticket",
+                        args={
+                            "title": query[:28],
+                            "description": query,
+                            "priority": "P1" if any(k in q_lower for k in ("紧急", "宕机", "断网", "崩溃")) else "P3",
+                            "department": "IT",
+                        },
+                        type="tool_call",
+                    )
+                )
+
+            if "send_email" in bound_names and any(k in q_lower for k in ("发邮件", "发送邮件", "邮件通知", "发封邮件")):
+                email_m = re.search(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}", query)
+                if email_m:
+                    planned_calls.append(
+                        ToolCall(
+                            id="call_local_send_email_1",
+                            name="send_email",
+                            args={
+                                "to_email": email_m.group(0),
+                                "subject": "业务协同通知",
+                                "body": query,
+                            },
+                            type="tool_call",
+                        )
+                    )
+
+            if planned_calls:
+                return AIMessage(
+                    content="",
+                    tool_calls=planned_calls,
+                    response_metadata={"model_name": self.model_name, "local_fallback": True},
+                )
+
+        # Round 2+: chain send_email after employee lookup if email was requested
+        if (
+            "send_email" in bound_names
+            and "send_email" not in executed_ok
+            and any(k in q_lower for k in ("发邮件", "发送邮件", "邮件通知", "发封邮件", "通知他", "通知她"))
+        ):
+            resolved_email = None
+            for tm in turn_tool_msgs:
+                if getattr(tm, "name", "") == "query_employee":
+                    em = re.search(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}", str(tm.content))
+                    if em:
+                        resolved_email = em.group(0)
+                        break
+            if resolved_email:
+                return AIMessage(
+                    content="",
+                    tool_calls=[
+                        ToolCall(
+                            id="call_local_send_email_2",
+                            name="send_email",
+                            args={
+                                "to_email": resolved_email,
+                                "subject": "业务协同通知",
+                                "body": query,
+                            },
+                            type="tool_call",
+                        )
+                    ],
+                    response_metadata={"model_name": self.model_name, "local_fallback": True},
+                )
+
+        if turn_tool_msgs:
+            return AIMessage(
+                content=self._summarize_turn_tool_messages(turn_tool_msgs),
+                tool_calls=[],
+                response_metadata={"model_name": self.model_name, "local_fallback": True},
+            )
+
+        return AIMessage(
+            content=self._synthesize_response(messages),
+            tool_calls=[],
+            response_metadata={"model_name": self.model_name, "local_fallback": True},
+        )
+
+    @staticmethod
+    def _summarize_turn_tool_messages(tool_msgs: List[ToolMessage]) -> str:
+        """Formats clean user-facing summary from ReAct tool observations."""
+        parts: List[str] = []
+        for idx, tm in enumerate(tool_msgs, 1):
+            t_name = getattr(tm, "name", None) or f"step_{idx}"
+            raw = str(tm.content).strip()
+            parts.append(f"{idx}. [{t_name}] {raw}")
+        return "已完成多步业务处理：\n" + "\n".join(parts)
 
     def _synthesize_response(self, messages: List[BaseMessage]) -> str:
         """Synthesizes structured enterprise response based on prompt and context."""
@@ -174,6 +469,9 @@ class LocalEnterpriseChatModel(BaseChatModel):
         run_manager: Optional[CallbackManagerForLLMRun] = None,
         **kwargs: Any,
     ) -> ChatResult:
+        if self.bound_tools:
+            message = self._synthesize_bound_react_message(messages)
+            return ChatResult(generations=[ChatGeneration(message=message)])
         content = self._synthesize_response(messages)
         message = AIMessage(
             content=content,
@@ -188,6 +486,9 @@ class LocalEnterpriseChatModel(BaseChatModel):
         run_manager: Optional[AsyncCallbackManagerForLLMRun] = None,
         **kwargs: Any,
     ) -> ChatResult:
+        if self.bound_tools:
+            message = self._synthesize_bound_react_message(messages)
+            return ChatResult(generations=[ChatGeneration(message=message)])
         content = self._synthesize_response(messages)
         message = AIMessage(
             content=content,
@@ -203,7 +504,19 @@ class LocalEnterpriseChatModel(BaseChatModel):
         **kwargs: Any,
     ) -> AsyncIterator[ChatGenerationChunk]:
         """Asynchronously streams response token by token to trigger on_chat_model_stream."""
-        content = self._synthesize_response(messages)
+        if self.bound_tools:
+            bound_msg = self._synthesize_bound_react_message(messages)
+            content = str(bound_msg.content or "")
+            if bound_msg.tool_calls or not content:
+                yield ChatGenerationChunk(
+                    message=AIMessageChunk(
+                        content=content,
+                        tool_calls=bound_msg.tool_calls,
+                    )
+                )
+                return
+        else:
+            content = self._synthesize_response(messages)
 
         # Natural token segmentation (split by characters, punctuation, and markdown delimiters)
         tokens = re.findall(r"\[\w+ Answer\]|\n\n|\n|[，。、：；！？]|\*\*.*?\*\*|\w+|[一-龥]|\s+|[^\w\s]", content)
@@ -249,7 +562,7 @@ class EnterpriseChatOpenAI(ChatOpenAI):
 
 
 class NativeOllamaChatModel(BaseChatModel):
-    """High-Performance Native Ollama Chat Model supporting non-blocking think mode control."""
+    """High-Performance Native Ollama Chat Model supporting non-blocking think mode and tool calling."""
 
     model_name: str = "qwen3.5:2b"
     base_url: str = "http://127.0.0.1:11434"
@@ -258,25 +571,92 @@ class NativeOllamaChatModel(BaseChatModel):
     max_tokens: int = 4096
     streaming: bool = True
     request_timeout: float = 60.0
+    bound_tools: Optional[List[Dict[str, Any]]] = None
+    tool_choice: Optional[Any] = None
 
     @property
     def _llm_type(self) -> str:
         return "native_ollama_chat"
 
+    def bind_tools(
+        self,
+        tools: Sequence[Union[Dict[str, Any], Type[BaseModel], Callable[..., Any], BaseTool]],
+        *,
+        tool_choice: Optional[str] = None,
+        **kwargs: Any,
+    ) -> "NativeOllamaChatModel":
+        """Returns a copy of NativeOllamaChatModel with OpenAI/Ollama tool schemas bound."""
+        return self.model_copy(
+            update={
+                "bound_tools": _normalize_openai_tools(tools),
+                "tool_choice": tool_choice,
+            }
+        )
+
     def _build_timeout(self) -> httpx.Timeout:
         t = max(0.5, float(self.request_timeout))
         return httpx.Timeout(connect=min(5.0, t), read=t, write=min(10.0, t), pool=min(5.0, t))
 
-    def _convert_messages(self, messages: List[BaseMessage]) -> List[Dict[str, str]]:
-        converted = []
+    def _convert_messages(self, messages: List[BaseMessage]) -> List[Dict[str, Any]]:
+        converted: List[Dict[str, Any]] = []
         for m in messages:
-            role = "user"
             if isinstance(m, SystemMessage):
-                role = "system"
+                converted.append({"role": "system", "content": str(m.content)})
+            elif isinstance(m, ToolMessage) or getattr(m, "type", "") == "tool":
+                entry: Dict[str, Any] = {"role": "tool", "content": str(m.content)}
+                if getattr(m, "name", None):
+                    entry["tool_name"] = str(m.name)
+                converted.append(entry)
             elif isinstance(m, AIMessage):
-                role = "assistant"
-            converted.append({"role": role, "content": str(m.content)})
+                ai_entry: Dict[str, Any] = {"role": "assistant", "content": str(m.content or "")}
+                raw_calls = getattr(m, "tool_calls", None) or []
+                if raw_calls:
+                    ai_entry["tool_calls"] = [
+                        {
+                            "id": str(tc.get("id") or f"call_{idx}"),
+                            "type": "function",
+                            "function": {
+                                "name": str(tc.get("name") or ""),
+                                "arguments": tc.get("args") if isinstance(tc.get("args"), dict) else {},
+                            },
+                        }
+                        for idx, tc in enumerate(raw_calls)
+                        if isinstance(tc, dict) and tc.get("name")
+                    ]
+                converted.append(ai_entry)
+            else:
+                converted.append({"role": "user", "content": str(m.content)})
         return converted
+
+    def _build_payload(
+        self,
+        messages: List[BaseMessage],
+        *,
+        stream: bool,
+        kwargs: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        payload: Dict[str, Any] = {
+            "model": self.model_name,
+            "messages": self._convert_messages(messages),
+            "stream": stream,
+            "think": self.think,
+            "options": {"temperature": self.temperature, "num_predict": self.max_tokens},
+        }
+        active_tools = kwargs.get("tools") or self.bound_tools
+        if active_tools:
+            payload["tools"] = _normalize_openai_tools(active_tools)
+        return payload
+
+    @staticmethod
+    def _build_ai_message_from_data(data: Dict[str, Any]) -> AIMessage:
+        msg_obj = data.get("message") or {}
+        content = str(msg_obj.get("content") or "")
+        valid_calls, invalid_calls = _parse_ollama_tool_calls(msg_obj.get("tool_calls"))
+        return AIMessage(
+            content=content,
+            tool_calls=valid_calls,
+            invalid_tool_calls=invalid_calls,
+        )
 
     def _generate(
         self,
@@ -285,19 +665,12 @@ class NativeOllamaChatModel(BaseChatModel):
         run_manager: Optional[CallbackManagerForLLMRun] = None,
         **kwargs: Any,
     ) -> ChatResult:
-        payload = {
-            "model": self.model_name,
-            "messages": self._convert_messages(messages),
-            "stream": False,
-            "think": self.think,
-            "options": {"temperature": self.temperature, "num_predict": self.max_tokens},
-        }
+        payload = self._build_payload(messages, stream=False, kwargs=kwargs)
         with httpx.Client(trust_env=False, timeout=self._build_timeout()) as client:
             res = client.post(f"{self.base_url}/api/chat", json=payload)
             res.raise_for_status()
             data = res.json()
-            content = data.get("message", {}).get("content", "")
-            return ChatResult(generations=[ChatGeneration(message=AIMessage(content=content))])
+            return ChatResult(generations=[ChatGeneration(message=self._build_ai_message_from_data(data))])
 
     async def _agenerate(
         self,
@@ -306,19 +679,12 @@ class NativeOllamaChatModel(BaseChatModel):
         run_manager: Optional[AsyncCallbackManagerForLLMRun] = None,
         **kwargs: Any,
     ) -> ChatResult:
-        payload = {
-            "model": self.model_name,
-            "messages": self._convert_messages(messages),
-            "stream": False,
-            "think": self.think,
-            "options": {"temperature": self.temperature, "num_predict": self.max_tokens},
-        }
+        payload = self._build_payload(messages, stream=False, kwargs=kwargs)
         async with httpx.AsyncClient(trust_env=False, timeout=self._build_timeout()) as client:
             res = await client.post(f"{self.base_url}/api/chat", json=payload)
             res.raise_for_status()
             data = res.json()
-            content = data.get("message", {}).get("content", "")
-            return ChatResult(generations=[ChatGeneration(message=AIMessage(content=content))])
+            return ChatResult(generations=[ChatGeneration(message=self._build_ai_message_from_data(data))])
 
     async def _astream(
         self,
@@ -327,13 +693,7 @@ class NativeOllamaChatModel(BaseChatModel):
         run_manager: Optional[AsyncCallbackManagerForLLMRun] = None,
         **kwargs: Any,
     ) -> AsyncIterator[ChatGenerationChunk]:
-        payload = {
-            "model": self.model_name,
-            "messages": self._convert_messages(messages),
-            "stream": True,
-            "think": self.think,
-            "options": {"temperature": self.temperature, "num_predict": self.max_tokens},
-        }
+        payload = self._build_payload(messages, stream=True, kwargs=kwargs)
         async with httpx.AsyncClient(trust_env=False, timeout=self._build_timeout()) as client:
             async with client.stream("POST", f"{self.base_url}/api/chat", json=payload) as response:
                 async for line in response.aiter_lines():
@@ -342,11 +702,19 @@ class NativeOllamaChatModel(BaseChatModel):
                         msg_chunk = chunk_data.get("message", {})
                         content = msg_chunk.get("content", "")
                         thinking = chunk_data.get("thinking", "")
-                        additional_kwargs = {}
+                        additional_kwargs: Dict[str, Any] = {}
                         if thinking:
                             additional_kwargs["reasoning_content"] = thinking
-                        if content or thinking:
-                            yield ChatGenerationChunk(message=AIMessageChunk(content=content, additional_kwargs=additional_kwargs))
+                        valid_calls, invalid_calls = _parse_ollama_tool_calls(msg_chunk.get("tool_calls"))
+                        if content or thinking or valid_calls or invalid_calls:
+                            yield ChatGenerationChunk(
+                                message=AIMessageChunk(
+                                    content=content,
+                                    additional_kwargs=additional_kwargs,
+                                    tool_calls=valid_calls,
+                                    invalid_tool_calls=invalid_calls,
+                                )
+                            )
 
 
 class ResilientChatModel(BaseChatModel):
@@ -358,10 +726,39 @@ class ResilientChatModel(BaseChatModel):
 
     primary_model: Optional[BaseChatModel] = None
     fallback_model: LocalEnterpriseChatModel = LocalEnterpriseChatModel()
+    bound_tools: Optional[List[Dict[str, Any]]] = None
+    tool_choice: Optional[Any] = None
 
     @property
     def _llm_type(self) -> str:
         return "resilient_chat_model"
+
+    def bind_tools(
+        self,
+        tools: Sequence[Union[Dict[str, Any], Type[BaseModel], Callable[..., Any], BaseTool]],
+        *,
+        tool_choice: Optional[str] = None,
+        **kwargs: Any,
+    ) -> "ResilientChatModel":
+        """Returns a copy with bound tool schemas while keeping primary_model as a BaseChatModel."""
+        return self.model_copy(
+            update={
+                "bound_tools": _normalize_openai_tools(tools),
+                "tool_choice": tool_choice,
+            }
+        )
+
+    def _effective_primary(self, kwargs: Dict[str, Any]) -> Any:
+        active_tools = kwargs.get("tools") or self.bound_tools
+        if self.primary_model is not None and active_tools:
+            return self.primary_model.bind_tools(_normalize_openai_tools(active_tools), tool_choice=self.tool_choice)
+        return self.primary_model
+
+    def _effective_fallback(self, kwargs: Dict[str, Any]) -> LocalEnterpriseChatModel:
+        active_tools = kwargs.get("tools") or self.bound_tools
+        if active_tools:
+            return self.fallback_model.bind_tools(_normalize_openai_tools(active_tools), tool_choice=self.tool_choice)
+        return self.fallback_model
 
     def _generate(
         self,
@@ -370,9 +767,11 @@ class ResilientChatModel(BaseChatModel):
         run_manager: Optional[CallbackManagerForLLMRun] = None,
         **kwargs: Any,
     ) -> ChatResult:
-        if self.primary_model is not None:
+        target_primary = self._effective_primary(kwargs)
+        invoke_kwargs = {k: v for k, v in kwargs.items() if k != "tools"}
+        if target_primary is not None:
             try:
-                msg = self.primary_model.invoke(messages, stop=stop, **kwargs)
+                msg = target_primary.invoke(messages, stop=stop, **invoke_kwargs)
                 return ChatResult(generations=[ChatGeneration(message=msg)])
             except Exception as exc:
                 logger.warning(
@@ -381,7 +780,7 @@ class ResilientChatModel(BaseChatModel):
                 )
         from backend.core.metrics import estimate_token_count, record_llm_tokens
 
-        fallback_res = self.fallback_model._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
+        fallback_res = self._effective_fallback(kwargs)._generate(messages, stop=stop, run_manager=run_manager, **invoke_kwargs)
         fb_text = str(fallback_res.generations[0].message.content) if fallback_res.generations else ""
         record_llm_tokens("local-enterprise-agent-v1", "output", max(1, estimate_token_count(fb_text)))
         return fallback_res
@@ -393,9 +792,11 @@ class ResilientChatModel(BaseChatModel):
         run_manager: Optional[AsyncCallbackManagerForLLMRun] = None,
         **kwargs: Any,
     ) -> ChatResult:
-        if self.primary_model is not None:
+        target_primary = self._effective_primary(kwargs)
+        invoke_kwargs = {k: v for k, v in kwargs.items() if k != "tools"}
+        if target_primary is not None:
             try:
-                msg = await self.primary_model.ainvoke(messages, stop=stop, **kwargs)
+                msg = await target_primary.ainvoke(messages, stop=stop, **invoke_kwargs)
                 return ChatResult(generations=[ChatGeneration(message=msg)])
             except Exception as exc:
                 logger.warning(
@@ -404,7 +805,7 @@ class ResilientChatModel(BaseChatModel):
                 )
         from backend.core.metrics import estimate_token_count, record_llm_tokens
 
-        fallback_res = await self.fallback_model._agenerate(messages, stop=stop, run_manager=run_manager, **kwargs)
+        fallback_res = await self._effective_fallback(kwargs)._agenerate(messages, stop=stop, run_manager=run_manager, **invoke_kwargs)
         fb_text = str(fallback_res.generations[0].message.content) if fallback_res.generations else ""
         record_llm_tokens("local-enterprise-agent-v1", "output", max(1, estimate_token_count(fb_text)))
         return fallback_res
@@ -416,17 +817,25 @@ class ResilientChatModel(BaseChatModel):
         run_manager: Optional[AsyncCallbackManagerForLLMRun] = None,
         **kwargs: Any,
     ) -> AsyncIterator[ChatGenerationChunk]:
-        if self.primary_model is not None:
+        target_primary = self._effective_primary(kwargs)
+        invoke_kwargs = {k: v for k, v in kwargs.items() if k != "tools"}
+        if target_primary is not None:
             try:
                 streamed = False
-                async for msg_chunk in self.primary_model.astream(messages, stop=stop, **kwargs):
+                async for msg_chunk in target_primary.astream(messages, stop=stop, **invoke_kwargs):
                     has_content = bool(msg_chunk and hasattr(msg_chunk, "content") and msg_chunk.content)
                     has_reasoning = bool(
                         msg_chunk and hasattr(msg_chunk, "additional_kwargs") and (
                             msg_chunk.additional_kwargs.get("reasoning_content") or msg_chunk.additional_kwargs.get("reasoning")
                         )
                     )
-                    if has_content or has_reasoning:
+                    has_tool_chunks = bool(
+                        msg_chunk and (
+                            getattr(msg_chunk, "tool_calls", None)
+                            or getattr(msg_chunk, "tool_call_chunks", None)
+                        )
+                    )
+                    if has_content or has_reasoning or has_tool_chunks:
                         streamed = True
                         yield ChatGenerationChunk(message=msg_chunk)
                 if streamed:
@@ -437,7 +846,7 @@ class ResilientChatModel(BaseChatModel):
                     exc,
                 )
 
-        async for gen_chunk in self.fallback_model._astream(messages, stop=stop, run_manager=run_manager, **kwargs):
+        async for gen_chunk in self._effective_fallback(kwargs)._astream(messages, stop=stop, run_manager=run_manager, **invoke_kwargs):
             yield gen_chunk
 
 
@@ -700,6 +1109,96 @@ def get_eval_judge_llm(timeout_sec: float = 10.0, max_tokens: int = 512) -> Opti
         max_tokens=max_tokens,
         purpose="eval_judge",
     )
+
+
+def get_agent_llm(
+    timeout_sec: Optional[float] = None,
+    max_tokens: int = 1024,
+) -> BaseChatModel:
+    """Returns a non-thinking, non-streaming BaseChatModel for ReAct tool planning with offline fallback."""
+    from backend.core.runtime_config import get_runtime_config
+
+    runtime_cfg = get_runtime_config()
+    effective_provider = runtime_cfg.llm_provider
+    effective_timeout = max(
+        0.5,
+        float(timeout_sec if timeout_sec is not None else getattr(settings, "AGENT_LLM_TIMEOUT", 15.0)),
+    )
+    bounded_tokens = max(128, int(max_tokens))
+
+    fallback = LocalEnterpriseChatModel(
+        model_name="local-enterprise-agent-v1",
+        temperature=0.0,
+        max_tokens=bounded_tokens,
+        streaming=False,
+    )
+    if effective_provider == "local_fallback":
+        return fallback
+
+    effective_key = settings.LLM_API_KEY
+    effective_base = runtime_cfg.llm_api_base
+    effective_model = runtime_cfg.llm_model
+
+    if effective_provider == "deepseek" and not effective_base:
+        effective_base = "https://api.deepseek.com/v1"
+    elif effective_provider == "ollama" and not effective_base:
+        effective_base = "http://127.0.0.1:11434/v1"
+    elif effective_provider == "vllm" and not effective_base:
+        effective_base = "http://127.0.0.1:8000/v1"
+
+    if effective_base and "localhost" in effective_base:
+        effective_base = effective_base.replace("localhost", "127.0.0.1")
+
+    has_live_backend = bool(
+        effective_key
+        or effective_base
+        or effective_provider in ("openai", "deepseek", "vllm", "ollama")
+    )
+    if not has_live_backend:
+        return fallback
+
+    try:
+        if effective_provider == "ollama":
+            native_base = (
+                effective_base.replace("/v1", "").rstrip("/")
+                if effective_base
+                else "http://127.0.0.1:11434"
+            )
+            primary_ollama = NativeOllamaChatModel(
+                model_name=effective_model,
+                base_url=native_base,
+                think=False,
+                temperature=0.0,
+                max_tokens=bounded_tokens,
+                streaming=False,
+                request_timeout=effective_timeout,
+            )
+            return ResilientChatModel(primary_model=primary_ollama, fallback_model=fallback)
+
+        is_local = any(h in (effective_base or "") for h in ["127.0.0.1", "localhost", "0.0.0.0"])
+        custom_async_client = httpx.AsyncClient(
+            trust_env=not is_local,
+            timeout=httpx.Timeout(
+                connect=min(2.0, effective_timeout),
+                read=effective_timeout,
+                write=min(10.0, effective_timeout),
+                pool=min(5.0, effective_timeout),
+            ),
+        )
+        primary_openai = EnterpriseChatOpenAI(
+            model=effective_model,
+            api_key=SecretStr(effective_key or "ollama"),
+            base_url=effective_base,
+            temperature=0.0,
+            max_completion_tokens=bounded_tokens,
+            streaming=False,
+            max_retries=0,
+            http_async_client=custom_async_client,
+        )
+        return ResilientChatModel(primary_model=primary_openai, fallback_model=fallback)
+    except Exception as exc:
+        logger.debug("[LLM] Unable to build primary agent LLM (%s); using offline fallback.", exc)
+        return fallback
 
 
 def get_llm_info() -> Dict[str, Any]:

@@ -1,13 +1,16 @@
 """Tool Execution Node Implementation with Hybrid Semantic Slot Extraction."""
 
+import asyncio
+import hashlib
 import json
 import logging
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 from langchain_core.messages import ToolMessage
 
+from backend.core.config import settings
 from backend.graph.state import AgentState
-from backend.tools import registry
+from backend.tools.registry import ToolArgumentError, registry
 from backend.tools.slot_extractor import (
     APPROVAL_THRESHOLD_RMB,
     extract_slots_for_tool,
@@ -135,16 +138,22 @@ def _resolve_target_tool(query: str, tool_hint: str) -> str:
     return "search_knowledge_base"
 
 
+def _canonical_call_hash(tool_name: str, args: Dict[str, Any]) -> str:
+    payload = json.dumps({"tool": tool_name, "args": args}, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.md5(payload.encode("utf-8")).hexdigest()
+
+
 async def tool_node(state: AgentState) -> Dict[str, Any]:
     """
     Tool Node that intercepts structured tool_calls on AIMessage or extracts real semantic
     slots for routed tool intents without hardcoded fake defaults.
 
     Behaviors:
-      - Structured AIMessage.tool_calls -> executes directly (100% backward compatible).
-      - Missing required slots -> zero DB/tool side-effects, sets slot_clarification_needed.
-      - Completed create_purchase with total_price > 5,000 RMB -> escalates acyclically
-        to approval_node so supervisor approval gate is never bypassed.
+      - Structured AIMessage.tool_calls / invalid_tool_calls -> validates/repairs args via
+        json-repair + Pydantic Exception Grounding (max retries), enforces MD5 duplicate breaker,
+        executes batch concurrently via asyncio.gather, and enforces > 5,000 RMB purchase approval.
+      - Missing required slots (Path 2) -> zero DB/tool side-effects, sets slot_clarification_needed.
+      - Completed create_purchase with total_price > 5,000 RMB -> escalates to approval_node.
     """
     messages = list(state.get("messages", []))
     last_msg = messages[-1] if messages else None
@@ -152,34 +161,152 @@ async def tool_node(state: AgentState) -> Dict[str, Any]:
     new_messages: List[ToolMessage] = []
     metadata = dict(state.get("metadata") or {})
     context_docs: List[Dict[str, Any]] = []
+    state_uid = str(state.get("user_id") or "").strip()
 
-    # 1. Explicit OpenAI/LangGraph tool_calls path (100% preserved)
-    tool_calls = getattr(last_msg, "tool_calls", None) if last_msg else None
+    # 1. Explicit OpenAI/LangGraph tool_calls & invalid_tool_calls path (ReAct & legacy callers)
+    tool_calls = list(getattr(last_msg, "tool_calls", None) or []) if last_msg else []
+    invalid_tool_calls = list(getattr(last_msg, "invalid_tool_calls", None) or []) if last_msg else []
+    combined_calls: List[Dict[str, Any]] = tool_calls + invalid_tool_calls
 
-    if tool_calls:
-        metadata["tool_executed"] = True
-        for call in tool_calls:
-            tool_name = call.get("name", "")
-            tool_args = call.get("args", {})
-            call_id = call.get("id", f"call_{tool_name}")
+    if combined_calls:
+        prior_hashes = [str(h) for h in (state.get("tool_call_hashes") or [])]
+        seen_hashes: set[str] = set(prior_hashes)
+        new_hashes: List[str] = list(prior_hashes)
+        tool_retry_count = int(state.get("tool_retry_count") or 0)
+        raw_mr = metadata.get("tool_max_retries")
+        max_retries = max(0, int(raw_mr if raw_mr is not None else getattr(settings, "TOOL_MAX_RETRIES", 2)))
+
+        ordered_msgs: List[ToolMessage | None] = [None] * len(combined_calls)
+        executable: List[Tuple[int, str, str, Dict[str, Any]]] = []
+        already_approved = bool(metadata.get("approval_executed") or metadata.get("approved_purchase"))
+
+        for idx, call in enumerate(combined_calls):
+            tool_name = str(call.get("name") or "").strip()
+            raw_args = call.get("args", {})
+            call_id = str(call.get("id") or f"call_{tool_name}_{idx}")
 
             try:
-                res = await registry.execute_tool(tool_name, tool_args)
-                content_str = json.dumps(res, ensure_ascii=False) if isinstance(res, (dict, list)) else str(res)
-                if tool_name == "search_knowledge_base" and isinstance(res, dict) and "documents" in res:
-                    context_docs.extend(res["documents"])
-            except Exception as exc:
-                content_str = json.dumps({"status": "ERROR", "message": str(exc)}, ensure_ascii=False)
+                canonical_args = registry.validate_and_repair_args(tool_name, raw_args)
+            except ToolArgumentError as exc:
+                tool_retry_count += 1
+                exhausted = tool_retry_count > max_retries
+                if exhausted:
+                    metadata["validation_exhausted"] = True
+                    metadata["react_halted"] = True
+                    metadata["react_active"] = False
+                    metadata["halt_reason"] = "TOOL_VALIDATION_EXHAUSTED"
+                err_payload = {
+                    "status": "VALIDATION_EXHAUSTED" if exhausted else "VALIDATION_ERROR",
+                    "tool_name": tool_name,
+                    "error_summary": exc.error_summary,
+                    "expected_schema": exc.expected_schema,
+                    "retry_count": tool_retry_count,
+                }
+                ordered_msgs[idx] = ToolMessage(
+                    content=json.dumps(err_payload, ensure_ascii=False),
+                    tool_call_id=call_id,
+                    name=tool_name,
+                )
+                continue
 
-            new_messages.append(
-                ToolMessage(content=content_str, tool_call_id=call_id, name=tool_name)
+            if tool_name == "create_ticket":
+                if state_uid and state_uid != "u_ws_default":
+                    canonical_args["applicant_username"] = state_uid
+                if metadata.get("display_name") and not canonical_args.get("applicant_name"):
+                    canonical_args["applicant_name"] = str(metadata["display_name"]).strip()
+                if metadata.get("department") and not canonical_args.get("applicant_department"):
+                    canonical_args["applicant_department"] = str(metadata["department"]).strip()
+
+            digest = _canonical_call_hash(tool_name, canonical_args)
+            if digest in seen_hashes:
+                metadata["circuit_breaker_tripped"] = True
+                metadata["react_halted"] = True
+                metadata["react_active"] = False
+                metadata["halt_reason"] = "DUPLICATE_TOOL_CALL"
+                ordered_msgs[idx] = ToolMessage(
+                    content=json.dumps(
+                        {
+                            "status": "CIRCUIT_BREAKER",
+                            "tool_name": tool_name,
+                            "message": "Duplicate tool invocation detected; halting repeated execution.",
+                        },
+                        ensure_ascii=False,
+                    ),
+                    tool_call_id=call_id,
+                    name=tool_name,
+                )
+                continue
+
+            seen_hashes.add(digest)
+            new_hashes.append(digest)
+
+            if tool_name == "create_purchase" and not already_approved:
+                qty = int(canonical_args.get("quantity") or 1)
+                unit_price = float(canonical_args.get("unit_price") or 0.0)
+                total_price = round(qty * unit_price, 2)
+                if total_price > APPROVAL_THRESHOLD_RMB:
+                    metadata["escalate_to_approval"] = True
+                    metadata["purchase_args"] = {
+                        "item_name": canonical_args["item_name"],
+                        "quantity": qty,
+                        "unit_price": unit_price,
+                        "department": canonical_args.get("department") or metadata.get("department") or "未指定部门",
+                        "reason": canonical_args.get("reason") or "办公设备采购",
+                    }
+                    ordered_msgs[idx] = ToolMessage(
+                        content=json.dumps(
+                            {
+                                "status": "ESCALATED_TO_APPROVAL",
+                                "tool_name": tool_name,
+                                "total_price": total_price,
+                                "message": f"采购总额 ￥{total_price:,.2f} 超过 ￥{APPROVAL_THRESHOLD_RMB:,.0f} 阈值，已转入主管审批流。",
+                            },
+                            ensure_ascii=False,
+                        ),
+                        tool_call_id=call_id,
+                        name=tool_name,
+                    )
+                    continue
+
+            executable.append((idx, call_id, tool_name, canonical_args))
+
+        if executable:
+            metadata["tool_executed"] = True
+            raw_results = await asyncio.gather(
+                *(registry.execute_tool(t_name, t_args) for _, _, t_name, t_args in executable),
+                return_exceptions=True,
             )
-            metadata["tool_output"] = content_str
+            executed_outputs: List[Dict[str, Any]] = []
+            last_output_str = ""
+            for (orig_idx, call_id, t_name, _), res in zip(executable, raw_results):
+                if isinstance(res, Exception):
+                    content_str = json.dumps({"status": "ERROR", "message": str(res)}, ensure_ascii=False)
+                else:
+                    content_str = json.dumps(res, ensure_ascii=False) if isinstance(res, (dict, list)) else str(res)
+                    if t_name == "search_knowledge_base" and isinstance(res, dict) and "documents" in res:
+                        context_docs.extend(res["documents"])
+                last_output_str = content_str
+                executed_outputs.append({"tool": t_name, "result": res if not isinstance(res, Exception) else str(res)})
+                ordered_msgs[orig_idx] = ToolMessage(content=content_str, tool_call_id=call_id, name=t_name)
+
+            metadata["tool_output"] = (
+                last_output_str
+                if len(executable) == 1
+                else json.dumps(executed_outputs, ensure_ascii=False, default=str)
+            )
+        elif not metadata.get("tool_executed"):
+            metadata["tool_executed"] = False
+
+        new_messages = [m for m in ordered_msgs if m is not None]
+        if new_messages and not metadata.get("tool_output"):
+            metadata["tool_output"] = str(new_messages[-1].content)
 
         result_state: Dict[str, Any] = {
             "messages": new_messages,
             "metadata": metadata,
-            "current_step": "tool_executed",
+            "tool_call_hashes": new_hashes,
+            "tool_retry_count": tool_retry_count,
+            "current_step": "escalated_to_approval" if metadata.get("escalate_to_approval") else "tool_executed",
         }
         if context_docs:
             result_state["context"] = context_docs
@@ -191,7 +318,6 @@ async def tool_node(state: AgentState) -> Dict[str, Any]:
     tool_hint = str(metadata.get("tool_hint") or "").strip()
     tool_name = _resolve_target_tool(query, tool_hint)
 
-    state_uid = str(state.get("user_id") or "").strip()
     slot_meta = dict(metadata)
     if state_uid and state_uid != "u_ws_default":
         slot_meta["_authenticated_user_id"] = state_uid

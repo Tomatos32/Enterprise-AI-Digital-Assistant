@@ -11,123 +11,104 @@
 
 ---
 
-## 2. 状态机全生命周期设计
+## 2. 状态机全生命周期设计 (`Issue-0072` 环状 ReAct 拓扑)
 
-大模型数字员工的整个运转周期由以下状态节点构成，其迁移状态路径如下图所示：
+大模型数字员工的整个运转周期由 `router`、`retrieve`、`agent`、`tool`、`approval`、`generate` 六大状态节点构成（见 `backend/graph/workflow.py`），其迁移状态路径如下图所示：
 
 ```mermaid
 stateDiagram-v2
     [*] --> Idle : 会话启动
-    Idle --> Understand : 用户输入 Query
+    Idle --> Router : 用户输入 Query
 
-    state Understand {
-        [*] --> IntentRouting
-        IntentRouting --> Intent_Casual : 闲聊/常规问答
-        IntentRouting --> Intent_RAG : 知识库匹配
-        IntentRouting --> Intent_Tool : 外部系统调用
-        IntentRouting --> Intent_Workflow : SOP 长流程
+    state Router {
+        [*] --> FastOrAgentRoute
+        FastOrAgentRoute --> Intent_Chat : 闲聊与常规问答
+        FastOrAgentRoute --> Intent_Retrieve : 知识库问答
+        FastOrAgentRoute --> Intent_Tool : 单工具快速通道与槽位提取
+        FastOrAgentRoute --> Intent_Approval : 大额采购审批直达
+        FastOrAgentRoute --> Intent_Agent : 复合多工具 ReAct 规划
     }
 
-    Understand --> Retrieve : Intent_RAG
-    Understand --> Planner : Intent_Tool / Intent_Workflow
-    Understand --> Respond : Intent_Casual
+    Router --> Retrieve : Intent_Retrieve
+    Router --> Tool : Intent_Tool
+    Router --> Approval : Intent_Approval
+    Router --> Agent : Intent_Agent
+    Router --> Generate : Intent_Chat
 
-    Retrieve --> Respond : 拼接知识库上下文
+    Retrieve --> Retrieve : 低分且 retry_count < 1 (最多 1 次扩写重检)
+    Retrieve --> Tool : secondary_intent == tool
+    Retrieve --> Approval : secondary_intent == approval
+    Retrieve --> Agent : secondary_intent == agent
+    Retrieve --> Generate : 达标或重检后仍低分走硬拒答
 
-    state Planner {
-        [*] --> TaskDecomposition
-        TaskDecomposition --> ToolQueue : 生成工具序列
-    }
+    Agent --> Tool : bind_tools 产生 tool_calls (未超预算)
+    Agent --> Approval : escalate_to_approval
+    Agent --> Generate : 完成总结或触发 MAX_STEPS / MAX_TOKEN_BUDGET
 
-    Planner --> ToolExecution : 执行队列
+    Tool --> Approval : create_purchase > 5000 元
+    Tool --> Agent : ReAct 循环继续或 Exception Grounding 自愈 (<= 2 次)
+    Tool --> Generate : 快速单工具完成或触发 MD5 熔断 / 校验耗尽
 
-    state ToolExecution {
-        [*] --> PreCheck
-        PreCheck --> Interrupt : 触发高危动作/超限
-        PreCheck --> CallAPI : 权限/额度合规
-
-        state Interrupt {
-            [*] --> SaveCheckpoint
-            SaveCheckpoint --> WaitForApproval : 写入 MySQL 审批表
-            WaitForApproval --> ResumeState : 主管完成审批
-        }
-
-        ResumeState --> CallAPI : 状态机唤醒继续
-        CallAPI --> ToolResult : 获取 API 数据
-    }
-
-    ToolExecution --> Planner : 循环评估 (Next Step?)
-    ToolExecution --> Respond : 所有工具链执行完毕
-
-    Respond --> Finish : WebSocket 流式输出结束
-    Finish --> Idle : 等待下一次 Query
+    Approval --> Generate : 主管审批通过并恢复状态 (Resume)
+    Generate --> [*] : WebSocket 流式输出结束
 ```
 
 ---
 
 ## 3. LangGraph 状态机拓扑结构
 
-系统的 LangGraph 核心图结构由以下 Python 代码框架描述的拓扑构成，包含强类型的条件路由判定。
+系统的 LangGraph 核心图结构由 `backend/graph/workflow.py` 中的 `build_graph()` 构建，包含受控的环状 ReAct 与限次重检条件路由。
 
 ### 3.1 状态机核心拓扑逻辑
 
 ```mermaid
 graph TD
-    START((开始)) --> IntentRouter{意图分类路由}
-    
-    %% 意图分支一：常规闲聊
-    IntentRouter -- 闲聊/简单助理 --> RespondNode[Respond 节点]
-    
-    %% 意图分支二：知识检索
-    IntentRouter -- 知识库问答 --> RetrieveNode[Retrieve 节点]
-    RetrieveNode --> RespondNode
-    
-    %% 意图分支三：ERP系统工具与审批工作流
-    IntentRouter -- ERP调用 / 长流程 --> PlannerNode[Planner 节点]
-    
-    PlannerNode --> ToolExecutorNode{Tool 执行节点}
-    
-    %% 工具执行节点分支：人机协同审批拦截
-    ToolExecutorNode -- 需审批 (Interrupt) --> HITL_Interrupt[[中断：挂起等待审批]]
-    HITL_Interrupt -- 审批通过 (Resume) --> ExecuteAPINode[真正调用外部 API]
-    
-    %% 工具执行分支：直接运行
-    ToolExecutorNode -- 免审直接运行 --> ExecuteAPINode
-    
-    ExecuteAPINode --> PostToolRouter{是否还有后续任务?}
-    
-    PostToolRouter -- 是 --> PlannerNode
-    PostToolRouter -- 否 --> RespondNode
-    
-    RespondNode --> END((结束))
+    START(("开始")) --> RouterNode["router_node (意图路由与状态清零)"]
+
+    RouterNode -- "chat" --> GenerateNode["generate_node (合成输出 / 硬拒答)"]
+    RouterNode -- "retrieve" --> RetrieveNode["retrieve_node (混合检索与 Graph RAG)"]
+    RouterNode -- "tool (快速通道)" --> ToolNode["tool_node (并发执行 / 自愈校验 / MD5熔断)"]
+    RouterNode -- "approval" --> ApprovalNode["approval_node (HITL interrupt)"]
+    RouterNode -- "agent (复合多工具)" --> AgentNode["agent_node (bind_tools ReAct 规划)"]
+
+    RetrieveNode -- "低分且 retry < 1" --> RetrieveNode
+    RetrieveNode -- "secondary=tool" --> ToolNode
+    RetrieveNode -- "secondary=approval" --> ApprovalNode
+    RetrieveNode -- "secondary=agent" --> AgentNode
+    RetrieveNode -- "达标或已达重检上限" --> GenerateNode
+
+    AgentNode -- "tool_calls 且未超限" --> ToolNode
+    AgentNode -- "escalate_to_approval" --> ApprovalNode
+    AgentNode -- "完成 / MAX_STEPS / MAX_TOKEN_BUDGET" --> GenerateNode
+
+    ToolNode -- "金额 > 5000 元" --> ApprovalNode
+    ToolNode -- "react_active / 自愈 <= 2 次" --> AgentNode
+    ToolNode -- "单工具完成 / MD5 熔断 / 校验耗尽" --> GenerateNode
+
+    ApprovalNode --> GenerateNode
+    GenerateNode --> END(("结束"))
 ```
 
 ### 3.2 节点与条件边设计
 
-#### 1. 意图路由器 (Intent Router - Conditional Edge)
-- **输入**：用户最新提问消息 `messages[-1].content`。
-- **动作**：通过大模型进行语义匹配（Few-shot Classification）判断。
-- **输出**：返回路由决策值：
-  - `route_to_casual`: 跳转至回复节点。
-  - `route_to_rag`: 跳转至检索节点。
-  - `route_to_workflow`: 跳转至规划节点。
+#### 1. 意图路由器 (`router_node` + `route_intent`)
+- **输入**：用户最新提问、多轮对话历史及数据源/指令元数据。
+- **动作**：每轮开始先清零 `agent_steps`、`token_budget_used`、`tool_call_hashes`、`tool_retry_count`、`retrieval_retry_count`；通过三层混合认知路由判断意图：高频单意图直达 `retrieve` / `tool` / `approval` / `generate` 快速通道，复合多工具诉求或显式 `react_mode` 路由至 `agent`。
 
-#### 2. 检索节点 (Retrieve Node - Action Node)
-- **输入**：用户提问、多轮对话历史及路由意图。
-- **动作**：先经 `QueryRewriter` 执行指代消解与跨领域子查询扩展，再通过 `HyDEGenerator`（详见 [docs/HYDE_DESIGN.md](file:///g:/LLM_Learning/product/docs/HYDE_DESIGN.md)）在内存态生成瞬态假设文档（非思考路径 + `tags=["internal_hyde"]` 流隔离 + 6 域离线兜底），驱动 `HybridRetriever` 执行向量融合、加权 BM25/RRF 融合与重排（并发检索 Qdrant 与图谱）。仅将检索到的真实知识库 Top-K 文本块写入 `context`，`hyde_document` 严禁进入生成上下文，仅记录脱敏诊断元数据。
-- **输出**：更新状态机中的检索上下文与可观测元数据。
+#### 2. 检索节点 (`retrieve_node` + `route_after_retrieve`)
+- **Pass 1**：经 `QueryRewriter` 执行指代消解与跨领域子查询扩展，再通过 `HyDEGenerator`（详见 [docs/HYDE_DESIGN.md](file:///g:/LLM_Learning/product/docs/HYDE_DESIGN.md)）在内存态生成瞬态假设文档（非思考路径 + `tags=["internal_hyde"]` 流隔离 + 6 域离线兜底），驱动 `HybridRetriever` 执行向量融合、加权 BM25/RRF 融合与重排（并发检索 Qdrant 与图谱）。仅将检索到的真实知识库 Top-K 文本块写入 `context`，`hyde_document` 严禁进入生成上下文。
+- **Pass 2（限次重检环）**：当最高有效重排分低于 `resolve_effective_min_score()` 且 `retrieval_retry_count < RETRIEVAL_MAX_RETRIES`（默认 `1`）时，允许执行最多 1 次 `retrieve -> retrieve` 扩写重检；若仍低于门限，立即退出重检并交由 `generate_node` 执行 `Issue-0069` 工程层硬拒答。
 
-#### 3. 规划节点 (Planner Node - Action Node)
-- **输入**：消息历史、当前意图、ERP 系统 Mock 配置。
-- **动作**：让 LLM 判断是否需要调用外部工具来获取信息或执行操作，并生成 `tools_to_call` 列表。
-- **输出**：追加工具等待调用列表。
+#### 3. ReAct 规划节点 (`agent_node` + `route_after_agent`)
+- **输入**：本轮消息链、工具定义 `registry.get_openai_tools()` 与预算计数器。
+- **动作**：使用非思考 `get_agent_llm()`（`thinking=False`、`streaming=False`、`callbacks=[]`、`tags=["internal_agent"]`，`chat_ws.py` 严格拦截不向员工端流式输出）调用 `llm.bind_tools()` 生成 `tool_calls` 或完成总结。每次调用前校验 `AGENT_MAX_STEPS=6` 与 `AGENT_MAX_TOKEN_BUDGET=12000`，超限即终止循环并标记 `react_halted=True`。
 
-#### 4. 工具执行器 (Tool Executor - Action Node)
-- **动作**：逐个提取 `tools_to_call` 中的工具请求，并对工具进行**安全级别预检**。
-  - **安全预检策略**：
-    - `query_inventory`、`query_employee`：安全级别为 **Low**，直接执行。
-    - `create_purchase`（采购创建）：校验金额。若金额 > 10,000 元，判定安全级别为 **High**，强制进入 `Interrupt`（中断）。
-- **中断处理**：状态机抛出 `NodeInterrupt` 异常，挂起执行，更新 `approval_needed = True`。LangGraph 的 Memory checkpointer 自动将当前的整个 Graph State 冻结并持久化归档。
+#### 4. 工具执行节点 (`tool_node` + `route_after_tool`)
+- **双路径执行**：支持 ReAct 模型直出的 `tool_calls` / `invalid_tool_calls`（Path 1）以及单工具快速通道的确定性槽位提取（Path 2，基于精简至 **512 行** 的 `backend/tools/slot_extractor.py` 与 `User`/`Inventory` DB 实体校验）。
+- **核心护栏**：
+  - **参数自愈与并发**：调用 `json-repair` + 6 工具 Pydantic v2 `args_schema` 校验参数；若参数缺失或格式有误，通过 `Exception Grounding` 将结构化模式反馈给 `agent_node` 重试（最多 `TOOL_MAX_RETRIES=2` 次）；批量有效工具调用通过 `asyncio.gather` 并发执行。
+  - **防死循环熔断**：对规范化 `(tool_name, args)` 计算 MD5 并记录于 `tool_call_hashes`，重复调用立即触发 `CIRCUIT_BREAKER` 熔断终止循环。
+  - **权限与审批门禁**：`create_ticket` 强制绑定认证态 `state_uid`；`create_purchase` 若 `quantity * unit_price > 5000.0` 元（`APPROVAL_THRESHOLD_RMB = 5000.0`）则触发 `escalate_to_approval=True` 转入 `approval_node` 挂起 `interrupt()`。
 
 ---
 

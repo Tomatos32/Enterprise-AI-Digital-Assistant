@@ -3,7 +3,7 @@
 > **当前阶段**：Demo 闭环基座（`Issue-0001 ~ Issue-0067`）已归档；正式进入 **生产级深度改造阶段（`Sprint P-01 ~ P-03` / `Issue-0068 ~ Issue-0078`）**  
 > **核心目标**：迁库至本机 **MySQL 8.4**，消除核心链路“伪真实/孤儿空壳/假评测”，建成具备真实 RAG 检索重排与消融数据、真循环 Agent、Context Engineering、白盒 Trace 与一键容器交付的生产级项目  
 > **关联文档**：[AGENTS.md](file:///g:/LLM_Learning/product/AGENTS.md) · [docs/DEFERRED_MODULES.md](file:///g:/LLM_Learning/product/docs/DEFERRED_MODULES.md) · [docs/MOCK_INVENTORY.md](file:///g:/LLM_Learning/product/docs/MOCK_INVENTORY.md) · [docs/FRONTEND_PROGRESS.md](file:///g:/LLM_Learning/product/docs/FRONTEND_PROGRESS.md)  
-> **最后更新**：2026-12-04
+> **最后更新**：2026-12-06
 
 ---
 
@@ -11,7 +11,7 @@
 
 ```text
 【Demo 底座与交互闭环 (Issue-0001~0067)】████████████████████████████ 100% (已归档 · 466 tests pass)
-【生产级深度改造 (Issue-0068~0078)】      ██████████░░░░░░░░░░░░░░░░░░  36% (4/11 · Sprint P-01 已完成 · 499 tests pass)
+【生产级深度改造 (Issue-0068~0078)】      █████████████░░░░░░░░░░░░░░░  45% (5/11 · Sprint P-01 + Issue-0072 已完成 · 513 tests pass)
 ```
 
 | 阶段 | Issue 范围 | 已交付并保留的核心能力（浓缩） |
@@ -71,7 +71,7 @@ Sprint P-03 (工单真库联动、减负、白盒 Trace 与容器交付 · P1/P2
 
 | Issue | 优先级 | 核心目标 | 具体改动位置 | 具体改动趋势与验收口径 | 状态 |
 | :--- | :---: | :--- | :--- | :--- | :---: |
-| **Issue-0072** | `P0` | **LangGraph 环状 ReAct 工具引擎、校验自愈与限次重检** | `backend/graph/workflow.py`, `backend/graph/state.py`, `backend/graph/nodes/{tool_node,retrieve_node}.py`, `backend/tools/registry.py`, `backend/tools/slot_extractor.py`, `backend/tests/unit/test_graph_topology.py`, `backend/tests/unit/test_tools.py` | ① 保留高频简单意图快速通道，为复杂/复合任务增加 `agent <-> tool` 循环边，接入原生 `llm.bind_tools()` 与 `asyncio.gather` 并发执行多工具；② 接入 `json-repair` + Pydantic 校验失败 `Exception Grounding` 自愈（最多 2 次，兼容本地 `qwen3.5:2b` 偶发 JSON 偏差）及 `(tool_name, args)` MD5 重复调用死循环熔断 + `MAX_STEPS`/`MAX_TOKEN_BUDGET` 硬上限；③ 增加检索低分限次改写重检环（最多 1 次，仍低分走硬拒答）；④ `slot_extractor.py` 删减 ~75% 脆弱语义正则，仅保留 ~300~400 行确定性金额/枚举归一化与库实体校验层。 | `[TODO]` |
+| **Issue-0072** | `P0` | **LangGraph 环状 ReAct 工具引擎、校验自愈与限次重检** | `backend/pyproject.toml`, `backend/core/{config,llm}.py`, `backend/tools/{registry,slot_extractor}.py`, `backend/graph/{state,workflow}.py`, `backend/graph/nodes/{__init__,agent_node,tool_node,retrieve_node,router_node,generate_node}.py`, `backend/api/v1/chat_ws.py`, `backend/tests/unit/{test_graph_topology,test_tools,test_slot_extractor}.py` | ① 保留高频简单意图快速通道，新建 `agent_node.py` 与 `agent <-> tool` 循环边，在 `LocalEnterpriseChatModel`/`NativeOllamaChatModel`/`ResilientChatModel` 实现 `bind_tools()` 与 `ToolMessage`/`tool_calls` 转换及非思考 `get_agent_llm()`，并在 `tool_node.py` 通过 `asyncio.gather` 并发执行多工具；② 引入 `json-repair` + 6 工具 Pydantic v2 `args_schema` 与 `Exception Grounding` 自愈（`TOOL_MAX_RETRIES=2`），落地规范化 `(tool_name, args)` MD5 重复调用熔断器与 `AGENT_MAX_STEPS=6`/`AGENT_MAX_TOKEN_BUDGET=12000` 硬上限；③ `retrieve_node.py` + `workflow.py` 实现低分最多 1 次扩写重检环（`RETRIEVAL_MAX_RETRIES=1`），仍低分走 `Issue-0069` 硬拒答，并在 `chat_ws.py` 隔离 `agent`/`internal_agent` 流式输出；④ `slot_extractor.py` 从 `2,097` 行瘦身至 `512` 行（`-75.58%`），基于 `departments.py` 与 `User`/`Inventory` DB 实体校验保留公共 API、策略 5.1A/5.2A 与 5,000 元审批门槛（`513 passed, 0 failed`、`ruff` 0 errors、`mypy` 0 new errors、`100/100 APPROVED`）。 | `[DONE]` |
 | **Issue-0073** | `P0` | **持久化 Checkpointer、全链路异步化与并发限流退避** | `backend/graph/workflow.py`, `backend/graph/nodes/retrieve_node.py`, `backend/rag/{vector_store,embeddings,retriever}.py`, `backend/tools/registry.py`, `backend/core/llm.py`, `backend/adapters/production_impl.py`, `backend/api/v1/{approval,chat_ws}.py` | ① 替换 `MemorySaver` 为 MySQL 8.4/Redis 持久化 Checkpointer，实现服务重启与 WebSocket 断连后按 `thread_id` 恢复 HITL 审批及中途执行状态；② 全面消除事件循环同步阻塞：`AsyncQdrantClient` + 复用连接池 `httpx.AsyncClient` + 同步工具 `asyncio.to_thread`；③ 实现异步并行召回（Dense \|\| BM25 \|\| HyDE）与清晰短 Query 跳过改写降 TTFT；④ LLM 与外部调用接入 `asyncio.Semaphore` + Exponential Backoff with Jitter + 多 Provider 降级切换。 | `[TODO]` |
 | **Issue-0074** | `P1` | **Context Engineering：Prefix Cache、原子窗口与语义缓存** | `backend/graph/nodes/generate_node.py`, `backend/core/llm.py`, `backend/core/redis.py`, `backend/core/metrics.py`, `backend/core/llm_infra.py`(并入后移除), `backend/core/llm_gateway.py`(移除), `backend/tests/unit/test_ab_testing.py`(调整/清理) | ① 重构 Prompt 物理布局（静态 `System Prompt + 固定顺序 Tool Schemas` 严格前置，动态上下文/时间/用户后置），解析模型 `cached_tokens` 并接入 Prometheus 统计真实缓存命中率；② 用 `tiktoken` 预算 + 原子对话帧（`User+ToolCall+Observation` 绑定）+ 超长工具返回裁剪 + 历史异步摘要替代 `messages[-5:-1]` 硬切片；③ 将 `llm_infra.py` Redis 语义缓存并入 `llm.py` 生效，删除冗余 `llm_gateway.py`。 | `[TODO]` |
 

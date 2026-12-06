@@ -1,8 +1,20 @@
 """Unit Tests for ToolRegistry, 5 Core Enterprise Tools, and LangGraph Tool Node Integration."""
 
+import asyncio
+import json
+import sys
+import time
 import pytest
+from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import HumanMessage, AIMessage, ToolMessage
+from backend.core.llm import (
+    LocalEnterpriseChatModel,
+    NativeOllamaChatModel,
+    ResilientChatModel,
+    get_agent_llm,
+)
 from backend.tools import registry
+from backend.tools.registry import ToolArgumentError, repair_and_parse_json_args
 from backend.tools.impl import (
     query_employee,
     query_inventory,
@@ -168,3 +180,237 @@ async def test_langgraph_full_tool_execution_trajectory():
     has_tool_msg = any(isinstance(m, ToolMessage) for m in result["messages"])
     assert has_tool_msg is True
     assert "[Tool Answer]" in result["messages"][-1].content
+
+
+@pytest.mark.asyncio
+async def test_llm_bind_tools_resilient_and_local_model(monkeypatch):
+    """Tests bind_tools() across LocalEnterpriseChatModel and ResilientChatModel while keeping BaseChatModel type."""
+    local_orig = LocalEnterpriseChatModel()
+    local_bound = local_orig.bind_tools(registry.get_openai_tools())
+    assert local_orig.bound_tools is None
+    assert local_bound.bound_tools is not None and len(local_bound.bound_tools) >= 6
+
+    resilient = ResilientChatModel(
+        primary_model=LocalEnterpriseChatModel(),
+        fallback_model=LocalEnterpriseChatModel(),
+    )
+    resilient_bound = resilient.bind_tools(registry.get_openai_tools())
+    assert isinstance(resilient_bound, ResilientChatModel)
+    assert isinstance(resilient_bound.primary_model, BaseChatModel)
+    assert resilient_bound.bound_tools is not None and len(resilient_bound.bound_tools) >= 6
+    assert getattr(resilient_bound._effective_primary({}), "bound_tools", None) is not None
+
+    from backend.core.config import settings
+    monkeypatch.setattr(settings, "LLM_PROVIDER", "local_fallback")
+    agent_llm = get_agent_llm().bind_tools(registry.get_openai_tools())
+    ai_msg = await agent_llm.ainvoke([HumanMessage(content="先查一下张伟的邮箱，再查一下MacBook库存")])
+    names = {c["name"] for c in (ai_msg.tool_calls or [])}
+    assert {"query_employee", "query_inventory"}.issubset(names)
+
+
+def test_native_ollama_model_tool_calls_and_tool_message_formatting():
+    """Tests NativeOllamaChatModel message conversion and tool_call parsing (valid & invalid JSON)."""
+    model = NativeOllamaChatModel(model_name="qwen2.5", base_url="http://127.0.0.1:11434")
+    bound = model.bind_tools(registry.get_openai_tools())
+    assert bound.bound_tools is not None and len(bound.bound_tools) >= 6
+
+    msgs = [
+        HumanMessage(content="查张伟"),
+        AIMessage(
+            content="",
+            tool_calls=[{"id": "call_1", "name": "query_employee", "args": {"name": "张伟"}}],
+        ),
+        ToolMessage(content='{"status":"SUCCESS"}', tool_call_id="call_1", name="query_employee"),
+    ]
+    converted = bound._convert_messages(msgs)
+    assert converted[1]["role"] == "assistant"
+    assert converted[1]["tool_calls"][0]["function"]["name"] == "query_employee"
+    assert converted[2]["role"] == "tool"
+    assert converted[2]["tool_name"] == "query_employee"
+
+    payload = bound._build_payload(msgs, stream=False, kwargs={})
+    assert "tools" in payload and len(payload["tools"]) >= 6
+
+    parsed_ai = bound._build_ai_message_from_data(
+        {
+            "message": {
+                "content": "",
+                "tool_calls": [
+                    {"id": "c_ok", "function": {"name": "query_inventory", "arguments": '{"item_name":"MacBook"}'}},
+                    {"id": "c_bad", "function": {"name": "query_employee", "arguments": "{bad_json"}},
+                ],
+            }
+        }
+    )
+    assert len(parsed_ai.tool_calls) == 1
+    assert parsed_ai.tool_calls[0]["args"] == {"item_name": "MacBook"}
+    assert len(parsed_ai.invalid_tool_calls) == 1
+    assert parsed_ai.invalid_tool_calls[0]["name"] == "query_employee"
+
+
+def test_json_repair_and_pydantic_args_validation(monkeypatch):
+    """Tests json-repair and deterministic regex fallback plus Pydantic ToolArgumentError."""
+    malformed = "<think>内部分析</think>\n```json\n{'item_name': '人体工学椅', 'quantity': 2, 'unit_price': 1800, 'department': 'IT运维部',}\n```"
+    parsed_main = repair_and_parse_json_args(malformed)
+    assert parsed_main == {"item_name": "人体工学椅", "quantity": 2, "unit_price": 1800, "department": "IT运维部"}
+
+    validated = registry.validate_and_repair_args("create_purchase", malformed)
+    assert validated["item_name"] == "人体工学椅"
+    assert validated["quantity"] == 2
+    assert validated["unit_price"] == 1800.0
+    assert validated["department"] == "IT运维部"
+
+    # Force deterministic fallback by blocking json_repair import
+    monkeypatch.setitem(sys.modules, "json_repair", None)
+    parsed_fallback = repair_and_parse_json_args(malformed)
+    assert parsed_fallback["item_name"] == "人体工学椅"
+    assert parsed_fallback["quantity"] == 2
+
+    with pytest.raises(ToolArgumentError) as err_info:
+        registry.validate_and_repair_args("create_purchase", {"quantity": 2})
+    assert err_info.value.tool_name == "create_purchase"
+    assert err_info.value.error_summary
+    assert "properties" in err_info.value.expected_schema
+
+
+@pytest.mark.asyncio
+async def test_tool_node_exception_grounding_retry_and_exhaustion():
+    """Tests Exception Grounding returns schema hints for <=2 retries and halts on retry 3."""
+    bad_ai_msg = AIMessage(
+        content="",
+        invalid_tool_calls=[
+            {"name": "query_employee", "args": "{corrupt_not_json", "id": "call_bad_1", "error": "bad json"}
+        ],
+    )
+    out_r1 = await tool_node({"messages": [bad_ai_msg], "tool_retry_count": 0, "metadata": {}})
+    assert out_r1["tool_retry_count"] == 1
+    assert not out_r1["metadata"].get("react_halted")
+    payload_r1 = json.loads(out_r1["messages"][0].content)
+    assert payload_r1["status"] == "VALIDATION_ERROR"
+    assert "expected_schema" in payload_r1
+
+    out_r3 = await tool_node({"messages": [bad_ai_msg], "tool_retry_count": 2, "metadata": {}})
+    assert out_r3["tool_retry_count"] == 3
+    assert out_r3["metadata"].get("validation_exhausted") is True
+    assert out_r3["metadata"].get("react_halted") is True
+    payload_r3 = json.loads(out_r3["messages"][0].content)
+    assert payload_r3["status"] == "VALIDATION_EXHAUSTED"
+
+
+@pytest.mark.asyncio
+async def test_tool_node_md5_duplicate_circuit_breaker(monkeypatch):
+    """Tests canonical MD5 duplicate-call circuit breaker stops repeated identical invocations."""
+    exec_calls = []
+    orig_execute = registry.execute_tool
+
+    async def _spy_execute(tool_name, args):
+        exec_calls.append((tool_name, dict(args)))
+        return await orig_execute(tool_name, args)
+
+    monkeypatch.setattr(registry, "execute_tool", _spy_execute)
+
+    msg1 = AIMessage(
+        content="",
+        tool_calls=[{"id": "c_dup_1", "name": "query_employee", "args": {"name": "张伟", "department": "IT运维部"}}],
+    )
+    res1 = await tool_node({"messages": [msg1], "tool_call_hashes": [], "metadata": {}})
+    assert len(exec_calls) == 1
+    assert not res1["metadata"].get("react_halted")
+
+    # Second call swaps key order -> canonical MD5 matches prior hash and trips circuit breaker
+    msg2 = AIMessage(
+        content="",
+        tool_calls=[{"id": "c_dup_2", "name": "query_employee", "args": {"department": "IT运维部", "name": "张伟"}}],
+    )
+    res2 = await tool_node({"messages": [msg2], "tool_call_hashes": res1["tool_call_hashes"], "metadata": {}})
+    assert len(exec_calls) == 1
+    assert res2["metadata"].get("circuit_breaker_tripped") is True
+    assert res2["metadata"].get("react_halted") is True
+    assert "CIRCUIT_BREAKER" in res2["messages"][0].content
+
+
+@pytest.mark.asyncio
+async def test_tool_node_concurrent_asyncio_gather(monkeypatch):
+    """Verifies batch tool calls execute concurrently via asyncio.gather while preserving order."""
+    async def _slow_execute(tool_name, args):
+        await asyncio.sleep(0.1)
+        return {"status": "SUCCESS", "tool": tool_name, "args": args}
+
+    monkeypatch.setattr(registry, "execute_tool", _slow_execute)
+    ai_msg = AIMessage(
+        content="",
+        tool_calls=[
+            {"id": "c1", "name": "query_employee", "args": {"name": "张伟"}},
+            {"id": "c2", "name": "query_inventory", "args": {"item_name": "MacBook"}},
+            {"id": "c3", "name": "search_knowledge_base", "args": {"query": "年假制度"}},
+        ],
+    )
+    start = time.monotonic()
+    out = await tool_node({"messages": [ai_msg], "metadata": {}})
+    elapsed = time.monotonic() - start
+
+    assert elapsed < 0.24
+    assert [m.name for m in out["messages"]] == ["query_employee", "query_inventory", "search_knowledge_base"]
+    assert [m.tool_call_id for m in out["messages"]] == ["c1", "c2", "c3"]
+
+
+@pytest.mark.asyncio
+async def test_tool_node_enforces_authenticated_user_id_on_create_ticket(monkeypatch):
+    """Ensures authenticated state['user_id'] overrides LLM-supplied applicant_username in ReAct tool_calls."""
+    captured = {}
+
+    async def _capture_execute(tool_name, args):
+        captured["tool_name"] = tool_name
+        captured["args"] = dict(args)
+        return {"status": "SUCCESS", "ticket_id": "TICK-RBAC-001", "priority": "P2"}
+
+    monkeypatch.setattr(registry, "execute_tool", _capture_execute)
+    spoofed_msg = AIMessage(
+        content="",
+        tool_calls=[
+            {
+                "id": "call_ticket_rbac_1",
+                "name": "create_ticket",
+                "args": {
+                    "title": "VPN 异常",
+                    "description": "连接超时",
+                    "priority": "P2",
+                    "applicant_username": "spoofed_admin",
+                },
+            }
+        ],
+    )
+    await tool_node(
+        {
+            "messages": [HumanMessage(content="创建VPN工单"), spoofed_msg],
+            "user_id": "emp_zhangwei",
+            "metadata": {},
+        }
+    )
+    assert captured["tool_name"] == "create_ticket"
+    assert captured["args"]["applicant_username"] == "emp_zhangwei"
+
+
+@pytest.mark.asyncio
+async def test_generate_node_agent_zero_tools_clean_draft_synthesis(monkeypatch):
+    """Ensures intent='agent' with 0 tool calls synthesizes from agent_draft_answer instead of 'Success'."""
+    from backend.core.config import settings
+    from backend.graph.nodes.generate_node import generate_node
+
+    monkeypatch.setattr(settings, "LLM_PROVIDER", "local_fallback")
+    out = await generate_node(
+        {
+            "messages": [HumanMessage(content="请先帮我分析一下要不要发起采购")],
+            "intent": "agent",
+            "context": [],
+            "metadata": {
+                "react_active": False,
+                "agent_draft_answer": "请先提供预估单价或总预算后再发起采购申请。",
+            },
+        }
+    )
+    content = out["messages"][-1].content
+    assert "[Tool Answer]" not in content
+    assert "[Chat Answer]" in content
+    assert "Success" not in content
+    assert "预估单价或总预算" in content

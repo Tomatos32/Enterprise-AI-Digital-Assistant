@@ -1,10 +1,12 @@
 """Response Generation Node with RAG Grounding, Self-Correction & LLM Synthesis."""
 
 import hashlib
+import json
 import logging
 import math
-from typing import Any, Dict, List, Optional
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
+import re
+from typing import Any, Dict, List, Optional, Tuple
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 
 from backend.core.llm import get_chat_llm
 from backend.core.metrics import estimate_token_count, record_llm_tokens
@@ -158,13 +160,86 @@ def _is_low_confidence_context(context: List[Dict[str, Any]], min_score: float =
     return True
 
 
+_INTERNAL_JARGON_RE = re.compile(
+    r"(?:CIRCUIT_BREAKER|VALIDATION_EXHAUSTED|VALIDATION_ERROR|MAX_STEPS_EXCEEDED|TOKEN_BUDGET_EXCEEDED|<think>.*?</think>)",
+    flags=re.S | re.I,
+)
+
+
+def _sanitize_internal_text(text: str) -> str:
+    cleaned = _INTERNAL_JARGON_RE.sub("", text or "").strip()
+    return re.sub(r"\n{3,}", "\n\n", cleaned)
+
+
+def _split_turn_context(
+    messages: List[BaseMessage],
+) -> Tuple[Optional[HumanMessage], List[BaseMessage], List[ToolMessage]]:
+    """Finds last HumanMessage, clean prior conversational history, and current-turn ToolMessages."""
+    last_human_idx = -1
+    for idx in range(len(messages) - 1, -1, -1):
+        if isinstance(messages[idx], HumanMessage):
+            last_human_idx = idx
+            break
+
+    if last_human_idx == -1:
+        history: List[BaseMessage] = [
+            m
+            for m in messages[-4:]
+            if isinstance(m, (HumanMessage, AIMessage)) and not getattr(m, "tool_calls", None)
+        ]
+        turn_tools: List[ToolMessage] = [m for m in messages if isinstance(m, ToolMessage)]
+        return None, history, turn_tools
+
+    raw_prior = messages[max(0, last_human_idx - 6) : last_human_idx]
+    clean_history: List[BaseMessage] = [
+        m
+        for m in raw_prior
+        if isinstance(m, (HumanMessage, AIMessage)) and not getattr(m, "tool_calls", None)
+    ]
+    turn_tools = [m for m in messages[last_human_idx + 1 :] if isinstance(m, ToolMessage)]
+    last_human = messages[last_human_idx]
+    assert isinstance(last_human, HumanMessage)
+    return last_human, clean_history[-4:], turn_tools
+
+
+def _format_turn_tool_outputs(turn_tools: List[ToolMessage], fallback_output: Any) -> str:
+    """Formats clean executed tool outputs for synthesis while stripping internal validation/breaker codes."""
+    parts: List[str] = []
+    for tm in turn_tools:
+        t_name = str(getattr(tm, "name", "") or "tool")
+        raw = str(getattr(tm, "content", "") or "").strip()
+        if not raw:
+            continue
+        try:
+            parsed = json.loads(raw)
+        except Exception:
+            parts.append(f"[{t_name}]: {_sanitize_internal_text(raw)}")
+            continue
+        if isinstance(parsed, dict) and str(parsed.get("status", "")).upper() in (
+            "VALIDATION_ERROR",
+            "VALIDATION_EXHAUSTED",
+            "CIRCUIT_BREAKER",
+        ):
+            continue
+        parts.append(f"[{t_name}]: {json.dumps(parsed, ensure_ascii=False)}")
+    if parts:
+        return "\n".join(parts)
+    if fallback_output is None:
+        return "Success"
+    raw_fb = json.dumps(fallback_output, ensure_ascii=False) if isinstance(fallback_output, (dict, list)) else str(fallback_output)
+    return _sanitize_internal_text(raw_fb) or "已完成协同检查与部分查询。"
+
+
 async def generate_node(state: AgentState) -> Dict[str, Any]:
     """Response Generation Node that synthesizes state messages, retrieved context,
 
     and tool execution status via LangChain Chat Model to produce final AI response.
     """
     messages: List[BaseMessage] = list(state.get("messages", []))
-    last_query = messages[-1].content if messages else "您好"
+    last_user_msg, clean_history, turn_tool_msgs = _split_turn_context(messages)
+    last_query = str(last_user_msg.content) if last_user_msg is not None else (
+        str(messages[-1].content) if messages else "您好"
+    )
     context = state.get("context", [])
     intent = state.get("intent", "chat")
     metadata = state.get("metadata", {})
@@ -177,6 +252,9 @@ async def generate_node(state: AgentState) -> Dict[str, Any]:
     has_tool_executed = bool(metadata.get("tool_executed"))
     has_approval_executed = bool(metadata.get("approval_executed"))
     needs_slot_clarification = bool(metadata.get("slot_clarification_needed"))
+    react_halted = bool(metadata.get("react_halted"))
+    agent_draft_answer = _sanitize_internal_text(str(metadata.get("agent_draft_answer") or ""))
+    has_agent_outcome = (intent == "agent") or bool(agent_draft_answer) or react_halted or len(turn_tool_msgs) > 1
 
     # 0. Explicit Deterministic System Slash Commands (/help, /audit read-only status)
     # Synthesize via deterministic local streaming model so real DB approval rows & exact
@@ -243,28 +321,63 @@ async def generate_node(state: AgentState) -> Dict[str, Any]:
             f"[Approval Execution Result]:\n{approval_block}{rag_block}"
         )
 
-    # 2. Tool Execution Branch (standalone or compound retrieve -> tool)
-    elif has_tool_executed:
-        tool_output = metadata.get("tool_output", "Success")
+    # 2. Tool / Multi-Step ReAct Execution Branch (standalone, compound retrieve -> tool, or agent loop)
+    elif has_tool_executed or has_agent_outcome:
+        has_real_tools = has_tool_executed or bool(turn_tool_msgs)
         rag_block = ""
         if context and not _is_low_confidence_context(context, min_score=effective_min_score):
             context_text = _format_context_blocks(context, runtime_cfg.rag_top_k)
             if context_text:
                 rag_block = f"\n\n【参考制度依据】：\n{context_text}"
-        if rag_block:
+
+        if has_agent_outcome and not has_real_tools and not react_halted:
+            # Agent completed directly via draft/conversational synthesis without calling any tools
+            draft_source = agent_draft_answer or str(last_query)
+            if rag_block:
+                system_prompt = (
+                    "你是一位专业严谨的企业 AI 数字员工助手。\n"
+                    "请结合以下企业规章制度依据与协同草稿，准确、亲切地回答用户问题并在末尾标注【依据制度】。\n\n"
+                    f"[Agent Draft Synthesis]:\n{draft_source}{rag_block}"
+                )
+            else:
+                system_prompt = (
+                    "你是一位专业、亲切的企业 AI 数字员工助手。\n"
+                    "请以专业礼貌的语气直接、准确地向用户回复以下协同总结内容，严禁提及底层技术代号或使用表情符号：\n\n"
+                    f"[Agent Draft Synthesis]:\n{draft_source}"
+                )
+        elif has_agent_outcome and not has_tool_executed and react_halted:
+            partial_output = (
+                _format_turn_tool_outputs(turn_tool_msgs, metadata.get("tool_output", ""))
+                if turn_tool_msgs
+                else _sanitize_internal_text(str(metadata.get("tool_output") or ""))
+            )
             system_prompt = (
-                "你是一位高效的企业 AI 数字员工助手。\n"
-                "已核对企业规章制度并完成业务系统操作。请在回答首行标注 `[Tool Answer]: `，"
-                "先简明列出关键制度标准，再原样准确汇报工具执行结果（严禁改动单号、金额或人名），并在末尾标注【依据制度】。\n\n"
-                f"[Tool Execution Result]:\n{tool_output}{rag_block}"
+                "你是一位专业严谨的企业 AI 数字员工助手。\n"
+                "多步协同流程因参数缺失或安全步数限制已安全收敛，请以亲切专业的中文向用户说明当前已完成的检查状态，"
+                "并提示用户补充明确参数后再试。严禁使用任何系统内部英文代号或技术术语。\n\n"
+                f"[Partial Progress Summary]:\n{agent_draft_answer or partial_output or str(last_query)}{rag_block}"
             )
         else:
-            system_prompt = (
-                "你是一位高效的企业 AI 数字员工助手。\n"
-                "业务系统操作已执行完成。请在回答首行标注 `[Tool Answer]: `，"
-                "原样准确向用户汇报以下执行结果（必须保留原文中的工单号、单号与具体数据，严禁篡改）与后续步骤。\n\n"
-                f"[Tool Execution Result]:\n{tool_output}"
+            tool_output = (
+                _format_turn_tool_outputs(turn_tool_msgs, metadata.get("tool_output", "Success"))
+                if turn_tool_msgs
+                else _sanitize_internal_text(str(metadata.get("tool_output", "Success")))
             )
+            draft_block = f"\n\n[Agent Draft Synthesis]:\n{agent_draft_answer}" if agent_draft_answer else ""
+            if rag_block:
+                system_prompt = (
+                    "你是一位高效的企业 AI 数字员工助手。\n"
+                    "已核对企业规章制度并完成业务系统操作。请在回答首行标注 `[Tool Answer]: `，"
+                    "先简明列出关键制度标准，再原样准确汇报所有工具执行结果（严禁改动单号、金额或人名），并在末尾标注【依据制度】。\n\n"
+                    f"[Tool Execution Result]:\n{tool_output}{draft_block}{rag_block}"
+                )
+            else:
+                system_prompt = (
+                    "你是一位高效的企业 AI 数字员工助手。\n"
+                    "业务系统操作已执行完成。请在回答首行标注 `[Tool Answer]: `，"
+                    "原样准确向用户汇总汇报以下所有执行结果（必须保留原文中的工单号、单号与具体数据，严禁篡改）与后续步骤。\n\n"
+                    f"[Tool Execution Result]:\n{tool_output}{draft_block}"
+                )
 
     # 3. RAG Knowledge Retrieval Branch
     elif intent == "retrieve":
@@ -316,16 +429,11 @@ async def generate_node(state: AgentState) -> Dict[str, Any]:
     if llm is None:
         llm = get_chat_llm()
 
-    # Build prompt messages for LLM execution
+    # Build clean conversational prompt messages with last HumanMessage at prompt_messages[-1]
     prompt_messages: List[BaseMessage] = [SystemMessage(content=system_prompt)]
-
-    # Add historical messages (excluding the last one if already handled)
-    if len(messages) > 1:
-        for hist_msg in messages[-5:-1]:
-            prompt_messages.append(hist_msg)
-
-    if messages:
-        prompt_messages.append(messages[-1])
+    prompt_messages.extend(clean_history)
+    if last_user_msg is not None:
+        prompt_messages.append(last_user_msg)
     else:
         prompt_messages.append(HumanMessage(content=str(last_query)))
 
@@ -339,19 +447,43 @@ async def generate_node(state: AgentState) -> Dict[str, Any]:
         if not answer_text or not answer_text.strip():
             logger.warning("[GenerateNode] LLM returned empty content. Using domain fallback synthesis.")
             from backend.core.llm import LocalEnterpriseChatModel
-            answer_text = LocalEnterpriseChatModel()._synthesize_response(prompt_messages)
+            answer_text = (
+                agent_draft_answer
+                if (has_agent_outcome and not (has_tool_executed or bool(turn_tool_msgs)) and agent_draft_answer)
+                else LocalEnterpriseChatModel()._synthesize_response(prompt_messages)
+            )
             used_fallback = True
     except Exception as exc:
         logger.warning(f"[GenerateNode] LLM invocation failed ({exc}). Using direct fallback.")
         from backend.core.llm import LocalEnterpriseChatModel
-        answer_text = LocalEnterpriseChatModel()._synthesize_response(prompt_messages)
+        answer_text = (
+            agent_draft_answer
+            if (has_agent_outcome and not (has_tool_executed or bool(turn_tool_msgs)) and agent_draft_answer)
+            else LocalEnterpriseChatModel()._synthesize_response(prompt_messages)
+        )
         used_fallback = True
 
+    if (
+        has_agent_outcome
+        and not (has_tool_executed or bool(turn_tool_msgs))
+        and not react_halted
+        and agent_draft_answer
+        and runtime_cfg.llm_provider == "local_fallback"
+    ):
+        answer_text = agent_draft_answer
+
     # Enforce standard answer tag for test compatibility & UI formatting (stripped in chat_ws before delivery)
+    has_any_tool = has_tool_executed or bool(turn_tool_msgs)
+    has_confident_rag = bool(context and not _is_low_confidence_context(context, min_score=effective_min_score))
     if needs_slot_clarification:
         pass
-    elif has_tool_executed and "[Tool Answer]" not in answer_text:
+    elif has_any_tool and not has_approval_executed and "[Tool Answer]" not in answer_text:
         answer_text = f"[Tool Answer]: {answer_text}"
+    elif intent == "agent" and not has_any_tool and not has_approval_executed:
+        if has_confident_rag and "[RAG Answer]" not in answer_text:
+            answer_text = f"[RAG Answer]: {answer_text}"
+        elif not has_confident_rag and "[Chat Answer]" not in answer_text and "[RAG Answer]" not in answer_text:
+            answer_text = f"[Chat Answer]: {answer_text}"
     elif intent == "retrieve" and not has_approval_executed and "[RAG Answer]" not in answer_text:
         answer_text = f"[RAG Answer]: {answer_text}"
     elif intent == "tool" and "[Tool Answer]" not in answer_text:

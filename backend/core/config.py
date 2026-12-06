@@ -78,6 +78,13 @@ class Settings(BaseSettings):
     HYDE_LLM_TIMEOUT: float = 5.0
     UNIFIED_COGNITIVE_PASS_ENABLED: bool = True
 
+    # Cyclic ReAct Agent & Execution Budget Guards
+    AGENT_MAX_STEPS: int = 6
+    AGENT_MAX_TOKEN_BUDGET: int = 12000
+    AGENT_LLM_TIMEOUT: float = 15.0
+    TOOL_MAX_RETRIES: int = 2
+    RETRIEVAL_MAX_RETRIES: int = 1
+
     # JWT Security Config
     SECRET_KEY: str = "super_secret_jwt_key_enterprise_ai_2026_harness"
     ALGORITHM: str = "HS256"
