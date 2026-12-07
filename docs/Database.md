@@ -6,7 +6,8 @@
 ## 1. 数据库总体设计
 
 企业数字员工平台采用 **关系型数据库 (MySQL 8.4)** 与 **向量数据库 (Qdrant)** 双引擎架构（配合 Redis 作为异步任务队列与状态缓存）：
-- **MySQL 8.4 (`InnoDB` / `utf8mb4_unicode_ci`)**：作为唯一结构化关系存储底座（`enterprise_ai` 库），承载 8 张核心 SQLAlchemy 2.0 ORM 业务表（`users`、`inventories`、`chat_sessions`、`tickets`、`purchases`、`approvals`、`chat_messages`、`feedback_records`）及 Alembic 版本控制表 `alembic_version`。
+- **MySQL 8.4 (`InnoDB` / `utf8mb4_unicode_ci`)**：作为唯一结构化关系存储底座（`enterprise_ai` 库），承载 11 张核心 SQLAlchemy 2.0 ORM 表（8 张业务表：`users`、`inventories`、`chat_sessions`、`tickets`、`purchases`、`approvals`、`chat_messages`、`feedback_records`；3 张 LangGraph 持久化 Checkpointer 状态表：`lg_checkpoints`、`lg_checkpoint_blobs`、`lg_checkpoint_writes`）及 Alembic 版本控制表 `alembic_version`（共 12 张物理表）。
+- **Redis（可选 L1 热缓存与异步队列）**：除 Celery 异步任务队列外，`Issue-0073` 起为 `SQLAlchemyCheckpointSaver` 提供可选的 L1 检查点热缓存（由 `CHECKPOINT_REDIS_CACHE_ENABLED` 与 `CHECKPOINT_REDIS_TTL_SECONDS` 控制，Redis 异常或离线时自动非致命降级至 MySQL L2 存储）。
 - **Qdrant (`enterprise_knowledge`)**：负责企业知识库文档切片的 1024 维稠密向量（Embedding）及元数据 Payload 的本地持久化检索与过滤。
 
 ---
@@ -21,20 +22,25 @@
 2. **测试隔离模式 (`TESTING=True` / `PYTEST_CURRENT_TEST`)**：
    - `backend/tests/conftest.py` 在 pytest 导入业务模块前默认注入 `TESTING=1`（可通过 `RUN_LIVE_MYSQL_TESTS=1` 显式放行实时 MySQL 联调测试）。
    - `resolve_database_uri()` 在 `is_testing_mode()` 为真时解析 `TEST_DATABASE_URL` 或 `"sqlite:///:memory:"`，配合 `StaticPool` 与 `check_same_thread=False` 执行 `Base.metadata.create_all(bind=eng)`，确保单元测试零污染本地 MySQL 实例且不生成残留 `.db` 文件。
+   - `Issue-0073` 在 `backend/db/session.py` 新增 `get_static_pool_lock()` 与 `session_scope()`：针对 `TESTING=1` 下多个 `asyncio.to_thread` 协程并发读写单连接 SQLite `:memory:` `StaticPool` 的场景串行化连接访问（对生产 MySQL `QueuePool` 为零开销空操作）。
 
 ### 2.2 Alembic 标准迁移架构（替代 `ensure_schema_columns()`）
 历史版本 `backend/db/session.py` 中的手写 DDL 白名单补丁 `_SCHEMA_COLUMN_MIGRATIONS` 与 `ensure_schema_columns()` 已正式退役，所有表结构演进均由 **Alembic** 统一接管：
 - **根目录配置**：`alembic.ini`（`script_location = backend/migrations`、`prepend_sys_path = .`、`path_separator = os`，不硬编码任何明文数据库密码）。
-- **迁移环境 (`backend/migrations/env.py`)**：加载 `backend.models` 注册全部 8 张 ORM 表至 `Base.metadata`，通过 `_get_migration_url()` 读取显式 `sqlalchemy.url` 或 `settings.SQLALCHEMY_DATABASE_URI` 并直传 `create_engine`（规避 `ConfigParser` 对 URL 编码 `%` 的插值解析异常），开启 `compare_type=True`、`compare_server_default=True` 与 SQLite `render_as_batch=True`。
+- **迁移环境 (`backend/migrations/env.py`)**：加载 `backend.models` 注册全部 11 张 ORM 表至 `Base.metadata`，通过 `_get_migration_url()` 读取显式 `sqlalchemy.url` 或 `settings.SQLALCHEMY_DATABASE_URI` 并直传 `create_engine`（规避 `ConfigParser` 对 URL 编码 `%` 的插值解析异常），开启 `compare_type=True`、`compare_server_default=True` 与 SQLite `render_as_batch=True`。
 - **基线版本 (`backend/migrations/versions/20261203_0001_initial_mysql_baseline.py`)**：
-  - `upgrade()` 按严格父表到子表拓扑顺序创建全部 8 张 `InnoDB / utf8mb4_unicode_ci` 表与外键、复合索引：`users`, `inventories`, `chat_sessions` -> `tickets` -> `purchases` -> `approvals`, `chat_messages`, `feedback_records`。
+  - `upgrade()` 按严格父表到子表拓扑顺序创建 8 张 `InnoDB / utf8mb4_unicode_ci` 业务表与外键、复合索引：`users`, `inventories`, `chat_sessions` -> `tickets` -> `purchases` -> `approvals`, `chat_messages`, `feedback_records`。
   - `downgrade()` 按严格子表到父表逆序删除表对象（`feedback_records` -> `chat_messages` -> `approvals` -> `purchases` -> `tickets` -> `chat_sessions` -> `inventories` -> `users`），防止 MySQL 8.4 InnoDB 触发外键引用约束报错（`ERROR 3730`）。
+- **Checkpointer 增量迁移 (`backend/migrations/versions/20261206_0002_add_langgraph_checkpointer_tables.py`)**：
+  - `down_revision = "20261203_0001"`，为 `Issue-0073` 持久化状态机创建 `lg_checkpoints`、`lg_checkpoint_blobs`、`lg_checkpoint_writes` 三张 `InnoDB / utf8mb4_unicode_ci` 表（二进制字段使用 `LONGBLOB` 变体，复合主键与索引总宽 `<= 1544` 字节，远低于 `3072` 字节限制），并在 `downgrade()` 按逆序完整清理索引与表。
+- **用户认证列增量迁移 (`backend/migrations/versions/20261206_0003_add_user_auth_columns.py`, `head`)**：
+  - `down_revision = "20261206_0002"`，为 `Issue-0075` 用户目录与认证去 Mock 在 `users` 表增量添加 5 个可空认证/RBAC 列（`username`、`hashed_password`、`role`、`role_label`、`department_code`）及唯一索引 `ix_users_username`（兼容 `batch_alter_table` 与 MySQL 8.4 DDL），并在 `downgrade()` 逆序移除索引与列。
 - **幂等建库与初始化 CLI (`backend/scripts/init_db.py`)**：
-  - 自动执行 `CREATE DATABASE IF NOT EXISTS <MYSQL_DB> CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci` -> `alembic upgrade head` -> `verify_mysql_connection()` -> `seed_initial_data(db)`（幂等写入 10 名默认员工与 5 类 IT 资产库存）-> 可选 `--verify` 全 8 表增删改查与外键关联冒烟校验。
+  - 自动执行 `CREATE DATABASE IF NOT EXISTS <MYSQL_DB> CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci` -> `alembic upgrade head` -> `verify_mysql_connection()` -> `seed_initial_data(db)`（幂等写入 10 名默认员工——含 9 个带 `username`/`hashed_password` 的演示账号与 1 个目录专属员工 `EMP-1003`——以及 5 类 IT 资产库存）-> 可选 `--verify` 全业务表增删改查与外键关联冒烟校验。
 
 ---
 
-## 3. 关系型数据库 (MySQL 8.4) 8 表结构规范
+## 3. 关系型数据库 (MySQL 8.4) 11 表结构规范
 
 ### 3.1 物理实体关系图 (ER Diagram)
 
@@ -58,6 +64,11 @@ erDiagram
         varchar email
         varchar status
         varchar join_date
+        varchar username UK
+        varchar hashed_password
+        varchar role
+        varchar role_label
+        varchar department_code
     }
 
     inventories {
@@ -151,19 +162,51 @@ erDiagram
         json context_snapshot
         datetime created_at
     }
+
+    lg_checkpoints {
+        varchar thread_id PK
+        varchar checkpoint_ns PK
+        varchar checkpoint_id PK
+        varchar parent_checkpoint_id
+        varchar type
+        longblob checkpoint
+        longblob metadata
+        datetime created_at
+    }
+
+    lg_checkpoint_blobs {
+        varchar thread_id PK
+        varchar checkpoint_ns PK
+        varchar channel PK
+        varchar version PK
+        varchar type
+        longblob blob
+    }
+
+    lg_checkpoint_writes {
+        varchar thread_id PK
+        varchar checkpoint_ns PK
+        varchar checkpoint_id PK
+        varchar task_id PK
+        int idx PK
+        varchar channel
+        varchar type
+        longblob blob
+        varchar task_path
+    }
 ```
 
 > **外键兼容性契约**：
 > - `tickets.applicant_employee_id`、`purchases.item_id`、`purchases.ticket_id`、`approvals.purchase_id`、`approvals.ticket_id`、`feedback_records.session_id` 均为 `nullable=True` 且 `ondelete="SET NULL"`，兼容先产生 LangGraph `interrupt()` 审批单再回填采购单、以及独立创建测试单据等调用路径；
 > - `chat_messages.session_id` 为 `nullable=False` 且 `ondelete="CASCADE"`，配合 `ChatSession.messages` (`cascade="all, delete-orphan", passive_deletes=True`) 实现会话删除级联清理；
-> - 所有组合索引字段总长度在 MySQL 8.4 `InnoDB / utf8mb4` 下均不超过 `600` 字节（远低于 `3072` 字节单索引上限）。
+> - 所有业务表组合索引字段总长度在 MySQL 8.4 `InnoDB / utf8mb4` 下均不超过 `600` 字节，新增 Checkpointer 表复合主键/索引总长度均不超过 `1544` 字节（均远低于 `3072` 字节单索引上限）。
 
 ---
 
-### 3.2 数据表结构清单 (8 张 ORM 表)
+### 3.2 数据表结构清单 (11 张 ORM 表)
 
-#### 3.2.1 员工目录表 (`users` · 9 列)
-对应 `backend/models/user.py` (`User`)，存储企业员工档案与种子目录。
+#### 3.2.1 员工目录与认证表 (`users` · 14 列)
+对应 `backend/models/user.py` (`User`)，存储企业员工档案、RBAC 认证凭据与种子目录（默认 10 条记录：9 个可登录演示账号 + `EMP-1003` 目录专属员工）。
 
 | 字段名 | 数据类型 | 约束 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -176,8 +219,13 @@ erDiagram
 | `email` | `VARCHAR(100)` | INDEX (`ix_users_email`), NOT NULL | - | 企业邮箱 |
 | `status` | `VARCHAR(20)` | NOT NULL | `'Active'` | 在职状态 |
 | `join_date` | `VARCHAR(20)` | NULL | `NULL` | 入职日期 |
+| `username` | `VARCHAR(64)` | UNIQUE (`ix_users_username`), INDEX, NULL | `NULL` | 登录账号名（目录专属员工为 `NULL`，不可登录） |
+| `hashed_password` | `VARCHAR(255)` | NULL | `NULL` | Bcrypt 密码哈希（严禁序列化回传） |
+| `role` | `VARCHAR(30)` | NULL | `'employee'` | RBAC 角色（`employee` / `manager` / `admin`） |
+| `role_label` | `VARCHAR(64)` | NULL | `NULL` | 角色中文展示标签 |
+| `department_code` | `VARCHAR(50)` | NULL | `NULL` | 规范部门代码（`IT`/`HR`/`PROCUREMENT`/`FINANCE`/`SECURITY`/`CS`/`RD`） |
 
-- **索引**：`ix_users_id`、`ix_users_employee_id` (UNIQUE)、`ix_users_name`、`ix_users_department`、`ix_users_department_status` (`department`, `status`)、`ix_users_email` (`email`)。
+- **索引**：`ix_users_id`、`ix_users_employee_id` (UNIQUE)、`ix_users_username` (UNIQUE)、`ix_users_name`、`ix_users_department`、`ix_users_department_status` (`department`, `status`)、`ix_users_email` (`email`)。
 
 ---
 
@@ -315,7 +363,7 @@ erDiagram
 | `total_price` | `FLOAT` | NOT NULL | - | 总价 |
 | `department` | `VARCHAR(100)` | NOT NULL | - | 归口部门 |
 | `reason` | `VARCHAR(200)` | NULL | `NULL` | 申请事由 |
-| `status` | `VARCHAR(50)` | NOT NULL | `'PENDING'` | 状态：`PENDING`, `APPROVED`, `REJECTED` |
+| `status` | `VARCHAR(50)` | NOT NULL | `'PENDING'` | 状态：`PENDING`, `APPROVED`, `REJECTED`, `FAILED` |
 | `applicant_username` | `VARCHAR(64)` | INDEX, NULL | `NULL` | 申请人账号（支撑 `/api/v1/approval/mine`） |
 | `applicant_name` | `VARCHAR(100)` | NULL | `NULL` | 申请人姓名 |
 | `approver_username` | `VARCHAR(64)` | NULL | `NULL` | 审批主管账号 |
@@ -346,12 +394,65 @@ erDiagram
 
 ---
 
+#### 3.2.9 LangGraph 检查点主表 (`lg_checkpoints` · 8 列)
+对应 `backend/models/checkpoint.py` (`LangGraphCheckpoint`)，持久化 LangGraph 状态机每次执行的序列化快照与元数据（支持跨进程/服务重启恢复 `thread_id` 状态）。
+
+| 字段名 | 数据类型 | 约束 | 默认值 | 说明 |
+| :--- | :--- | :--- | :--- | :--- |
+| `thread_id` | `VARCHAR(128)` | PRIMARY KEY, NOT NULL | - | 会话/状态机 Thread ID |
+| `checkpoint_ns` | `VARCHAR(128)` | PRIMARY KEY, NOT NULL | `''` | 检查点命名空间（子图隔离） |
+| `checkpoint_id` | `VARCHAR(64)` | PRIMARY KEY, NOT NULL | - | 检查点单调递增唯一标识 |
+| `parent_checkpoint_id` | `VARCHAR(64)` | INDEX (`ix_lg_checkpoints_parent_id`), NULL | `NULL` | 父级检查点 ID |
+| `type` | `VARCHAR(64)` | NULL | `NULL` | 检查点序列化类型标记（如 `json` / `msgpack`） |
+| `checkpoint` | `LONGBLOB` | NOT NULL | - | 序列化检查点状态体（SQLAlchemy `LargeBinary` / MySQL `LONGBLOB`） |
+| `metadata` | `LONGBLOB` | NOT NULL | - | 序列化元数据（ORM 属性名 `metadata_blob`） |
+| `created_at` | `DATETIME` | NOT NULL | `datetime.utcnow` | 落盘时间戳 |
+
+- **索引**：复合主键 `(thread_id, checkpoint_ns, checkpoint_id)`、`ix_lg_checkpoints_thread_ns` (`thread_id`, `checkpoint_ns`)、`ix_lg_checkpoints_parent_id` (`parent_checkpoint_id`)。
+
+---
+
+#### 3.2.10 LangGraph 通道大对象表 (`lg_checkpoint_blobs` · 6 列)
+对应 `backend/models/checkpoint.py` (`LangGraphCheckpointBlob`)，按 `(thread_id, checkpoint_ns, channel, version)` 去重存储状态通道大字段。
+
+| 字段名 | 数据类型 | 约束 | 默认值 | 说明 |
+| :--- | :--- | :--- | :--- | :--- |
+| `thread_id` | `VARCHAR(128)` | PRIMARY KEY, NOT NULL | - | Thread ID |
+| `checkpoint_ns` | `VARCHAR(128)` | PRIMARY KEY, NOT NULL | `''` | 检查点命名空间 |
+| `channel` | `VARCHAR(64)` | PRIMARY KEY, NOT NULL | - | LangGraph 通道名称（如 `messages`、`context`） |
+| `version` | `VARCHAR(64)` | PRIMARY KEY, NOT NULL | - | 通道单调版本号（`32位计数.16位哈希`） |
+| `type` | `VARCHAR(64)` | NOT NULL | - | 序列化类型标记 |
+| `blob` | `LONGBLOB` | NULL | `NULL` | 通道负载数据（`empty` 标记时可为空） |
+
+- **索引**：复合主键 `(thread_id, checkpoint_ns, channel, version)`、`ix_lg_checkpoint_blobs_thread_ns` (`thread_id`, `checkpoint_ns`)。
+
+---
+
+#### 3.2.11 LangGraph 待决写入日志表 (`lg_checkpoint_writes` · 9 列)
+对应 `backend/models/checkpoint.py` (`LangGraphCheckpointWrite`)，记录节点并发执行与 HITL `interrupt()` 挂起时的中间写入（遵循 `WRITES_IDX_MAP`：`idx >= 0` 幂等写一次，负值特殊写覆盖更新）。
+
+| 字段名 | 数据类型 | 约束 | 默认值 | 说明 |
+| :--- | :--- | :--- | :--- | :--- |
+| `thread_id` | `VARCHAR(128)` | PRIMARY KEY, NOT NULL | - | Thread ID |
+| `checkpoint_ns` | `VARCHAR(128)` | PRIMARY KEY, NOT NULL | `''` | 检查点命名空间 |
+| `checkpoint_id` | `VARCHAR(64)` | PRIMARY KEY, NOT NULL | - | 所属检查点 ID |
+| `task_id` | `VARCHAR(64)` | PRIMARY KEY, NOT NULL | - | 执行任务 ID |
+| `idx` | `INT` | PRIMARY KEY, `autoincrement=False`, NOT NULL | - | 写入顺序序号（正值写一次，负值对应 `WRITES_IDX_MAP` 特殊写） |
+| `channel` | `VARCHAR(64)` | NOT NULL | - | 目标通道名称 |
+| `type` | `VARCHAR(64)` | NULL | `NULL` | 序列化类型标记 |
+| `blob` | `LONGBLOB` | NOT NULL | - | 序列化写入载荷 |
+| `task_path` | `VARCHAR(255)` | NOT NULL | `''` | 任务图路径 |
+
+- **索引**：复合主键 `(thread_id, checkpoint_ns, checkpoint_id, task_id, idx)`、`ix_lg_checkpoint_writes_thread_ns_ckpt` (`thread_id`, `checkpoint_ns`, `checkpoint_id`)。
+
+---
+
 ## 4. 向量数据库 (Qdrant) 设计
 
 ### 4.1 Qdrant 集合结构 (`enterprise_knowledge`)
-- **部署模式**：本地持久化存储（`local_storage`，路径 `backend/data/qdrant_storage`，生产环境可配置 `QDRANT_HOST`/`QDRANT_PORT`）。
-- **Collection 名称**：`enterprise_knowledge`（当前已索引 `7,458` 个 Points）。
-- **向量维度 (Vector Dimension)**：`1024` 维（当前默认运行引擎 `local-semantic-ngram-v1`，后续 `Issue-0069` 将升级接入真实 ONNX / 远程 Embedding 与维度对齐）。
+- **部署模式**：本地持久化存储（`local_storage`，路径 `backend/data/qdrant_storage`，生产环境可配置 `QDRANT_HOST`/`QDRANT_PORT`）。`Issue-0073` 起通过 `backend/rag/vector_store.py` 中的 `_QDRANT_CLIENT_LOCK` 协调异步检索客户端（`AsyncQdrantClient`）与同步入库/评测客户端（`QdrantClient`）在 `local_storage` 下的单进程 `.lock` 文件锁安全移交，并提供 `aclose_qdrant_client()` 在 FastAPI `lifespan` 停机时释放锁。
+- **Collection 名称**：`enterprise_knowledge`（当前已索引 `82` 个 Points，`dimension_aligned=True`，`chunking_version="parent_child_v1"`）。
+- **向量维度 (Vector Dimension)**：`1024` 维（当前实测引擎 `siliconflow:BAAI/bge-m3:1024`，并支持本地 `fastembed` `BAAI/bge-small-zh-v1.5` 512 维动态对齐重建）。
 - **距离度量 (Distance Metric)**：`Cosine`（余弦相似度）。
 
 ### 4.2 Payload 元数据结构与过滤边界

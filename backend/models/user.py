@@ -25,5 +25,10 @@ class User(Base):
     email: Mapped[str] = mapped_column(String(100), nullable=False)
     status: Mapped[str] = mapped_column(String(20), default="Active")
     join_date: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    username: Mapped[Optional[str]] = mapped_column(String(64), unique=True, index=True, nullable=True)
+    hashed_password: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    role: Mapped[Optional[str]] = mapped_column(String(30), default="employee", nullable=True)
+    role_label: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    department_code: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
 
     tickets: Mapped[List["Ticket"]] = relationship("Ticket", back_populates="applicant")

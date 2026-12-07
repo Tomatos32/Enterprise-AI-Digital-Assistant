@@ -28,6 +28,8 @@ def _resolve_target_tool(query: str, tool_hint: str) -> str:
         "query_employee",
         "query_inventory",
         "search_knowledge_base",
+        "grant_system_permission",
+        "submit_reimbursement",
     ):
         return tool_hint
 
@@ -133,6 +135,17 @@ def _resolve_target_tool(query: str, tool_hint: str) -> str:
         )
     ):
         return "query_inventory"
+    if "grant_system_permission" in q_lower or (
+        any(k in q_lower for k in ("权限", "permission"))
+        and any(v in q_lower for v in ("申请", "开通", "授予", "授权", "配置", "系统"))
+        and not any(x in q_lower for x in ("高危权限", "门禁", "制度", "规定", "工单", "权限矩阵"))
+    ):
+        return "grant_system_permission"
+    if "submit_reimbursement" in q_lower or (
+        "报销" in q_lower
+        and not any(x in q_lower for x in ("特批", "超标", "标准", "怎么报销", "如何报销", "规定", "制度", "工单", "检索", "规章"))
+    ):
+        return "submit_reimbursement"
     if any(k in q_lower for k in ("检索", "制度", "规章", "搜索知识", "查文档", "search_knowledge")):
         return "search_knowledge_base"
     return "search_knowledge_base"
@@ -216,6 +229,9 @@ async def tool_node(state: AgentState) -> Dict[str, Any]:
                     canonical_args["applicant_name"] = str(metadata["display_name"]).strip()
                 if metadata.get("department") and not canonical_args.get("applicant_department"):
                     canonical_args["applicant_department"] = str(metadata["department"]).strip()
+            elif tool_name in ("grant_system_permission", "submit_reimbursement"):
+                if state_uid and state_uid != "u_ws_default":
+                    canonical_args["user_id"] = state_uid
 
             digest = _canonical_call_hash(tool_name, canonical_args)
             if digest in seen_hashes:
@@ -398,6 +414,12 @@ async def tool_node(state: AgentState) -> Dict[str, Any]:
         raw_dept = str(metadata.get("department") or metadata.get("applicant_department") or "").strip()
         if raw_dept and "applicant_department" not in exec_args:
             exec_args["applicant_department"] = raw_dept
+    elif tool_name in ("grant_system_permission", "submit_reimbursement"):
+        meta_uid = str(metadata.get("applicant_username") or metadata.get("username") or "").strip()
+        if state_uid and state_uid != "u_ws_default":
+            exec_args["user_id"] = state_uid
+        elif meta_uid and meta_uid != "u_ws_default" and "user_id" not in exec_args:
+            exec_args["user_id"] = meta_uid
     metadata["tool_executed"] = True
     metadata["extracted_tool_args"] = exec_args
     metadata.pop("escalate_to_approval", None)

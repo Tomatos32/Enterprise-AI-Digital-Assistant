@@ -1,10 +1,13 @@
-"""LangGraph StateGraph Workflow Construction & MemorySaver Checkpointer Integration."""
+"""LangGraph StateGraph Workflow Construction & Persistent Checkpointer Integration."""
 
+from typing import Any, Optional
+
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import StateGraph, END
-from langgraph.checkpoint.memory import MemorySaver
 
 from backend.core.config import settings
 from backend.core.runtime_config import get_runtime_config
+from backend.graph.checkpointer import get_checkpointer
 from backend.graph.state import AgentState
 from backend.graph.nodes import (
     router_node,
@@ -80,7 +83,7 @@ def route_after_tool(state: AgentState) -> str:
     return "generate"
 
 
-def build_graph():
+def build_graph(checkpointer: Optional[BaseCheckpointSaver[Any]] = None):
     """
     Constructs and compiles the bounded cyclic StateGraph for Enterprise AI Agent.
     Topology:
@@ -151,9 +154,9 @@ def build_graph():
     builder.add_edge("approval", "generate")
     builder.add_edge("generate", END)
 
-    # 4. Add Checkpointer for Human-In-The-Loop & Memory Thread Persistence
-    checkpointer = MemorySaver()
-    compiled_graph = builder.compile(checkpointer=checkpointer)
+    # 4. Add Persistent Checkpointer for Human-In-The-Loop & Cross-Restart Thread Persistence
+    resolved_checkpointer = checkpointer if checkpointer is not None else get_checkpointer()
+    compiled_graph = builder.compile(checkpointer=resolved_checkpointer)
 
     return compiled_graph
 

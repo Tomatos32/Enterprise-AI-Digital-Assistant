@@ -18,8 +18,10 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 
 from backend.core.config import settings
+from backend.core.http_pool import close_if_not_pooled
 from backend.core.llm import get_router_llm
 from backend.core.metrics import record_routing_event
+from backend.core.resilience import async_retry_with_backoff
 from backend.graph.state import AgentState
 from backend.tools.slot_extractor import (
     APPROVAL_THRESHOLD_RMB,
@@ -39,6 +41,8 @@ VALID_TOOL_HINTS = (
     "create_purchase",
     "send_email",
     "search_knowledge_base",
+    "grant_system_permission",
+    "submit_reimbursement",
 )
 
 MAX_CONTEXT_TURNS = 6
@@ -502,6 +506,66 @@ def _detect_tool_intent(q_lower: str, query: str) -> Tuple[bool, Optional[str], 
         if not any(w in q_lower for w in ("借用", "借机", "期限", "多久", "几天", "归还")):
             return True, "query_inventory", False
 
+    # 6. System permission grant (grant_system_permission)
+    if "grant_system_permission" in q_lower:
+        return True, "grant_system_permission", True
+    if not is_policy and not _has_policy_question_cue(q_lower):
+        has_perm_verb = any(
+            v in q_lower for v in ("申请", "帮我", "我要", "我想", "提交", "发起", "开通", "授予", "授权", "配置", "给")
+        )
+        has_perm_noun = any(
+            k in q_lower
+            for k in (
+                "系统权限",
+                "访问权限",
+                "账号权限",
+                "只读权限",
+                "读写权限",
+                "管理员权限",
+                "操作权限",
+                "代码权限",
+                "仓库权限",
+                "数据库权限",
+                "vpn权限",
+                "gitlab权限",
+                "权限",
+            )
+        )
+        is_ticket_or_door = any(x in q_lower for x in ("门禁", "高危权限", "安全审查", "工单", "权限矩阵", "权限规定", "权限制度"))
+        if has_perm_verb and has_perm_noun and not is_ticket_or_door:
+            return True, "grant_system_permission", True
+
+    # 7. Employee reimbursement submission (submit_reimbursement)
+    if "submit_reimbursement" in q_lower:
+        return True, "submit_reimbursement", True
+    if not is_policy and not _has_policy_question_cue(q_lower):
+        is_special_ticket = any(x in q_lower for x in ("特批", "超标", "工单", "报销标准", "怎么报销", "如何报销"))
+        has_reimb_phrase = any(
+            k in q_lower
+            for k in (
+                "提交报销",
+                "申请报销",
+                "帮我报销",
+                "我要报销",
+                "我想报销",
+                "办理报销",
+                "登记报销",
+                "报销申请",
+                "报销单",
+                "费用报销",
+                "差旅报销",
+                "交通报销",
+                "住宿报销",
+                "餐饮报销",
+            )
+        )
+        has_reimb_action = "报销" in q_lower and (
+            any(v in q_lower for v in ("提交", "申请", "帮我", "我要", "我想", "办理", "登记"))
+            or bool(re.search(r"(?:报销\s*[￥¥]?\s*\d+|\d+(?:\.\d+)?\s*(?:元|块).*报销)", q_lower))
+        )
+        if (has_reimb_phrase or has_reimb_action) and not is_special_ticket:
+            return True, "submit_reimbursement", True
+
     return False, None, False
 
 
@@ -638,6 +702,16 @@ def _detect_compound_intent(q_lower: str, query: str, amount: Optional[float]) -
             tool_matched, tool_hint = True, "query_inventory"
         elif any(kw in q_lower for kw in ("查员工", "查一下他的", "联系方式")):
             tool_matched, tool_hint = True, "query_employee"
+        elif (
+            any(kw in q_lower for kw in ("提交报销", "申请报销", "帮我报销", "submit_reimbursement"))
+            or bool(re.search(r"(?:提交|申请|办理|登记)[^，,。；;\n]{0,20}报销", q_lower))
+        ) and not any(x in q_lower for x in ("特批", "超标", "工单", "怎么报销", "如何报销")):
+            tool_matched, tool_hint = True, "submit_reimbursement"
+        elif (
+            any(kw in q_lower for kw in ("申请权限", "开通权限", "申请系统权限", "开通系统权限", "grant_system_permission"))
+            or bool(re.search(r"(?:申请|开通).*权限", q_lower))
+        ) and not any(x in q_lower for x in ("高危权限", "门禁", "工单")):
+            tool_matched, tool_hint = True, "grant_system_permission"
 
     if tool_matched and tool_hint:
         return "retrieve", "tool", tool_hint
@@ -762,7 +836,7 @@ _ROUTER_SYSTEM_PROMPT = """你是企业级 AI 助手的意图路由器。请根�
 
 可选主意图 (intent):
 - "retrieve": 查询企业规章制度、SOP流程、审批权限规定、报销/差旅/休假/考勤/借用/安全/SLA标准、入职各岗位/角色设备配发标准、制度追问（如"采购超过5万需要谁审批？"、"入职各角色会分配什么设备？"、"P1工单SLA多久？"、"如果超过这个天数呢？"）。
-- "tool": 执行实时业务查询或操作——查具体员工电话/邮箱/部门/职级(query_employee)、查仓库实时设备库存/余量/现货台数(query_inventory，仅限问库存/余量/有没有现货)、创建企业协同工单(create_ticket，覆盖 IT 报修/备用机借用、行政人事、采购验收、财务报销特批、安全合规审查、客户售后升级；注意：询问借用几天/超标怎么批/SLA等规则属于 "retrieve"，不是 "tool")、发送邮件(send_email)、提交<=5000元小额采购(create_purchase)。
+- "tool": 执行实时业务查询或操作——查具体员工电话/邮箱/部门/职级(query_employee)、查仓库实时设备库存/余量/现货台数(query_inventory，仅限问库存/余量/有没有现货)、创建企业协同工单(create_ticket，覆盖 IT 报修/备用机借用、行政人事、采购验收、财务报销特批、安全合规审查、客户售后升级；注意：询问借用几天/超标怎么批/SLA等规则属于 "retrieve"，不是 "tool")、申请系统访问权限(grant_system_permission，申请开通 VPN/GitLab/控制台等系统权限)、提交费用报销(submit_reimbursement，日常差旅/交通/住宿/餐饮费用报销；超标住宿报销特批属于 create_ticket，询问报销标准/怎么报销属于 "retrieve")、发送邮件(send_email)、提交<=5000元小额采购(create_purchase)。
 - "approval": 发起或提交大额采购审批（总金额>5000元）或明确要求发起人机协同审批申请（如"帮我买2台3500元显示器"、"那帮我提交一个吧"承接前文采购）。注意：仅询问审批规定/流程属于 "retrieve"，不是 "approval"。
 - "agent": 多工具串联/并行复合任务（例如"先查张伟邮箱再查MacBook库存"、"先查员工邮箱再给他发邮件通知"等涉及2个及以上不同业务工具协同）。单一工具查询或单个工单提交仍设 "tool"。
 - "chat": 寒暄问候、闲聊、翻译、文本润色/摘要、编程问答等与企业制度和业务操作无关的通用对话。
@@ -771,7 +845,7 @@ _ROUTER_SYSTEM_PROMPT = """你是企业级 AI 助手的意图路由器。请根�
 - 仅当用户在同一句话明确要求"先查制度/核对标准，再执行工具或提交审批"时，设 intent="retrieve"，secondary_intent="tool"、"approval" 或 "agent"；否则为 null。
 
 tool_hint 约束:
-- 当 intent 为 "tool" 时，必须输出具体的 tool_hint（仅限 query_employee / query_inventory / create_ticket / send_email / create_purchase / search_knowledge_base），禁止返回 null；仅当 intent 不为 "tool" 且无工具关联时设 tool_hint 为 null。
+- 当 intent 为 "tool" 时，必须输出具体的 tool_hint（仅限 query_employee / query_inventory / create_ticket / send_email / create_purchase / search_knowledge_base / grant_system_permission / submit_reimbursement），禁止返回 null；仅当 intent 不为 "tool" 且无工具关联时设 tool_hint 为 null。
 
 输出严格 JSON 格式:
 {"intent":"retrieve|tool|approval|agent|chat","secondary_intent":null,"tool_hint":null,"confidence":0.9,"reason":"简短理由"}"""
@@ -882,7 +956,13 @@ async def _invoke_router_llm(
     try:
         # Pass empty callbacks so LangGraph astream_events never streams router JSON tokens to WS
         response = await asyncio.wait_for(
-            router_llm.ainvoke(prompt_messages, config={"callbacks": [], "tags": ["internal_router"]}),
+            async_retry_with_backoff(
+                lambda: router_llm.ainvoke(
+                    prompt_messages,
+                    config={"callbacks": [], "tags": ["internal_router"]},
+                ),
+                semaphore_name="llm",
+            ),
             timeout=timeout_sec,
         )
         content = response.content if hasattr(response, "content") else response
@@ -894,11 +974,7 @@ async def _invoke_router_llm(
         logger.debug("[RouterNode] Lightweight LLM classifier unavailable (%s); falling back to rules.", exc)
         return None
     finally:
-        if async_client is not None and hasattr(async_client, "aclose"):
-            try:
-                await async_client.aclose()
-            except Exception:
-                pass
+        await close_if_not_pooled(async_client)
 
 
 async def _classify_with_llm(
@@ -954,7 +1030,7 @@ async def _classify_with_llm(
         parsed["reason"] = "safety_guard_policy_over_tool"
     elif (
         parsed["intent"] == "tool"
-        and parsed.get("tool_hint") == "create_ticket"
+        and parsed.get("tool_hint") in ("create_ticket", "grant_system_permission", "submit_reimbursement")
         and (_is_policy_inquiry(q_lower) or _has_policy_question_cue(q_lower))
         and (
             _has_policy_question_cue(q_lower)
@@ -1104,6 +1180,7 @@ def _build_route_result(
     preserve_pending_slots: bool = False,
     tier: Optional[str] = None,
     fallback_triggered: bool = False,
+    conversation_summary: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Constructs standardized AgentState update returned by router_node."""
     updated_meta = dict(metadata)
@@ -1171,7 +1248,7 @@ def _build_route_result(
     except Exception as exc:
         logger.debug("[RouterNode] Cognitive telemetry hook skipped: %s", exc)
 
-    return {
+    out: Dict[str, Any] = {
         "intent": intent,
         "secondary_intent": secondary_intent,
         "metadata": updated_meta,
@@ -1182,6 +1259,9 @@ def _build_route_result(
         "tool_retry_count": 0,
         "retrieval_retry_count": 0,
     }
+    if conversation_summary:
+        out["conversation_summary"] = conversation_summary
+    return out
 
 
 async def router_node(state: AgentState) -> Dict[str, Any]:
@@ -1190,6 +1270,15 @@ async def router_node(state: AgentState) -> Dict[str, Any]:
     Routes execution to 'retrieve', 'tool', 'approval', or 'chat' (with optional
     compound 'secondary_intent' of 'tool' or 'approval' after 'retrieve').
     """
+    result = await _router_node_core(state)
+    existing_summary = str(state.get("conversation_summary") or "").strip()
+    if existing_summary:
+        result.setdefault("conversation_summary", existing_summary)
+    return result
+
+
+async def _router_node_core(state: AgentState) -> Dict[str, Any]:
+    """Core routing implementation preserving multi-turn conversation_summary via wrapper."""
     metadata: Dict[str, Any] = dict(state.get("metadata") or {})
 
     # ------------------------------------------------------------------

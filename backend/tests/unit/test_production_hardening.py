@@ -60,7 +60,7 @@ class TestProductionLoadTestRunner:
         # Verify all 5 steps recorded in step_latencies
         assert LoadTestStep.CHAT_GUARD.value in result.step_latencies
         assert LoadTestStep.RAG_RETRIEVE.value in result.step_latencies
-        assert LoadTestStep.SUBGRAPH_HANDOFF.value in result.step_latencies
+        assert LoadTestStep.INTENT_ROUTING.value in result.step_latencies
         assert LoadTestStep.APPROVAL_GATE.value in result.step_latencies
         assert LoadTestStep.SAGA_ROLLBACK.value in result.step_latencies
 

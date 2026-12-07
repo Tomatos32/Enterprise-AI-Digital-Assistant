@@ -32,6 +32,7 @@ from backend.rag.loader import extract_metadata_from_filename
 from backend.rag.retriever import get_hybrid_retriever
 from backend.rag.splitter import split_documents
 from backend.rag.vector_store import (
+    aget_qdrant_info,
     delete_documents_by_filename,
     get_qdrant_info,
     upsert_documents,
@@ -47,6 +48,7 @@ from backend.tasks.ingestion_tasks import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+_ORIG_KNOWLEDGE_GET_QDRANT_INFO = get_qdrant_info
 
 DATA_DIR = Path("backend/data")
 SAMPLE_KB_DIR = Path("docs/sample_kb")
@@ -215,9 +217,7 @@ async def _run_fallback_ingestion_task(
         )
 
 
-def _collect_status_and_files() -> Dict[str, Any]:
-    """Collects Qdrant telemetry and indexed file lists (executed off the event loop)."""
-    q_info = get_qdrant_info()
+def _collect_kb_filenames() -> Tuple[List[str], List[str]]:
     builtin_files: List[str] = []
     if SAMPLE_KB_DIR.exists():
         for p in sorted(SAMPLE_KB_DIR.rglob("*")):
@@ -229,7 +229,10 @@ def _collect_status_and_files() -> Dict[str, Any]:
         for p in sorted(DATA_DIR.iterdir()):
             if p.is_file() and p.suffix.lower() in ALLOWED_KNOWLEDGE_EXTENSIONS:
                 uploaded_files.append(p.name)
+    return builtin_files, uploaded_files
 
+
+def _build_status_payload(q_info: Dict[str, Any], builtin_files: List[str], uploaded_files: List[str]) -> Dict[str, Any]:
     return {
         "status": q_info.get("status", "healthy"),
         "client_mode": q_info.get("client_mode"),
@@ -245,6 +248,13 @@ def _collect_status_and_files() -> Dict[str, Any]:
         "uploaded_file_count": len(uploaded_files),
         "total_documents_count": len(builtin_files) + len(uploaded_files),
     }
+
+
+def _collect_status_and_files() -> Dict[str, Any]:
+    """Collects Qdrant telemetry and indexed file lists (executed off the event loop)."""
+    q_info = get_qdrant_info()
+    builtin_files, uploaded_files = _collect_kb_filenames()
+    return _build_status_payload(q_info, builtin_files, uploaded_files)
 
 
 def _collect_documents_inventory() -> Dict[str, Any]:
@@ -405,7 +415,14 @@ async def get_knowledge_status(
     current_user: UserPayload = Depends(require_role([RoleEnum.ADMIN, RoleEnum.MANAGER, RoleEnum.EMPLOYEE])),
 ):
     """Returns comprehensive runtime observability and diagnostic status of the knowledge base."""
-    data = await asyncio.to_thread(_collect_status_and_files)
+    if get_qdrant_info is _ORIG_KNOWLEDGE_GET_QDRANT_INFO:
+        q_info, (builtin_files, uploaded_files) = await asyncio.gather(
+            aget_qdrant_info(),
+            asyncio.to_thread(_collect_kb_filenames),
+        )
+        data = _build_status_payload(q_info, builtin_files, uploaded_files)
+    else:
+        data = await asyncio.to_thread(_collect_status_and_files)
     return StandardResponse(
         code=200,
         message="Knowledge base status retrieved successfully",
@@ -673,13 +690,36 @@ def _run_hybrid_search(
     return [{"content": doc.page_content, "metadata": doc.metadata} for doc in results]
 
 
+async def _arun_hybrid_search(
+    query: str,
+    top_k: int,
+    category_filter: Optional[str],
+) -> List[Dict[str, Any]]:
+    """Executes non-blocking async HybridRetriever lookup."""
+    retriever = await asyncio.to_thread(get_hybrid_retriever)
+    if callable(getattr(retriever, "aretrieve", None)):
+        results = await retriever.aretrieve(
+            query=query,
+            top_k=top_k,
+            category_filter=category_filter,
+        )
+    else:
+        results = await asyncio.to_thread(
+            retriever.retrieve,
+            query=query,
+            top_k=top_k,
+            category_filter=category_filter,
+        )
+    return [{"content": doc.page_content, "metadata": doc.metadata} for doc in results]
+
+
 @router.post("/search", response_model=StandardResponse)
 async def post_search_knowledge(
     req: SearchRequest,
     current_user: UserPayload = Depends(require_role([RoleEnum.ADMIN, RoleEnum.MANAGER, RoleEnum.EMPLOYEE])),
 ):
     """Performs Hybrid Retrieval (BM25 + Qdrant Dense Vector + RRF + Reranker) filtered by optional category."""
-    data = await asyncio.to_thread(_run_hybrid_search, req.query, req.top_k, req.category_filter)
+    data = await _arun_hybrid_search(req.query, req.top_k, req.category_filter)
 
     return StandardResponse(
         code=200,
@@ -696,7 +736,7 @@ async def get_search_knowledge(
     current_user: UserPayload = Depends(require_role([RoleEnum.ADMIN, RoleEnum.MANAGER, RoleEnum.EMPLOYEE])),
 ):
     """GET shortcut for Hybrid Retrieval."""
-    data = await asyncio.to_thread(_run_hybrid_search, query, top_k, category_filter)
+    data = await _arun_hybrid_search(query, top_k, category_filter)
 
     return StandardResponse(
         code=200,

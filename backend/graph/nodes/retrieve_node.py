@@ -18,7 +18,9 @@ from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 
 from backend.core.config import settings
 from backend.core.graph_rag import default_enterprise_kg
+from backend.core.http_pool import close_if_not_pooled
 from backend.core.llm import get_rewriter_llm
+from backend.core.resilience import async_retry_with_backoff
 from backend.core.runtime_config import get_runtime_config
 from backend.graph.state import AgentState
 from backend.rag.hyde import get_hyde_generator
@@ -69,7 +71,10 @@ async def _broaden_query_pass2(
     ]
     try:
         resp = await asyncio.wait_for(
-            llm.ainvoke(prompt, config={"callbacks": [], "tags": ["internal_rewriter"]}),
+            async_retry_with_backoff(
+                lambda: llm.ainvoke(prompt, config={"callbacks": [], "tags": ["internal_rewriter"]}),
+                semaphore_name="llm",
+            ),
             timeout=timeout_sec,
         )
         raw = str(getattr(resp, "content", resp) or "")
@@ -85,10 +90,7 @@ async def _broaden_query_pass2(
         pass
     finally:
         for client in clients:
-            try:
-                await client.aclose()
-            except Exception:
-                pass
+            await close_if_not_pooled(client)
     return det_query, det_subs, "pass2_broaden_deterministic"
 
 
@@ -131,6 +133,26 @@ def _attach_graph_rag_context(
         logger.warning("[RetrieveNode] Graph RAG reasoning query failed: %s", exc)
 
 
+async def _execute_hybrid_retrieval(
+    retriever: Any,
+    retrieve_kwargs: Dict[str, Any],
+) -> List[Any]:
+    """Invokes HybridRetriever.aretrieve when available, with asyncio.to_thread fallback for mock stubs."""
+    has_aretrieve = callable(getattr(retriever, "aretrieve", None))
+    target_fn = retriever.aretrieve if has_aretrieve else retriever.retrieve
+    filtered_kwargs = dict(retrieve_kwargs)
+    try:
+        ret_params = inspect.signature(target_fn).parameters
+        accepts_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in ret_params.values())
+        if not accepts_var_kw:
+            filtered_kwargs = {k: v for k, v in filtered_kwargs.items() if k in ret_params}
+    except (TypeError, ValueError):
+        pass
+    if has_aretrieve:
+        return await retriever.aretrieve(**filtered_kwargs)
+    return await asyncio.to_thread(retriever.retrieve, **filtered_kwargs)
+
+
 async def retrieve_node(state: AgentState) -> Dict[str, Any]:
     """Retrieval Node executing hybrid multi-turn query rewriting and bounded max-1 broadened re-retrieval."""
     messages: List[BaseMessage] = list(state.get("messages", []))
@@ -163,25 +185,30 @@ async def retrieve_node(state: AgentState) -> Dict[str, Any]:
             prev_rewritten=prev_rewritten,
             timeout_sec=timeout_sec,
         )
-        retriever = get_hybrid_retriever(sample_kb_dir=sample_kb_dir)
+        retriever = await asyncio.to_thread(get_hybrid_retriever, sample_kb_dir=sample_kb_dir)
         detected_domains = list(metadata.get("detected_domains") or [])
-        docs = retriever.retrieve(
-            query=broadened_q,
-            top_k=runtime_cfg.rag_top_k,
-            min_score=runtime_cfg.rag_min_score,
-            tenant_id=tenant_id,
-            user_department=user_department,
-            clearance_level=clearance_level,
-            sub_queries=broadened_subs,
-            primary_domain=detected_domains[0] if detected_domains else None,
-            domains=detected_domains or None,
-            domain_weights=metadata.get("domain_weights"),
-        )
+        pass2_kwargs: Dict[str, Any] = {
+            "query": broadened_q,
+            "top_k": runtime_cfg.rag_top_k,
+            "min_score": runtime_cfg.rag_min_score,
+            "tenant_id": tenant_id,
+            "user_department": user_department,
+            "clearance_level": clearance_level,
+            "sub_queries": broadened_subs,
+            "primary_domain": detected_domains[0] if detected_domains else None,
+            "domains": detected_domains or None,
+            "domain_weights": metadata.get("domain_weights"),
+        }
+        for flag_key in ("use_bm25", "use_rerank", "use_parent_coalesce", "use_hyde"):
+            if flag_key in metadata:
+                pass2_kwargs[flag_key] = bool(metadata[flag_key])
+        docs = await _execute_hybrid_retrieval(retriever, pass2_kwargs)
         formatted_context: List[Dict[str, Any]] = [
             {"content": doc.page_content, "metadata": doc.metadata}
             for doc in docs
         ]
-        _attach_graph_rag_context(
+        await asyncio.to_thread(
+            _attach_graph_rag_context,
             formatted_context,
             graph_query=broadened_q or query,
             fallback_query=query,
@@ -222,6 +249,10 @@ async def retrieve_node(state: AgentState) -> Dict[str, Any]:
         accepts_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in rw_params.values())
         if accepts_var_kw or "include_hyde" in rw_params:
             arewrite_kwargs["include_hyde"] = want_unified_hyde
+        if accepts_var_kw or "skip_llm_on_clear_short" in rw_params:
+            arewrite_kwargs["skip_llm_on_clear_short"] = bool(
+                metadata.get("enable_query_rewrite", True)
+            )
     except (TypeError, ValueError):
         pass
     rewritten = await rewriter.arewrite(**arewrite_kwargs)
@@ -229,6 +260,9 @@ async def retrieve_node(state: AgentState) -> Dict[str, Any]:
     # 0.5 Ephemeral HyDE Hypothesis Resolution (Retrieval-only; NEVER injected into state["context"])
     hyde_gen = get_hyde_generator()
     hyde_query = rewritten.standalone_query or query
+    hyde_res: Any = None
+    hyde_generator_fn: Any = None
+
     if (
         getattr(rewritten, "unified_pass", False)
         and getattr(rewritten, "hyde_document", None)
@@ -239,6 +273,13 @@ async def retrieve_node(state: AgentState) -> Dict[str, Any]:
             hyde_document=str(rewritten.hyde_document),
             primary_domain=rewritten.primary_domain,
             domains=rewritten.domains,
+        )
+    elif getattr(rewritten, "short_query_bypass", False) and hasattr(hyde_gen, "generate"):
+        hyde_res = hyde_gen.generate(
+            query=hyde_query,
+            primary_domain=rewritten.primary_domain,
+            domains=rewritten.domains,
+            sub_queries=rewritten.sub_queries,
         )
     elif (
         want_unified_hyde
@@ -253,15 +294,21 @@ async def retrieve_node(state: AgentState) -> Dict[str, Any]:
             fallback_triggered=True,
         )
     else:
-        hyde_res = await hyde_gen.agenerate(
-            query=hyde_query,
-            primary_domain=rewritten.primary_domain,
-            domains=rewritten.domains,
-            sub_queries=rewritten.sub_queries,
-        )
+        # Execute HyDE in parallel with Dense & BM25 inside HybridRetriever.aretrieve()
+        async def _parallel_hyde() -> Optional[str]:
+            nonlocal hyde_res
+            hyde_res = await hyde_gen.agenerate(
+                query=hyde_query,
+                primary_domain=rewritten.primary_domain,
+                domains=rewritten.domains,
+                sub_queries=rewritten.sub_queries,
+            )
+            return getattr(hyde_res, "hyde_document", None)
 
-    # 1. Vector / Hybrid Retriever Pass 1
-    retriever = get_hybrid_retriever(sample_kb_dir=sample_kb_dir)
+        hyde_generator_fn = _parallel_hyde
+
+    # 1. Vector / Hybrid Retriever Pass 1 (Async Parallel Dense || BM25 || HyDE)
+    retriever = await asyncio.to_thread(get_hybrid_retriever, sample_kb_dir=sample_kb_dir)
     retrieve_kwargs: Dict[str, Any] = {
         "query": rewritten.standalone_query,
         "top_k": runtime_cfg.rag_top_k,
@@ -274,15 +321,26 @@ async def retrieve_node(state: AgentState) -> Dict[str, Any]:
         "domains": rewritten.domains,
         "domain_weights": rewritten.domain_weights,
     }
-    try:
-        ret_params = inspect.signature(retriever.retrieve).parameters
-        accepts_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in ret_params.values())
-        if hyde_res.hyde_document and (accepts_var_kw or "hyde_document" in ret_params):
-            retrieve_kwargs["hyde_document"] = hyde_res.hyde_document
-    except (TypeError, ValueError):
-        pass
+    for flag_key in ("use_bm25", "use_rerank", "use_parent_coalesce", "use_hyde"):
+        if flag_key in metadata:
+            retrieve_kwargs[flag_key] = bool(metadata[flag_key])
+    if hyde_res is not None and getattr(hyde_res, "hyde_document", None):
+        retrieve_kwargs["hyde_document"] = hyde_res.hyde_document
+    elif hyde_generator_fn is not None and callable(getattr(retriever, "aretrieve", None)):
+        retrieve_kwargs["hyde_generator_fn"] = hyde_generator_fn
+    elif hyde_generator_fn is not None:
+        doc_str = await hyde_generator_fn()
+        if doc_str:
+            retrieve_kwargs["hyde_document"] = doc_str
 
-    docs = retriever.retrieve(**retrieve_kwargs)
+    docs = await _execute_hybrid_retrieval(retriever, retrieve_kwargs)
+    if hyde_res is None:
+        hyde_res = await hyde_gen.agenerate(
+            query=hyde_query,
+            primary_domain=rewritten.primary_domain,
+            domains=rewritten.domains,
+            sub_queries=rewritten.sub_queries,
+        )
 
     formatted_context = [
         {
@@ -293,7 +351,8 @@ async def retrieve_node(state: AgentState) -> Dict[str, Any]:
     ]
 
     # 2. Graph RAG Topological Knowledge Graph Multi-hop Reasoning using rewritten standalone_query
-    _attach_graph_rag_context(
+    await asyncio.to_thread(
+        _attach_graph_rag_context,
         formatted_context,
         graph_query=rewritten.standalone_query or query,
         fallback_query=query,
@@ -311,6 +370,7 @@ async def retrieve_node(state: AgentState) -> Dict[str, Any]:
         "detected_domains": list(rewritten.domains),
         "domain_weights": dict(rewritten.domain_weights),
         "rewrite_method": rewritten.rewrite_method,
+        "short_query_bypass": bool(getattr(rewritten, "short_query_bypass", False)),
         "coreference_resolved": rewritten.coreference_resolved,
         "anchor_topic": rewritten.anchor_topic,
         "hyde_enabled": bool(runtime_cfg.hyde_enabled),

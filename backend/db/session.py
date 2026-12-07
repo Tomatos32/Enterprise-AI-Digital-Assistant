@@ -1,8 +1,11 @@
 """SQLAlchemy 2.0 Database Session Manager for MySQL 8.4 & Explicit Test Isolation."""
 
+from contextlib import contextmanager, nullcontext
 import logging
 import os
-from typing import Any, Dict, Generator, Optional
+import threading
+from typing import Any, ContextManager, Dict, Generator, Optional
+import weakref
 
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
@@ -80,6 +83,36 @@ def create_db_engine(database_url: Optional[str] = None) -> Engine:
 
 engine: Engine = create_db_engine()
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+
+
+_STATIC_POOL_MAP_LOCK = threading.Lock()
+_STATIC_POOL_LOCKS: weakref.WeakKeyDictionary[Any, threading.RLock] = weakref.WeakKeyDictionary()
+
+
+def get_static_pool_lock(bind: Any) -> Optional[threading.RLock]:
+    """Returns a per-engine RLock when backed by SQLite StaticPool (no-op None for MySQL QueuePool)."""
+    if bind is None or not isinstance(getattr(bind, "pool", None), StaticPool):
+        return None
+    with _STATIC_POOL_MAP_LOCK:
+        lock = _STATIC_POOL_LOCKS.get(bind)
+        if lock is None:
+            lock = threading.RLock()
+            _STATIC_POOL_LOCKS[bind] = lock
+        return lock
+
+
+@contextmanager
+def session_scope(session_factory: Any = None) -> Generator[Session, None, None]:
+    """Opens a Session and serializes SQLite StaticPool access across worker threads."""
+    factory = session_factory or SessionLocal
+    db = factory()
+    bind = db.get_bind()
+    lock_cm: ContextManager[Any] = get_static_pool_lock(bind) or nullcontext()
+    with lock_cm:
+        try:
+            yield db
+        finally:
+            db.close()
 
 
 def get_db() -> Generator[Session, None, None]:

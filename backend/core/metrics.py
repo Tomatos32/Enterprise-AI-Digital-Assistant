@@ -28,6 +28,12 @@ llm_token_total = Counter(
     ["model", "type"],  # label 'type': 'input' or 'output'
 )
 
+llm_cached_tokens_total = Counter(
+    "llm_cached_tokens_total",
+    "Total number of KV prefix cached input tokens reported by LLM providers",
+    ["model"],
+)
+
 # 2. Time to First Token (TTFT) Histogram (seconds)
 llm_time_to_first_token_seconds = Histogram(
     "llm_time_to_first_token_seconds",
@@ -103,6 +109,13 @@ def record_llm_tokens(model: str, token_type: str, count: Union[int, float] = 1)
     if count <= 0:
         return
     llm_token_total.labels(model=model, type=token_type).inc(count)
+
+
+def record_llm_cached_tokens(model: str, count: Union[int, float] = 0) -> None:
+    """Record provider-reported KV prefix cached input tokens by model."""
+    if not count or count <= 0:
+        return
+    llm_cached_tokens_total.labels(model=model or "unknown").inc(count)
 
 
 def record_ttft(seconds: float) -> None:
@@ -652,6 +665,7 @@ def get_metrics_payload() -> bytes:
 
 __all__ = [
     "llm_token_total",
+    "llm_cached_tokens_total",
     "llm_time_to_first_token_seconds",
     "prompt_cache_hits_total",
     "prompt_cache_misses_total",
@@ -661,6 +675,7 @@ __all__ = [
     "tool_execution_duration_seconds",
     "estimate_token_count",
     "record_llm_tokens",
+    "record_llm_cached_tokens",
     "record_ttft",
     "record_cache_hit",
     "record_cache_miss",

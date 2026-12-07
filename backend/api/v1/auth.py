@@ -1,21 +1,24 @@
 """Authentication Router for JWT Token Issuance, Profile & Dev Role Switching."""
 
-from typing import Any, Dict, Optional
+from typing import Optional
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
+from sqlalchemy.orm import Session
 
 from backend.core.config import settings
-from backend.core.departments import resolve_user_department_code
 from backend.core.security import verify_password, create_access_token
 from backend.core.rbac import (
-    MOCK_USERS_DB,
     RoleEnum,
     UserPayload,
     get_current_user,
     get_demo_identities,
     require_role,
+    serialize_demo_identity,
 )
 from backend.core.exceptions import AppException, AuthenticationError, PermissionDeniedError, StandardResponse
+from backend.db.seed import seed_demo_users
+from backend.db.session import get_db
+from backend.models.user import User
 
 router = APIRouter()
 
@@ -47,35 +50,43 @@ def _ensure_demo_switching_enabled() -> None:
         raise PermissionDeniedError("Quick demo role switching is disabled in production mode")
 
 
-def _issue_token_response(user: Dict[str, Any]) -> TokenResponse:
-    """Builds signed JWT access token and standardized user identity payload."""
-    department_code = str(user.get("department_code") or resolve_user_department_code(user.get("department")))
+def _issue_token_response(user: User) -> TokenResponse:
+    """Builds signed JWT access token and standardized non-sensitive user identity payload."""
+    identity = serialize_demo_identity(user)
     token_data = {
-        "sub": user["username"],
-        "role": user["role"].value,
-        "department": user["department"],
-        "department_code": department_code,
-        "display_name": user["display_name"],
-        "role_label": user["role_label"],
+        "sub": identity["username"],
+        "role": identity["role"],
+        "department": identity["department"],
+        "department_code": identity["department_code"],
+        "display_name": identity["display_name"],
+        "role_label": identity["role_label"],
     }
     access_token = create_access_token(data=token_data)
     return TokenResponse(
         access_token=access_token,
         token_type="bearer",
-        role=user["role"].value,
-        username=user["username"],
-        display_name=user["display_name"],
-        department=user["department"],
-        department_code=department_code,
-        role_label=user["role_label"],
+        role=identity["role"],
+        username=identity["username"],
+        display_name=identity["display_name"],
+        department=identity["department"],
+        department_code=identity["department_code"],
+        role_label=identity["role_label"],
     )
 
 
 @router.post("/login", response_model=StandardResponse)
-async def login(body: LoginRequest):
-    """Authenticates user and issues JWT access token."""
-    user = MOCK_USERS_DB.get(body.username)
-    if not user or not verify_password(body.password, user["hashed_password"]):
+def login(body: LoginRequest, db: Session = Depends(get_db)):
+    """Authenticates user against MySQL users table and issues JWT access token."""
+    seed_demo_users(db)
+    clean_username = body.username.strip()
+    user = (
+        db.query(User)
+        .filter(User.username.isnot(None), User.username == clean_username)
+        .first()
+        if clean_username
+        else None
+    )
+    if not user or not user.hashed_password or not verify_password(body.password, user.hashed_password):
         raise AuthenticationError("Invalid username or password")
 
     token_resp = _issue_token_response(user)
@@ -83,28 +94,41 @@ async def login(body: LoginRequest):
 
 
 @router.get("/identities", response_model=StandardResponse)
-async def list_demo_identities():
-    """Returns non-sensitive demo identities for quick role context switching."""
+def list_demo_identities(db: Session = Depends(get_db)):
+    """Returns non-sensitive demo identities from users table for quick role switching."""
     _ensure_demo_switching_enabled()
-    return StandardResponse(data=get_demo_identities())
+    return StandardResponse(data=get_demo_identities(db))
 
 
 @router.post("/switch-role", response_model=StandardResponse)
-async def switch_demo_role(body: RoleSwitchRequest):
+def switch_demo_role(body: RoleSwitchRequest, db: Session = Depends(get_db)):
     """Issues a valid JWT token for a target demo identity in dev/demo mode."""
     _ensure_demo_switching_enabled()
+    seed_demo_users(db)
 
-    target_user = None
+    target_user: Optional[User] = None
     if body.username:
-        target_user = MOCK_USERS_DB.get(body.username)
+        clean_username = body.username.strip()
+        if clean_username:
+            target_user = (
+                db.query(User)
+                .filter(User.username.isnot(None), User.username == clean_username)
+                .first()
+            )
     elif body.role:
-        canonical = MOCK_USERS_DB.get(body.role.value)
-        if canonical and canonical["role"] == body.role:
+        canonical = (
+            db.query(User)
+            .filter(User.username == body.role.value, User.role == body.role.value)
+            .first()
+        )
+        if canonical is not None:
             target_user = canonical
         else:
-            target_user = next(
-                (u for u in MOCK_USERS_DB.values() if u["role"] == body.role),
-                None,
+            target_user = (
+                db.query(User)
+                .filter(User.username.isnot(None), User.role == body.role.value)
+                .order_by(User.id.asc())
+                .first()
             )
 
     if not target_user:

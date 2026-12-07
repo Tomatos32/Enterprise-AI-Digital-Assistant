@@ -35,10 +35,29 @@ from backend.api.v1.feedback import router as feedback_router
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Warms up core singleton engines (e.g. HybridRetriever) to eliminate first-request cold start latency."""
+    """Warms up core singleton engines and gracefully closes shared async pools on shutdown."""
+    from backend.core.context_window import aclose_background_summaries
+    from backend.core.http_pool import aclose_all_http_clients
+    from backend.core.redis import aclose_redis_pool
+    from backend.rag import vector_store as vector_store_module
     from backend.rag.retriever import get_hybrid_retriever
-    asyncio.create_task(asyncio.to_thread(get_hybrid_retriever))
-    yield
+
+    warmup_task = asyncio.create_task(asyncio.to_thread(get_hybrid_retriever))
+    try:
+        yield
+    finally:
+        if not warmup_task.done():
+            warmup_task.cancel()
+            try:
+                await warmup_task
+            except BaseException:
+                pass
+        await aclose_background_summaries()
+        await aclose_all_http_clients()
+        await aclose_redis_pool()
+        aclose_qdrant = getattr(vector_store_module, "aclose_qdrant_client", None)
+        if callable(aclose_qdrant):
+            await aclose_qdrant()
 
 
 app = FastAPI(

@@ -5,6 +5,24 @@ from backend.tools.registry import register_tool
 from backend.adapters.factory import get_erp_adapter
 
 
+async def acreate_purchase(
+    item_name: str,
+    quantity: int,
+    unit_price: float,
+    department: str,
+    reason: str = "办公设备采购",
+) -> Dict[str, Any]:
+    """Asynchronously creates a procurement purchase order via Unified ERP Adapter."""
+    adapter = get_erp_adapter()
+    return await adapter.acreate_purchase(
+        item_name=item_name,
+        quantity=quantity,
+        unit_price=unit_price,
+        department=department,
+        reason=reason,
+    )
+
+
 @register_tool(
     name="create_purchase",
     description="提交企业采购申请单，计算总金额并自动匹配 Human-in-the-loop 金额审批门禁",
@@ -18,7 +36,8 @@ from backend.adapters.factory import get_erp_adapter
             "reason": {"type": "string", "description": "采购申请事由说明"}
         },
         "required": ["item_name", "quantity", "unit_price", "department"]
-    }
+    },
+    async_func=acreate_purchase,
 )
 def create_purchase(
     item_name: str,

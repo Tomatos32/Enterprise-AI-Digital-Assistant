@@ -85,6 +85,45 @@ class Settings(BaseSettings):
     TOOL_MAX_RETRIES: int = 2
     RETRIEVAL_MAX_RETRIES: int = 1
 
+    # Persistent LangGraph Checkpointer (MySQL 8.4 + Optional Redis L1 Cache)
+    CHECKPOINTER_BACKEND: str = "auto"  # 'auto', 'sqlalchemy', 'memory'
+    CHECKPOINT_REDIS_CACHE_ENABLED: bool = True
+    CHECKPOINT_REDIS_TTL_SECONDS: int = 1800
+
+    # Shared Async HTTP Connection Pool & Subsystem Concurrency Governance
+    HTTP_POOL_MAX_CONNECTIONS: int = 100
+    HTTP_POOL_MAX_KEEPALIVE_CONNECTIONS: int = 20
+    HTTP_POOL_KEEPALIVE_EXPIRY: float = 30.0
+    LLM_MAX_CONCURRENCY: int = 16
+    EMBEDDING_MAX_CONCURRENCY: int = 16
+    RERANK_MAX_CONCURRENCY: int = 8
+    ADAPTER_MAX_CONCURRENCY: int = 16
+    HTTP_RETRY_MAX_ATTEMPTS: int = 3
+    HTTP_RETRY_BASE_DELAY: float = 0.2
+    HTTP_RETRY_MAX_DELAY: float = 4.0
+
+    # Optional Secondary LLM Failover Provider (when primary provider exhausts retries)
+    LLM_SECONDARY_PROVIDER: Optional[str] = None
+    LLM_SECONDARY_MODEL: Optional[str] = None
+    LLM_SECONDARY_API_BASE: Optional[str] = None
+    LLM_SECONDARY_API_KEY: Optional[str] = None
+
+    # Safe Short-Query Rewrite Bypass (lowers TTFT on clear single-turn domain queries)
+    QUERY_REWRITE_SHORT_BYPASS_ENABLED: bool = True
+    QUERY_REWRITE_SHORT_MAX_CHARS: int = 18
+
+    # Context Window Budgeting & Non-Blocking History Summarization
+    CONTEXT_WINDOW_MAX_TOKENS: int = 6000
+    CONTEXT_HISTORY_BUDGET_TOKENS: int = 2500
+    CONTEXT_TOOL_OUTPUT_MAX_TOKENS: int = 1200
+    CONTEXT_SUMMARY_MAX_TOKENS: int = 320
+    CONTEXT_SUMMARY_TIMEOUT: float = 3.0
+
+    # Redis Semantic Prompt Cache Config
+    LLM_CACHE_ENABLED: bool = True
+    LLM_CACHE_TTL_SECONDS: int = 3600
+    LLM_CACHE_SEMANTIC_THRESHOLD: float = 0.88
+
     # JWT Security Config
     SECRET_KEY: str = "super_secret_jwt_key_enterprise_ai_2026_harness"
     ALGORITHM: str = "HS256"

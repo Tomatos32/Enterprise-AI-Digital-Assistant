@@ -1,5 +1,6 @@
 """Chat Management, Session Persistence & Three-Layer Abort Control REST API Router."""
 
+import asyncio
 import uuid
 from datetime import datetime
 from typing import Any, Dict, List, Optional
@@ -195,10 +196,12 @@ async def abort_chat_generation(
     2. Updates LangGraph Checkpointer state metadata to status='CANCELLED'.
     """
     if current_user is not None:
-        session = (
-            db.query(ChatSession)
-            .filter(ChatSession.session_id == req.thread_id, ChatSession.is_deleted == False)  # noqa: E712
-            .first()
+        session = await asyncio.to_thread(
+            lambda: (
+                db.query(ChatSession)
+                .filter(ChatSession.session_id == req.thread_id, ChatSession.is_deleted == False)  # noqa: E712
+                .first()
+            )
         )
         if session is not None:
             _assert_session_owner(session, current_user)
@@ -210,12 +213,19 @@ async def abort_chat_generation(
     config = {"configurable": {"thread_id": req.thread_id}}
     snapshot_saved = False
     try:
-        state_snapshot = graph.get_state(config)
+        state_snapshot = (
+            await graph.aget_state(config)
+            if hasattr(graph, "aget_state")
+            else await asyncio.to_thread(graph.get_state, config)
+        )
         if state_snapshot and state_snapshot.values:
             meta = (state_snapshot.values.get("metadata") or {}).copy()
             meta["status"] = "CANCELLED"
             meta["aborted_at"] = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
-            graph.update_state(config, {"metadata": meta})
+            if hasattr(graph, "aupdate_state"):
+                await graph.aupdate_state(config, {"metadata": meta})
+            else:
+                await asyncio.to_thread(graph.update_state, config, {"metadata": meta})
             snapshot_saved = True
     except Exception:
         pass

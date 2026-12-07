@@ -7,6 +7,11 @@ from backend.models.purchase import Purchase
 from backend.models.approval import Approval
 from backend.models.feedback import FeedbackRecord
 from backend.models.chat import ChatSession, ChatMessage
+from backend.models.checkpoint import (
+    LangGraphCheckpoint,
+    LangGraphCheckpointBlob,
+    LangGraphCheckpointWrite,
+)
 
 __all__ = [
     "User",
@@ -17,4 +22,7 @@ __all__ = [
     "FeedbackRecord",
     "ChatSession",
     "ChatMessage",
+    "LangGraphCheckpoint",
+    "LangGraphCheckpointBlob",
+    "LangGraphCheckpointWrite",
 ]

@@ -372,3 +372,41 @@ def test_personal_approval_tracking_and_approver_metadata(client, monkeypatch):
     assert rd_mine_after["approver_name"] == "陈志远"
     assert rd_mine_after["comment"] == "同意研发工作站采购"
 
+
+def test_users_db_backed_auth_no_mock_users_db_and_emp1003_guard(client):
+    """Verifies MOCK_USERS_DB removal, DB-backed auth/seed idempotency, and EMP-1003 login block."""
+    import backend.adapters.mock_impl as mock_impl_module
+    import backend.api.v1.tickets as tickets_api_module
+    import backend.core.rbac as rbac_module
+    from backend.core.rbac import resolve_user_from_token
+    from backend.core.security import create_access_token
+    from backend.models.user import User
+
+    for mod in (rbac_module, auth_api_module, tickets_api_module, mock_impl_module):
+        assert not hasattr(mod, "MOCK_USERS_DB"), f"MOCK_USERS_DB must be removed from {mod.__name__}"
+
+    # Unseeded DB auto-seeds idempotently on /identities
+    resp = client.get("/api/v1/auth/identities")
+    assert resp.status_code == 200
+    assert "hashed_password" not in resp.text
+
+    with TestingSessionLocal() as db:
+        assert db.query(User).count() == 10
+        emp_1003 = db.query(User).filter(User.employee_id == "EMP-1003").first()
+        assert emp_1003 is not None
+        assert emp_1003.username is None
+        assert emp_1003.hashed_password is None
+
+        # Minimal JWT claims enrich cleanly from DB users table
+        minimal_tok = create_access_token({"sub": "mgr_it", "role": "manager"})
+        resolved = resolve_user_from_token(minimal_tok, db=db)
+        assert resolved.display_name == "张伟"
+        assert resolved.department == "IT运维部"
+        assert resolved.department_code == "IT"
+        assert resolved.role_label == "IT运维主管"
+
+    # Directory-only / empty username cannot login
+    assert client.post("/api/v1/auth/login", json={"username": "", "password": ""}).status_code == 401
+    assert client.post("/api/v1/auth/login", json={"username": "EMP-1003", "password": "emp123"}).status_code == 401
+
+

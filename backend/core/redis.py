@@ -78,3 +78,20 @@ async def check_redis_health() -> bool:
     except Exception as e:
         logger.warning(f"Redis health check failed: {e}")
         return False
+
+
+async def aclose_redis_pool() -> None:
+    """Gracefully closes the shared async Redis client and connection pool."""
+    global redis_pool, redis_client
+    if redis_client is not None:
+        try:
+            await redis_client.aclose()
+        except Exception as exc:
+            logger.debug("Redis client close skipped: %s", exc)
+        redis_client = None
+    if redis_pool is not None:
+        try:
+            await redis_pool.disconnect(inuse_connections=True)
+        except Exception as exc:
+            logger.debug("Redis pool disconnect skipped: %s", exc)
+        redis_pool = None

@@ -22,6 +22,8 @@ from backend.tools.impl import (
     create_purchase,
     send_email,
     search_knowledge_base,
+    grant_system_permission,
+    submit_reimbursement,
 )
 from backend.graph.nodes.tool_node import tool_node
 from backend.graph.workflow import graph
@@ -29,18 +31,26 @@ from backend.graph.state import AgentState
 
 
 def test_tool_registry_openai_schema_export():
-    """Tests ToolRegistry schema generation compliant with OpenAI / Qwen specs."""
+    """Tests ToolRegistry schema generation compliant with OpenAI / Qwen specs (8 tools, sorted)."""
     tools_schema = registry.get_openai_tools()
     assert isinstance(tools_schema, list)
-    assert len(tools_schema) >= 5
+    assert len(tools_schema) == 8
 
-    tool_names = {t["function"]["name"] for t in tools_schema}
-    assert "query_employee" in tool_names
-    assert "query_inventory" in tool_names
-    assert "create_ticket" in tool_names
-    assert "create_purchase" in tool_names
-    assert "send_email" in tool_names
-    assert "search_knowledge_base" in tool_names
+    ordered_names = [t["function"]["name"] for t in tools_schema]
+    assert ordered_names == sorted(ordered_names)
+    tool_names = set(ordered_names)
+    assert tool_names == {
+        "query_employee",
+        "query_inventory",
+        "create_ticket",
+        "create_purchase",
+        "send_email",
+        "search_knowledge_base",
+        "grant_system_permission",
+        "submit_reimbursement",
+    }
+    assert callable(grant_system_permission)
+    assert callable(submit_reimbursement)
 
     for item in tools_schema:
         assert item["type"] == "function"
@@ -271,6 +281,36 @@ def test_json_repair_and_pydantic_args_validation(monkeypatch):
     assert err_info.value.tool_name == "create_purchase"
     assert err_info.value.error_summary
     assert "properties" in err_info.value.expected_schema
+
+    # New Issue-0075 tools: Pydantic validation, alias normalization & JSON repair
+    repaired_perm = registry.validate_and_repair_args(
+        "grant_system_permission",
+        "{'system_name': 'GitLab', 'permission_level': '只读', 'reason': '代码审计需要',}",
+    )
+    assert repaired_perm["system_name"] == "GitLab"
+    assert repaired_perm["permission_level"] == "read"
+    assert repaired_perm["duration_days"] == 30
+
+    with pytest.raises(ToolArgumentError) as perm_err:
+        registry.validate_and_repair_args(
+            "grant_system_permission",
+            {"system_name": "VPN", "permission_level": "super_root", "reason": "test"},
+        )
+    assert perm_err.value.tool_name == "grant_system_permission"
+
+    repaired_reimb = registry.validate_and_repair_args(
+        "submit_reimbursement",
+        "```json\n{'category': '差旅交通费', 'amount': 680.5, 'reason': '客户拜访打车'}\n```",
+    )
+    assert repaired_reimb["category"] == "差旅交通费"
+    assert repaired_reimb["amount"] == pytest.approx(680.5)
+
+    with pytest.raises(ToolArgumentError) as reimb_err:
+        registry.validate_and_repair_args(
+            "submit_reimbursement",
+            {"category": "差旅交通费", "amount": -10, "reason": "invalid"},
+        )
+    assert reimb_err.value.tool_name == "submit_reimbursement"
 
 
 @pytest.mark.asyncio

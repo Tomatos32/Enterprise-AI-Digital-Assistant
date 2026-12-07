@@ -1,5 +1,6 @@
 """Admin-Exclusive System Telemetry, Tool Audit & Enterprise SLA Monitoring Router."""
 
+import asyncio
 from datetime import datetime, timezone
 import logging
 from typing import Any, Dict, List, Optional, Tuple
@@ -23,12 +24,19 @@ from backend.db.session import check_mysql_health, get_db
 from backend.models.approval import Approval
 from backend.models.chat import ChatMessage, ChatSession
 from backend.models.ticket import Ticket
-from backend.rag.vector_store import check_qdrant_health, get_qdrant_info
+from backend.rag.vector_store import (
+    acheck_qdrant_health,
+    aget_qdrant_info,
+    check_qdrant_health,
+    get_qdrant_info,
+)
 from backend.tools.registry import registry
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+_ORIG_MONITORING_CHECK_QDRANT = check_qdrant_health
+_ORIG_MONITORING_GET_QDRANT_INFO = get_qdrant_info
 
 # Ordered 5-bucket TTFT boundaries matching llm_time_to_first_token_seconds histogram buckets
 TTFT_BUCKET_SPECS: List[Tuple[str, str, Optional[float]]] = [
@@ -60,7 +68,9 @@ def _collect_prometheus_snapshot(audit_limit: int) -> Dict[str, Any]:
 
     input_tokens = 0
     output_tokens = 0
+    cached_tokens = 0
     tokens_by_model: Dict[str, Dict[str, int]] = {}
+    cached_tokens_by_model: Dict[str, int] = {}
 
     ttft_raw_buckets: Dict[str, float] = {}
     ttft_total_count = 0
@@ -95,6 +105,11 @@ def _collect_prometheus_snapshot(audit_limit: int) -> Dict[str, Any]:
                 else:
                     input_tokens += tok_int
                     entry["input"] += tok_int
+            elif sname == "llm_cached_tokens_total":
+                model_name = str(labels.get("model") or "unknown")
+                tok_int = max(0, int(round(val)))
+                cached_tokens += tok_int
+                cached_tokens_by_model[model_name] = cached_tokens_by_model.get(model_name, 0) + tok_int
             elif sname == "llm_time_to_first_token_seconds_bucket":
                 le_val = str(labels.get("le") or "")
                 if le_val:
@@ -141,20 +156,26 @@ def _collect_prometheus_snapshot(audit_limit: int) -> Dict[str, Any]:
 
     ttft_avg_ms = round((ttft_total_sum / ttft_total_count) * 1000, 1) if ttft_total_count > 0 else 0.0
 
-    # Prompt cache hit rate
+    # Prompt cache hit rate & KV prefix cached_tokens rate
     total_lookups = cache_hits + cache_misses
     cache_hit_rate = round((cache_hits / total_lookups) * 100, 1) if total_lookups > 0 else 0.0
+    prefix_cache_hit_rate = (
+        min(100.0, round((cached_tokens / input_tokens) * 100, 1)) if input_tokens > 0 else 0.0
+    )
 
     # Model token breakdown
     model_breakdown: List[Dict[str, Any]] = []
-    for model_name, counts in tokens_by_model.items():
+    for model_name in sorted(set(tokens_by_model.keys()) | set(cached_tokens_by_model.keys())):
+        counts = tokens_by_model.get(model_name, {"input": 0, "output": 0})
+        m_cached = cached_tokens_by_model.get(model_name, 0)
         m_total = counts["input"] + counts["output"]
-        if m_total > 0:
+        if m_total > 0 or m_cached > 0:
             model_breakdown.append(
                 {
                     "model": model_name,
                     "input_tokens": counts["input"],
                     "output_tokens": counts["output"],
+                    "cached_tokens": m_cached,
                     "total_tokens": m_total,
                 }
             )
@@ -209,6 +230,8 @@ def _collect_prometheus_snapshot(audit_limit: int) -> Dict[str, Any]:
         "tokens": {
             "input_tokens": input_tokens,
             "output_tokens": output_tokens,
+            "cached_tokens": cached_tokens,
+            "prefix_cache_hit_rate_percent": prefix_cache_hit_rate,
             "total_tokens": input_tokens + output_tokens,
             "by_model": model_breakdown,
         },
@@ -217,6 +240,8 @@ def _collect_prometheus_snapshot(audit_limit: int) -> Dict[str, Any]:
             "misses": cache_misses,
             "total_lookups": total_lookups,
             "hit_rate_percent": cache_hit_rate,
+            "cached_tokens": cached_tokens,
+            "prefix_cache_rate_percent": prefix_cache_hit_rate,
         },
         "ttft": {
             "total_observations": ttft_total_count,
@@ -401,23 +426,34 @@ async def get_monitoring_overview(
     current_user: UserPayload = Depends(require_role([RoleEnum.ADMIN])),
 ) -> StandardResponse:
     """Returns structured real-time system health, Prometheus telemetry, tool audits, and P0-P4 SLA stats."""
-    mysql_ok = check_mysql_health()
-    redis_ok = await check_redis_health()
-    qdrant_ok = check_qdrant_health()
-    qdrant_info = get_qdrant_info()
+    mysql_task = asyncio.to_thread(check_mysql_health)
+    redis_task = check_redis_health()
+    qdrant_health_task = (
+        acheck_qdrant_health()
+        if check_qdrant_health is _ORIG_MONITORING_CHECK_QDRANT
+        else asyncio.to_thread(check_qdrant_health)
+    )
+    qdrant_info_task = (
+        aget_qdrant_info()
+        if get_qdrant_info is _ORIG_MONITORING_GET_QDRANT_INFO
+        else asyncio.to_thread(get_qdrant_info)
+    )
+    mysql_ok, redis_ok, qdrant_ok, qdrant_info = await asyncio.gather(
+        mysql_task, redis_task, qdrant_health_task, qdrant_info_task
+    )
     llm_info = get_llm_info()
     sanitized_cfg = get_sanitized_admin_config()
 
     bind = db.get_bind()
     db_dialect = str(getattr(getattr(bind, "dialect", None), "name", "sqlite"))
 
-    task_records = list_task_records(limit=80)
+    task_records = await asyncio.to_thread(list_task_records, limit=80)
     active_ingestion_tasks = sum(
         1 for t in task_records if str(t.get("status", "")).upper() in ACTIVE_TASK_STATUSES
     )
 
     telemetry = _collect_prometheus_snapshot(audit_limit=audit_limit)
-    business = _collect_business_and_sla_stats(db=db, ticket_limit=ticket_limit)
+    business = await asyncio.to_thread(_collect_business_and_sla_stats, db=db, ticket_limit=ticket_limit)
 
     all_core_up = mysql_ok and redis_ok and qdrant_ok
     overall_status = "HEALTHY" if all_core_up else "DEGRADED"

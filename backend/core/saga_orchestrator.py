@@ -1,19 +1,36 @@
 """Saga Orchestrator for Distributed Long Transactions and Multi-System Rollback.
 
 Provides Orchestrator-based Saga coordination for enterprise multi-system writes
-(ERP inventory, Finance budget, OA tickets), supporting LIFO reverse compensation,
-failure isolation, and idempotent rollback.
+(ERP inventory/purchases, OA tickets, HITL approvals) on MySQL 8.4 / SQLAlchemy,
+supporting LIFO reverse compensation, failure isolation, and idempotent rollback.
 """
 
+import asyncio
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 import inspect
+import json
 import logging
-from typing import Any, Callable, Dict, List, Optional
+import random
+import sys
+from typing import Any, Callable, ContextManager, Dict, Generator, List, Optional
 import uuid
 
+from sqlalchemy.orm import Session
+
+from backend.core.departments import TICKET_SLA_METRICS
+import backend.db.session as db_session
+from backend.models.approval import Approval
+from backend.models.inventory import Inventory
+from backend.models.purchase import Purchase
+from backend.models.ticket import Ticket
+from backend.models.user import User
+
 logger = logging.getLogger(__name__)
+_ORIGINAL_SESSION_LOCAL = db_session.SessionLocal
+SessionLocal = _ORIGINAL_SESSION_LOCAL
 
 
 class SagaStatus(str, Enum):
@@ -39,6 +56,15 @@ class ApprovalRejectedError(Exception):
     def __init__(self, reason: str = "Human approval rejected"):
         super().__init__(reason)
         self.reason = reason
+
+
+class InsufficientStockError(Exception):
+    """Raised when inventory stock is insufficient for atomic deduction."""
+    def __init__(self, item_name: str, requested: int, available: int):
+        super().__init__(f"库存不足：'{item_name}' 请求数量 {requested}，当前可用库存 {available}")
+        self.item_name = item_name
+        self.requested = requested
+        self.available = available
 
 
 @dataclass
@@ -198,148 +224,581 @@ class SagaOrchestrator:
 
 
 # =====================================================================
-# Enterprise Mock Systems & Idempotent Handlers (ERP, Finance, OA)
+# Real Database Saga Steps & Idempotent Compensation (ERP / OA / Approval)
 # =====================================================================
 
-class EnterpriseSystemState:
-    """In-memory state store for ERP, Finance, and OA mock transactions."""
 
-    def __init__(self) -> None:
-        # ERP inventory locks: lock_id -> {"item_id": ..., "quantity": ..., "status": "LOCKED" | "UNLOCKED"}
-        self.inventory_locks: Dict[str, Dict[str, Any]] = {}
-        # Finance budget freezes: freeze_id -> {"department": ..., "amount": ..., "status": "FROZEN" | "REFUNDED"}
-        self.budget_freezes: Dict[str, Dict[str, Any]] = {}
-        # OA tickets: ticket_id -> {"title": ..., "applicant_id": ..., "status": "CREATED" | "CANCELLED"}
-        self.oa_tickets: Dict[str, Dict[str, Any]] = {}
-        # Call counters for verifying compensation idempotency
-        self.compensation_calls: Dict[str, int] = {
-            "erp_unlock": 0,
-            "finance_refund": 0,
-            "oa_cancel": 0,
+def _resolve_session_factory(session_factory: Any = None) -> Any:
+    """Honors explicit session_factory or module-level / db.session SessionLocal monkeypatches."""
+    if session_factory is not None:
+        return session_factory
+    local_cls = getattr(sys.modules[__name__], "SessionLocal", None)
+    if local_cls is not None and local_cls is not _ORIGINAL_SESSION_LOCAL:
+        return local_cls
+    return db_session.SessionLocal
+
+
+@contextmanager
+def _use_db(
+    db: Optional[Session] = None,
+    session_factory: Any = None,
+) -> Generator[Session, None, None]:
+    """Yields caller session under StaticPool lock or opens a scoped session."""
+    if db is not None:
+        lock_cm: ContextManager[Any] = db_session.get_static_pool_lock(db.get_bind()) or nullcontext()
+        with lock_cm:
+            yield db
+        return
+
+    factory = _resolve_session_factory(session_factory)
+    with db_session.session_scope(factory) as session:
+        yield session
+
+
+def find_matching_inventory(db: Session, item_name: str) -> Optional[Inventory]:
+    """Matches an inventory catalog item by exact name/id or substring without crashing."""
+    clean = (item_name or "").strip()
+    if not clean:
+        return None
+    exact = (
+        db.query(Inventory)
+        .filter((Inventory.item_name == clean) | (Inventory.item_id == clean))
+        .first()
+    )
+    if exact is not None:
+        return exact
+    if len(clean) >= 2:
+        return (
+            db.query(Inventory)
+            .filter(Inventory.item_name.ilike(f"%{clean}%"))
+            .order_by(Inventory.id.asc())
+            .first()
+        )
+    return None
+
+
+def _generate_unique_id(db: Session, model_cls: Any, col_attr: Any, prefix: str) -> str:
+    """Generates a collision-free business identifier prefixed with date."""
+    today_str = datetime.now().strftime("%Y%m%d")
+    for _ in range(10):
+        candidate = f"{prefix}-{today_str}-{random.randint(1000, 9999)}"
+        if db.query(model_cls.id).filter(col_attr == candidate).first() is None:
+            return candidate
+    return f"{prefix}-{today_str}-{uuid.uuid4().hex[:6].upper()}"
+
+
+def _append_ticket_cancel_log(
+    ticket: Ticket,
+    actor_username: str,
+    actor_name: str,
+    reason: str,
+    now_utc: datetime,
+) -> None:
+    """Appends a standardized cancel entry onto Ticket.workflow_logs."""
+    logs: List[Dict[str, Any]] = []
+    if ticket.workflow_logs:
+        try:
+            parsed = json.loads(ticket.workflow_logs)
+            if isinstance(parsed, list):
+                logs = parsed
+        except (TypeError, ValueError):
+            logs = []
+
+    prev_status = str(ticket.status or "APPROVED").upper()
+    logs.append(
+        {
+            "action": "cancel",
+            "from_status": prev_status,
+            "to_status": "CANCELLED",
+            "actor_username": actor_username or "system",
+            "actor_name": actor_name or "系统Saga补偿",
+            "actor_role": "system",
+            "comment": reason,
+            "timestamp": now_utc.strftime("%Y-%m-%d %H:%M:%S"),
+        }
+    )
+    ticket.status = "CANCELLED"
+    ticket.workflow_logs = json.dumps(logs, ensure_ascii=False)
+    ticket.updated_at = now_utc
+
+
+def erp_deduct_inventory_step(context: Dict[str, Any]) -> Dict[str, Any]:
+    """Forward Step 1: Atomically checks and deducts inventory stock if item is cataloged."""
+    item_name = str(context.get("item_name") or "").strip()
+    quantity = int(context.get("quantity") or 1)
+    if quantity <= 0:
+        raise ValueError(f"采购数量必须大于 0，当前为 {quantity}")
+
+    with _use_db(db=context.get("_db"), session_factory=context.get("_session_factory")) as db:
+        inv = find_matching_inventory(db, item_name)
+        if inv is None:
+            logger.info("[Saga:ERP] Item '%s' not in inventory catalog; skipping stock deduction.", item_name)
+            return {
+                "item_id": None,
+                "stock_deducted": False,
+                "deducted_qty": 0,
+                "catalog_absent": True,
+            }
+
+        updated = (
+            db.query(Inventory)
+            .filter(Inventory.item_id == inv.item_id, Inventory.stock >= quantity)
+            .update(
+                {Inventory.stock: Inventory.stock - quantity},
+                synchronize_session=False,
+            )
+        )
+        if updated == 0:
+            db.rollback()
+            available = int(
+                db.query(Inventory.stock).filter(Inventory.item_id == inv.item_id).scalar() or 0
+            )
+            raise InsufficientStockError(inv.item_name, quantity, available)
+
+        db.flush()
+        db.refresh(inv)
+        if inv.stock <= 0:
+            inv.status = "Out of Stock"
+        db.commit()
+        logger.info(
+            "[Saga:ERP] Deducted stock: item_id=%s, qty=%d, remaining=%d",
+            inv.item_id,
+            quantity,
+            inv.stock,
+        )
+        return {
+            "item_id": inv.item_id,
+            "stock_deducted": True,
+            "deducted_qty": quantity,
+            "catalog_absent": False,
         }
 
-    def reset(self) -> None:
-        """Reset state for clean unit test runs."""
-        self.inventory_locks.clear()
-        self.budget_freezes.clear()
-        self.oa_tickets.clear()
-        for key in self.compensation_calls:
-            self.compensation_calls[key] = 0
+
+def erp_restore_inventory_step(context: Dict[str, Any]) -> Dict[str, Any]:
+    """Compensating Step 1: Idempotently restores deducted inventory stock."""
+    if not context.get("stock_deducted") or not context.get("item_id"):
+        return {"stock_restored": False, "skipped": True}
+    if context.get("_stock_restored"):
+        return {"item_id": context.get("item_id"), "stock_restored": True, "already_restored": True}
+
+    item_id = str(context["item_id"])
+    qty = int(context.get("deducted_qty") or context.get("quantity") or 0)
+    if qty <= 0:
+        return {"stock_restored": False, "skipped": True}
+
+    with _use_db(db=context.get("_db"), session_factory=context.get("_session_factory")) as db:
+        inv = db.query(Inventory).filter(Inventory.item_id == item_id).first()
+        if inv is None:
+            return {"item_id": item_id, "stock_restored": False, "skipped": True}
+
+        db.query(Inventory).filter(Inventory.item_id == item_id).update(
+            {
+                Inventory.stock: Inventory.stock + qty,
+                Inventory.status: "In Stock",
+            },
+            synchronize_session=False,
+        )
+        db.commit()
+        context["_stock_restored"] = True
+        logger.info("[Saga:ERP] Restored inventory stock: item_id=%s, qty=%d", item_id, qty)
+        return {"item_id": item_id, "stock_restored": True, "restored_qty": qty}
 
 
-# Global singleton instance for system operations
-mock_enterprise_systems = EnterpriseSystemState()
+def oa_create_procurement_ticket_step(context: Dict[str, Any]) -> Dict[str, Any]:
+    """Forward Step 2: Persists linked procurement fulfillment Ticket and workflow_logs."""
+    item_name = str(context.get("item_name") or "采购物品")
+    quantity = int(context.get("quantity") or 1)
+    unit_price = float(context.get("unit_price") or 0.0)
+    total_price = round(float(context.get("total_price") or (quantity * unit_price)), 2)
+    department = str(context.get("department") or "未指定部门")
+    reason = str(context.get("reason") or "办公设备采购")
+    approval_id = str(context.get("approval_id") or "")
+    applicant_username = context.get("applicant_username")
+    applicant_name = context.get("applicant_name")
+    approver_username = context.get("approver_username") or "system"
+    approver_name = context.get("approver_name") or "部门主管"
+    approval_comment = context.get("approval_comment") or f"审批单 {approval_id} 已批准，准予采购履行"
+
+    now_utc = datetime.utcnow()
+    now_str = now_utc.strftime("%Y-%m-%d %H:%M:%S")
+    sla = TICKET_SLA_METRICS["P2"]
+
+    with _use_db(db=context.get("_db"), session_factory=context.get("_session_factory")) as db:
+        applicant_user = (
+            db.query(User).filter(User.username == applicant_username).first()
+            if applicant_username
+            else None
+        )
+        applicant_emp_id = applicant_user.employee_id if applicant_user else None
+        resolved_app_name = str(
+            applicant_name or (applicant_user.name if applicant_user else None) or applicant_username or "企业员工"
+        )
+        resolved_app_dept = str(
+            (applicant_user.department if applicant_user else None) or department
+        )
+        applicant_role = str((applicant_user.role if applicant_user and applicant_user.role else None) or "employee")
+
+        ticket_id = _generate_unique_id(db, Ticket, Ticket.ticket_id, "TICK")
+        logs = [
+            {
+                "action": "create",
+                "from_status": None,
+                "to_status": "PENDING_APPROVAL",
+                "actor_username": applicant_username or "system",
+                "actor_name": resolved_app_name,
+                "actor_role": applicant_role,
+                "comment": f"发起采购审批工单：{item_name} × {quantity}（总额 ￥{total_price:,.2f}）",
+                "timestamp": now_str,
+            },
+            {
+                "action": "approve",
+                "from_status": "PENDING_APPROVAL",
+                "to_status": "APPROVED",
+                "actor_username": approver_username,
+                "actor_name": approver_name,
+                "actor_role": "manager",
+                "comment": approval_comment,
+                "timestamp": now_str,
+            },
+        ]
+
+        ticket_obj = Ticket(
+            ticket_id=ticket_id,
+            title=f"采购申请：{item_name} × {quantity}",
+            description=(
+                f"采购物品：{item_name}，数量：{quantity}，单价：￥{unit_price:,.2f}，"
+                f"总额：￥{total_price:,.2f}，申请部门：{department}，事由：{reason}"
+                + (f"（关联审批单：{approval_id}）" if approval_id else "")
+            ),
+            ticket_type="PROCUREMENT_SERVICE",
+            requires_approval=True,
+            priority="P2",
+            department="PROCUREMENT",
+            status="APPROVED",
+            applicant_employee_id=applicant_emp_id,
+            applicant_username=applicant_username,
+            applicant_name=resolved_app_name,
+            applicant_department=resolved_app_dept,
+            reviewer_username=approver_username,
+            reviewer_name=approver_name,
+            review_comment=approval_comment,
+            workflow_logs=json.dumps(logs, ensure_ascii=False),
+            response_sla=sla["response_sla"],
+            resolution_sla=sla["resolution_sla"],
+            action_taken=sla["action"],
+            approved_at=now_utc,
+            created_at=now_utc,
+            updated_at=now_utc,
+        )
+        db.add(ticket_obj)
+        db.commit()
+        logger.info("[Saga:OA] Created linked procurement ticket %s for approval %s", ticket_id, approval_id)
+        return {"ticket_id": ticket_id, "ticket_status": "APPROVED"}
 
 
-# --- 1. ERP Inventory Operations ---
+def oa_cancel_procurement_ticket_step(context: Dict[str, Any]) -> Dict[str, Any]:
+    """Compensating Step 2: Idempotently cancels linked Ticket and appends workflow_logs."""
+    ticket_id = context.get("ticket_id")
+    if not ticket_id:
+        return {"ticket_status": "NOT_FOUND_OR_SKIPPED"}
 
-def erp_lock_inventory(context: Dict[str, Any]) -> Dict[str, Any]:
-    """Forward action: Lock inventory in ERP system."""
-    item_id = context.get("item_id", "ITEM_DEFAULT_001")
-    quantity = context.get("quantity", 1)
+    with _use_db(db=context.get("_db"), session_factory=context.get("_session_factory")) as db:
+        ticket = db.query(Ticket).filter(Ticket.ticket_id == ticket_id).first()
+        if ticket is None:
+            return {"ticket_id": ticket_id, "ticket_status": "NOT_FOUND_OR_SKIPPED"}
+        if str(ticket.status or "").upper() == "CANCELLED":
+            return {"ticket_id": ticket_id, "ticket_status": "CANCELLED", "already_cancelled": True}
 
-    lock_id = f"LOCK_{uuid.uuid4().hex[:8].upper()}"
-    mock_enterprise_systems.inventory_locks[lock_id] = {
-        "item_id": item_id,
-        "quantity": quantity,
-        "status": "LOCKED",
-        "created_at": datetime.utcnow().isoformat(),
-    }
-    logger.info("[ERP] Locked inventory: item=%s, qty=%d, lock_id=%s", item_id, quantity, lock_id)
-    return {"erp_lock_id": lock_id, "erp_status": "LOCKED"}
-
-
-def erp_unlock_inventory(context: Dict[str, Any]) -> Dict[str, Any]:
-    """Compensating action: Unlock inventory (Idempotent)."""
-    mock_enterprise_systems.compensation_calls["erp_unlock"] += 1
-    lock_id = context.get("erp_lock_id")
-
-    if not lock_id or lock_id not in mock_enterprise_systems.inventory_locks:
-        logger.warning("[ERP] Unlock requested for non-existent or null lock_id: %s (Idempotent OK)", lock_id)
-        return {"erp_status": "NOT_FOUND_OR_SKIPPED"}
-
-    record = mock_enterprise_systems.inventory_locks[lock_id]
-    if record["status"] == "UNLOCKED":
-        logger.info("[ERP] Lock %s already UNLOCKED. Skipping (Idempotent OK)", lock_id)
-        return {"erp_lock_id": lock_id, "erp_status": "UNLOCKED", "already_unlocked": True}
-
-    record["status"] = "UNLOCKED"
-    record["unlocked_at"] = datetime.utcnow().isoformat()
-    logger.info("[ERP] Successfully unlocked inventory for lock_id=%s", lock_id)
-    return {"erp_lock_id": lock_id, "erp_status": "UNLOCKED"}
+        _append_ticket_cancel_log(
+            ticket=ticket,
+            actor_username=str(context.get("approver_username") or "system"),
+            actor_name=str(context.get("approver_name") or "系统Saga补偿"),
+            reason=str(context.get("cancel_reason") or "采购事务逆向补偿，自动取消关联采购工单"),
+            now_utc=datetime.utcnow(),
+        )
+        db.commit()
+        logger.info("[Saga:OA] Cancelled linked ticket %s during compensation", ticket_id)
+        return {"ticket_id": ticket_id, "ticket_status": "CANCELLED"}
 
 
-# --- 2. Finance Budget Operations ---
+def erp_create_purchase_step(context: Dict[str, Any]) -> Dict[str, Any]:
+    """Forward Step 3: Persists Purchase record and links Approval.purchase_id/ticket_id."""
+    item_name = str(context.get("item_name") or "采购物品")
+    quantity = int(context.get("quantity") or 1)
+    unit_price = float(context.get("unit_price") or 0.0)
+    total_price = round(float(context.get("total_price") or (quantity * unit_price)), 2)
+    department = str(context.get("department") or "未指定部门")
+    reason = str(context.get("reason") or "办公设备采购")
+    approval_id = str(context.get("approval_id") or "")
+    item_id = context.get("item_id")
+    ticket_id = context.get("ticket_id")
+    applicant_username = context.get("applicant_username")
+    approver_username = context.get("approver_username")
+    approver_name = context.get("approver_name")
+    approval_comment = context.get("approval_comment")
+    now_utc = datetime.utcnow()
 
-def finance_deduct_budget(context: Dict[str, Any]) -> Dict[str, Any]:
-    """Forward action: Deduct / freeze department budget."""
-    department = context.get("department", "R&D")
-    amount = float(context.get("amount", 1000.0))
+    with _use_db(db=context.get("_db"), session_factory=context.get("_session_factory")) as db:
+        purchase_id = _generate_unique_id(db, Purchase, Purchase.purchase_id, "PO")
+        po_obj = Purchase(
+            purchase_id=purchase_id,
+            item_id=item_id,
+            ticket_id=ticket_id,
+            applicant_username=applicant_username,
+            item_name=item_name,
+            quantity=quantity,
+            unit_price=unit_price,
+            total_price=total_price,
+            department=department,
+            reason=reason,
+            approval_status="APPROVED_BY_SUPERVISOR",
+            approval_node="部门主管审批",
+            action_note=f"审批单 {approval_id} 通过并完成 Saga 事务落库" if approval_id else "Saga 审批通过落库",
+            created_at=now_utc,
+        )
+        db.add(po_obj)
+        db.flush()
 
-    freeze_id = f"FREEZE_{uuid.uuid4().hex[:8].upper()}"
-    mock_enterprise_systems.budget_freezes[freeze_id] = {
+        if approval_id:
+            app_obj = db.query(Approval).filter(Approval.approval_id == approval_id).first()
+            if app_obj is not None:
+                app_obj.purchase_id = purchase_id
+                app_obj.ticket_id = ticket_id
+                app_obj.status = "APPROVED"
+                if approver_username and not app_obj.approver_username:
+                    app_obj.approver_username = approver_username
+                if approver_name and not app_obj.approver_name:
+                    app_obj.approver_name = approver_name
+                if approval_comment and not app_obj.comment:
+                    app_obj.comment = approval_comment
+                app_obj.updated_at = now_utc
+
+        db.commit()
+        logger.info(
+            "[Saga:ERP] Persisted purchase %s (item_id=%s, ticket_id=%s) linked to approval %s",
+            purchase_id,
+            item_id,
+            ticket_id,
+            approval_id,
+        )
+        return {
+            "purchase_id": purchase_id,
+            "approval_status": "APPROVED_BY_SUPERVISOR",
+            "approval_linked": bool(approval_id),
+        }
+
+
+def erp_cancel_purchase_step(context: Dict[str, Any]) -> Dict[str, Any]:
+    """Compensating Step 3: Idempotently cancels created Purchase order."""
+    purchase_id = context.get("purchase_id")
+    if not purchase_id:
+        return {"purchase_status": "NOT_FOUND_OR_SKIPPED"}
+
+    with _use_db(db=context.get("_db"), session_factory=context.get("_session_factory")) as db:
+        po = db.query(Purchase).filter(Purchase.purchase_id == purchase_id).first()
+        if po is None:
+            return {"purchase_id": purchase_id, "purchase_status": "NOT_FOUND_OR_SKIPPED"}
+        if po.approval_status == "CANCELLED":
+            return {"purchase_id": purchase_id, "purchase_status": "CANCELLED", "already_cancelled": True}
+
+        po.approval_status = "CANCELLED"
+        po.action_note = str(context.get("cancel_reason") or "Saga 逆向补偿已作废")[:200]
+        approval_id = context.get("approval_id")
+        if approval_id:
+            app_obj = db.query(Approval).filter(Approval.approval_id == approval_id).first()
+            if app_obj is not None and app_obj.status == "APPROVED":
+                app_obj.status = "FAILED"
+                app_obj.updated_at = datetime.utcnow()
+        db.commit()
+        logger.info("[Saga:ERP] Cancelled purchase %s during compensation", purchase_id)
+        return {"purchase_id": purchase_id, "purchase_status": "CANCELLED"}
+
+
+def _wrap_saga_callable(func: Callable[[Dict[str, Any]], Any], has_explicit_db: bool) -> Callable[[Dict[str, Any]], Any]:
+    """Offloads sync DB steps via asyncio.to_thread when managing scoped sessions."""
+    if inspect.iscoroutinefunction(func) or has_explicit_db:
+        return func
+
+    async def _async_runner(ctx: Dict[str, Any]) -> Any:
+        return await asyncio.to_thread(func, ctx)
+
+    return _async_runner
+
+
+def _mark_approval_failed(
+    approval_id: str,
+    err: Exception,
+    db: Optional[Session] = None,
+    session_factory: Any = None,
+) -> None:
+    if not approval_id:
+        return
+    with _use_db(db=db, session_factory=session_factory) as session:
+        app_obj = session.query(Approval).filter(Approval.approval_id == approval_id).first()
+        if app_obj is not None:
+            app_obj.status = "FAILED"
+            note = f"Saga回滚: {err}"
+            merged = f"{app_obj.comment} | {note}" if app_obj.comment else note
+            app_obj.comment = merged[:500]
+            app_obj.updated_at = datetime.utcnow()
+            session.commit()
+
+
+async def execute_procurement_saga(
+    *,
+    approval_id: str,
+    item_name: str,
+    quantity: int,
+    unit_price: float,
+    department: str,
+    reason: str = "办公设备采购",
+    applicant_username: Optional[str] = None,
+    applicant_name: Optional[str] = None,
+    approver_username: Optional[str] = None,
+    approver_name: Optional[str] = None,
+    approval_comment: Optional[str] = None,
+    db: Optional[Session] = None,
+    session_factory: Any = None,
+) -> Dict[str, Any]:
+    """Executes high-value (>5000 CNY) procurement Saga with atomic stock, Ticket & Purchase."""
+    mod = sys.modules[__name__]
+    step_deduct = getattr(mod, "erp_deduct_inventory_step")
+    comp_restore = getattr(mod, "erp_restore_inventory_step")
+    step_ticket = getattr(mod, "oa_create_procurement_ticket_step")
+    comp_ticket = getattr(mod, "oa_cancel_procurement_ticket_step")
+    step_purchase = getattr(mod, "erp_create_purchase_step")
+    comp_purchase = getattr(mod, "erp_cancel_purchase_step")
+
+    has_db = db is not None
+    saga = SagaOrchestrator(saga_id=f"saga_{approval_id or uuid.uuid4().hex[:8]}")
+    saga.add_step(
+        "erp_deduct_inventory",
+        _wrap_saga_callable(step_deduct, has_db),
+        _wrap_saga_callable(comp_restore, has_db),
+        description="Atomic inventory stock deduction",
+    )
+    saga.add_step(
+        "oa_create_ticket",
+        _wrap_saga_callable(step_ticket, has_db),
+        _wrap_saga_callable(comp_ticket, has_db),
+        description="Create linked procurement ticket",
+    )
+    saga.add_step(
+        "erp_create_purchase",
+        _wrap_saga_callable(step_purchase, has_db),
+        _wrap_saga_callable(comp_purchase, has_db),
+        description="Create Purchase order and link Approval FKs",
+    )
+
+    total_price = round(int(quantity) * float(unit_price), 2)
+    initial_context: Dict[str, Any] = {
+        "approval_id": approval_id,
+        "item_name": item_name,
+        "quantity": int(quantity),
+        "unit_price": float(unit_price),
+        "total_price": total_price,
         "department": department,
-        "amount": amount,
-        "status": "FROZEN",
-        "created_at": datetime.utcnow().isoformat(),
+        "reason": reason,
+        "applicant_username": applicant_username,
+        "applicant_name": applicant_name,
+        "approver_username": approver_username,
+        "approver_name": approver_name,
+        "approval_comment": approval_comment,
+        "_db": db,
+        "_session_factory": session_factory,
     }
-    logger.info("[Finance] Frozen budget: dept=%s, amount=%.2f, freeze_id=%s", department, amount, freeze_id)
-    return {"finance_freeze_id": freeze_id, "finance_status": "FROZEN"}
 
+    try:
+        result = await saga.execute(initial_context)
+    except SagaExecutionError as exc:
+        if has_db:
+            _mark_approval_failed(approval_id, exc, db=db, session_factory=session_factory)
+        else:
+            await asyncio.to_thread(_mark_approval_failed, approval_id, exc, None, session_factory)
+        raise
 
-def finance_refund_budget(context: Dict[str, Any]) -> Dict[str, Any]:
-    """Compensating action: Refund frozen department budget (Idempotent)."""
-    mock_enterprise_systems.compensation_calls["finance_refund"] += 1
-    freeze_id = context.get("finance_freeze_id")
-
-    if not freeze_id or freeze_id not in mock_enterprise_systems.budget_freezes:
-        logger.warning("[Finance] Refund requested for unknown freeze_id: %s (Idempotent OK)", freeze_id)
-        return {"finance_status": "NOT_FOUND_OR_SKIPPED"}
-
-    record = mock_enterprise_systems.budget_freezes[freeze_id]
-    if record["status"] == "REFUNDED":
-        logger.info("[Finance] Freeze %s already REFUNDED. Skipping (Idempotent OK)", freeze_id)
-        return {"finance_freeze_id": freeze_id, "finance_status": "REFUNDED", "already_refunded": True}
-
-    record["status"] = "REFUNDED"
-    record["refunded_at"] = datetime.utcnow().isoformat()
-    logger.info("[Finance] Successfully refunded budget for freeze_id=%s", freeze_id)
-    return {"finance_freeze_id": freeze_id, "finance_status": "REFUNDED"}
-
-
-# --- 3. OA Ticket Operations ---
-
-def oa_create_ticket(context: Dict[str, Any]) -> Dict[str, Any]:
-    """Forward action: Create procurement approval ticket in OA system."""
-    title = context.get("title", "Standard Procurement Ticket")
-    applicant_id = context.get("applicant_id", "EMP_001")
-
-    ticket_id = f"TICKET_{uuid.uuid4().hex[:8].upper()}"
-    mock_enterprise_systems.oa_tickets[ticket_id] = {
-        "title": title,
-        "applicant_id": applicant_id,
-        "status": "CREATED",
-        "created_at": datetime.utcnow().isoformat(),
+    return {
+        "status": "SUCCESS",
+        "saga_id": saga.saga_id,
+        "saga_status": saga.status.value,
+        "approval_id": approval_id,
+        "purchase_id": result.get("purchase_id"),
+        "ticket_id": result.get("ticket_id"),
+        "item_id": result.get("item_id"),
+        "stock_deducted": bool(result.get("stock_deducted")),
+        "approval_status": "APPROVED_BY_SUPERVISOR",
+        "total_price": total_price,
     }
-    logger.info("[OA] Created ticket: title='%s', applicant=%s, ticket_id=%s", title, applicant_id, ticket_id)
-    return {"oa_ticket_id": ticket_id, "oa_status": "CREATED"}
 
 
-def oa_cancel_ticket(context: Dict[str, Any]) -> Dict[str, Any]:
-    """Compensating action: Cancel / invalidate OA ticket (Idempotent)."""
-    mock_enterprise_systems.compensation_calls["oa_cancel"] += 1
-    ticket_id = context.get("oa_ticket_id")
+def compensate_rejected_approval(
+    *,
+    approval_id: str,
+    reason: Optional[str] = None,
+    approver_username: Optional[str] = None,
+    approver_name: Optional[str] = None,
+    db: Optional[Session] = None,
+    session_factory: Any = None,
+) -> Dict[str, Any]:
+    """Marks approval REJECTED and idempotently compensates any linked Purchase/Ticket/Inventory."""
+    now_utc = datetime.utcnow()
+    cancel_reason = (reason or "审批驳回，触发关联业务单据逆向补偿").strip()
 
-    if not ticket_id or ticket_id not in mock_enterprise_systems.oa_tickets:
-        logger.warning("[OA] Cancel requested for unknown ticket_id: %s (Idempotent OK)", ticket_id)
-        return {"oa_status": "NOT_FOUND_OR_SKIPPED"}
+    with _use_db(db=db, session_factory=session_factory) as session:
+        app_obj = session.query(Approval).filter(Approval.approval_id == approval_id).first()
+        if app_obj is None:
+            return {"status": "NOT_FOUND", "approval_id": approval_id, "compensated": False}
 
-    record = mock_enterprise_systems.oa_tickets[ticket_id]
-    if record["status"] == "CANCELLED":
-        logger.info("[OA] Ticket %s already CANCELLED. Skipping (Idempotent OK)", ticket_id)
-        return {"oa_ticket_id": ticket_id, "oa_status": "CANCELLED", "already_cancelled": True}
+        compensated = False
+        stock_restored = False
+        purchase_cancelled = False
+        ticket_cancelled = False
 
-    record["status"] = "CANCELLED"
-    record["cancelled_at"] = datetime.utcnow().isoformat()
-    logger.info("[OA] Successfully cancelled OA ticket_id=%s", ticket_id)
-    return {"oa_ticket_id": ticket_id, "oa_status": "CANCELLED"}
+        if app_obj.purchase_id:
+            po = session.query(Purchase).filter(Purchase.purchase_id == app_obj.purchase_id).first()
+            if po is not None and po.approval_status != "CANCELLED":
+                if po.item_id:
+                    session.query(Inventory).filter(Inventory.item_id == po.item_id).update(
+                        {
+                            Inventory.stock: Inventory.stock + po.quantity,
+                            Inventory.status: "In Stock",
+                        },
+                        synchronize_session=False,
+                    )
+                    stock_restored = True
+                po.approval_status = "CANCELLED"
+                po.action_note = cancel_reason[:200]
+                purchase_cancelled = True
+                compensated = True
+
+        if app_obj.ticket_id:
+            ticket = session.query(Ticket).filter(Ticket.ticket_id == app_obj.ticket_id).first()
+            if ticket is not None and str(ticket.status or "").upper() != "CANCELLED":
+                _append_ticket_cancel_log(
+                    ticket=ticket,
+                    actor_username=approver_username or app_obj.approver_username or "system",
+                    actor_name=approver_name or app_obj.approver_name or "部门主管",
+                    reason=cancel_reason,
+                    now_utc=now_utc,
+                )
+                ticket_cancelled = True
+                compensated = True
+
+        app_obj.status = "REJECTED"
+        if approver_username and not app_obj.approver_username:
+            app_obj.approver_username = approver_username
+        if approver_name and not app_obj.approver_name:
+            app_obj.approver_name = approver_name
+        if reason and not app_obj.comment:
+            app_obj.comment = cancel_reason[:500]
+        app_obj.updated_at = now_utc
+        session.commit()
+
+        return {
+            "status": "REJECTED",
+            "approval_id": approval_id,
+            "compensated": compensated,
+            "stock_restored": stock_restored,
+            "purchase_cancelled": purchase_cancelled,
+            "ticket_cancelled": ticket_cancelled,
+        }

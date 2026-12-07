@@ -229,12 +229,12 @@ async def test_generate_node_hard_refusal_blocks_hallucinating_llm(
 async def test_generate_node_preserves_grounding_for_confident_and_graph_rag(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Confident rerank docs and Graph RAG contexts continue invoking get_chat_llm() with grounding."""
-    captured_prompts: List[str] = []
+    """Confident rerank docs and Graph RAG contexts continue invoking get_chat_llm() with Prefix Cache layout."""
+    captured_batches: List[List[Any]] = []
 
     class GroundedFakeLLM:
         async def ainvoke(self, messages: Any) -> AIMessage:
-            captured_prompts.append(str(messages[0].content))
+            captured_batches.append(list(messages))
             return AIMessage(content="[RAG Answer]: 依据制度规定，采购超过50000元需CFO与VP联合审批。")
 
     monkeypatch.setattr(generate_node_module, "get_chat_llm", lambda: GroundedFakeLLM())
@@ -259,9 +259,12 @@ async def test_generate_node_preserves_grounding_for_confident_and_graph_rag(
             "metadata": {},
         }
     )
-    assert len(captured_prompts) == 1
-    assert "02_PROCUREMENT.md" in captured_prompts[0]
-    assert "审批权限" in captured_prompts[0]
+    assert len(captured_batches) == 1
+    batch1 = captured_batches[0]
+    assert "02_PROCUREMENT.md" not in str(batch1[0].content)
+    dynamic_1 = "\n".join(str(m.content) for m in batch1[1:-1])
+    assert "02_PROCUREMENT.md" in dynamic_1
+    assert "审批权限" in dynamic_1
     assert "[RAG Answer]:" in res_dense["messages"][0].content
 
     # 2. Graph RAG topological reasoning (triples_count > 0) without rerank_score
@@ -284,8 +287,12 @@ async def test_generate_node_preserves_grounding_for_confident_and_graph_rag(
             "metadata": {},
         }
     )
-    assert len(captured_prompts) == 2
-    assert "【知识图谱关联】" in captured_prompts[1]
+    assert len(captured_batches) == 2
+    batch2 = captured_batches[1]
+    assert "【知识图谱关联】" not in str(batch2[0].content)
+    dynamic_2 = "\n".join(str(m.content) for m in batch2[1:-1])
+    assert "【知识图谱关联】" in dynamic_2
+    assert batch1[0].content == batch2[0].content
     assert "[RAG Answer]:" in res_graph["messages"][0].content
 
 

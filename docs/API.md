@@ -41,7 +41,7 @@
 
 #### 2.1.1 用户登录
 - **接口路径**：`POST /auth/login`
-- **功能描述**：输入账号密码，验证成功后返回 JWT Access Token 及标准化身份元数据（`username`、`display_name`、`role`、`role_label`、`department`、`department_code`）。
+- **功能描述**：基于 MySQL 8.4 `users` 表（`Depends(get_db)`，并幂等执行 `seed_demo_users(db)` 兼容未预置数据的测试库）校验 `username` 与 `hashed_password`（拒绝 `username` 为 `NULL` 的目录专属员工如 `EMP-1003`），验证成功后返回 JWT Access Token 及标准化非敏感身份元数据（`username`、`display_name`、`role`、`role_label`、`department`、`department_code`，绝不返回 `hashed_password`）。
 - **请求 Body (JSON)**:
   ```json
   {
@@ -88,7 +88,7 @@
 
 #### 2.1.3 获取演示身份列表（仅限开发/测试或 Mock 模式）
 - **接口路径**：`GET /auth/identities`
-- **功能描述**：返回 9 个预设演示账号的非敏感身份列表（覆盖 `employee`、`emp_rd`、六大制度域部门主管 `mgr_it`/`mgr_hr`/`manager`/`mgr_finance`/`mgr_security`/`mgr_cs` 与 `admin`，均携带标准化 `department_code`，绝不包含密码或密码哈希）；在 `ENVIRONMENT=production` 且 `USE_MOCK_SYSTEMS=False` 时返回 `403`。
+- **功能描述**：从 MySQL `users` 表查询并返回 9 个预设演示账号（`User.username IS NOT NULL`，覆盖 `employee`、`emp_rd`、六大制度域部门主管 `mgr_it`/`mgr_hr`/`manager`/`mgr_finance`/`mgr_security`/`mgr_cs` 与 `admin`，均携带标准化 `department_code`，绝不包含密码或 `hashed_password`）；在 `ENVIRONMENT=production` 且 `USE_MOCK_SYSTEMS=False` 时返回 `403`。
 - **响应 Data**:
   ```json
   {
@@ -110,7 +110,7 @@
 
 #### 2.1.4 快捷角色上下文切换（仅限开发/测试或 Mock 模式）
 - **接口路径**：`POST /auth/switch-role`
-- **功能描述**：在开发/演示模式下签发目标身份的真实 JWT Access Token；支持按 `username` 精确切换至 9 个演示账号之一，或在仅传 `role` 时优先回落至规范账号（`employee` / `manager` / `admin`）。生产环境禁用并返回 `403`。
+- **功能描述**：在开发/演示模式下从 `users` 表检索目标身份（`User.username IS NOT NULL`）并签发真实 JWT Access Token；支持按 `username` 精确切换至 9 个演示账号之一，或在仅传 `role` 时优先回落至规范账号（`employee` / `manager` / `admin`）。生产环境禁用并返回 `403`。
 - **请求 Body (JSON)**:
   ```json
   {
@@ -192,7 +192,17 @@
 > **数据源与快捷指令元数据契约 (`Issue-0060`)**：
 > - `metadata.data_source_id`：支持 `kb_all`（全量企业规章制度库 -> `retrieve`）、`db_mysql`（MySQL 业务台账 -> `tool`）、`erp_sap`（ERP 采购与供应链 -> 按制度咨询/审批/库存动态分流），向后兼容仅传 `metadata.data_source` 名称。
 > - `metadata.slash_command`：支持 `/kb`（制度检索）、`/audit`（无提交意图时为角色感知只读待审查询，仅 `manager`/`admin` 可阅全局队列，普通员工与未认证调用严格 fail-closed 拦截；含采购提交意图时路由至 `approval`）、`/help`（功能与快捷指令指引）、`/ticket`（快速建单）。
-> - **内部路由、改写与语义抽槽事件隔离 (`Issue-0060` ~ `Issue-0062`)**：LangGraph 混合认知路由器 (`router`)、多轮上下文 Query 改写器 (`retrieve`) 与双层语义槽位提取器 (`tool` / `approval`) 的轻量非思考 LLM 调用均已与客户端事件流完全隔离（`callbacks=[]` + `langgraph_node in ("router", "retrieve", "tool", "approval")` / `internal_router` / `internal_rewriter` / `internal_slot_extractor` 过滤），绝不向用户流推送内部 JSON，亦不污染 TTFT 首字延迟指标。前端不再注入演示用硬编码 `purchase_args`；缺失必填业务参数时后端执行零落库、零 `interrupt()` 自然语言澄清追问，并在下一轮消息中跨轮合并补齐槽位及动态重判 5,000 元审批门槛。
+> - **内部路由、改写、语义抽槽与上下文摘要事件隔离 (`Issue-0060` ~ `Issue-0062`, `Issue-0074`)**：LangGraph 混合认知路由器 (`router`)、多轮上下文 Query 改写器 (`retrieve`)、双层语义槽位提取器 (`tool` / `approval`)、ReAct 规划器 (`agent`) 与超窗历史异步摘要器 (`context_window.asummarize_overflow_frames`) 的轻量非思考 LLM 调用均已与客户端事件流完全隔离（`callbacks=[]` + `langgraph_node in ("router", "retrieve", "tool", "approval")` / `langgraph_node == "agent"` / `"internal_router"` / `"internal_rewriter"` / `"internal_slot_extractor"` / `"internal_hyde"` / `"internal_agent"` / `"internal_summarizer"` 过滤），绝不向用户流推送内部 JSON，亦不污染 TTFT 首字延迟指标。前端不再注入演示用硬编码 `purchase_args`；缺失必填业务参数时后端执行零落库、零 `interrupt()` 自然语言澄清追问，并在下一轮消息中跨轮合并补齐槽位及动态重判 5,000 元审批门槛。
+> - **持久化 Thread 续聊与 WS HITL Resume (`Issue-0073`)**：服务端在收到普通对话帧时通过 `_get_graph_state()`（`await graph.aget_state(config)`）探测 `lg_checkpoints` 持久化状态；若同一 `thread_id` 已有历史检查点且未处于挂起状态，仅向图注入增量消息 `[HumanMessage(content=user_message)]` 避免重复拼接历史。若处于 HITL 审批挂起态，客户端可发送恢复帧：
+>   ```json
+>   {
+>     "type": "resume",
+>     "thread_id": "ws_thread_c1",
+>     "session_id": "s_ws_c1",
+>     "resume": { "action": "approve" }
+>   }
+>   ```
+>   服务端将其转换为 `Command(resume=...)` 从持久化检查点精确续跑（跨服务重启保持有效）。
 
 ##### 2. 服务端实时推送事件序列 (Server Message Payloads)
 
@@ -302,7 +312,7 @@
 #### 2.4.1 查询知识库向量底座状态
 - **接口路径**：`GET /knowledge/status`
 - **鉴权要求**：`employee` / `manager` / `admin`（未认证返回 `401`）
-- **功能描述**：返回 Qdrant 运行模式、集合名称、点位总数、向量维度、Embedding 引擎与内置/上传文档统计。
+- **功能描述**：通过非阻塞 `aget_qdrant_info()` 返回 Qdrant 运行模式、集合名称、点位总数、向量维度、Embedding 引擎与内置/上传文档统计（内部通过 `_QDRANT_CLIENT_LOCK` 协调 `local_storage` 单进程锁，避免阻塞异步事件循环）。
 
 #### 2.4.2 获取已索引知识文档清单（管理员专属）
 - **接口路径**：`GET /knowledge/documents`
@@ -417,6 +427,8 @@
       {
         "approval_id": "APP-20261116-1001",
         "thread_id": "sess_8f8b340a24ad",
+        "purchase_id": null,
+        "ticket_id": null,
         "item_name": "MacBook Pro 16",
         "quantity": 1,
         "unit_price": 22999.0,
@@ -438,7 +450,7 @@
 
 #### 2.5.2 处理审批单 (批准/拒绝)
 - **接口路径**：`POST /approval/action`
-- **功能描述**：主管或管理员审批同意或驳回，持久化 `approver_username`、`approver_name`、`comment` 至 `approvals` 表，唤醒对应的 LangGraph 挂起线程并附带动态审批人署名（`<姓名> (<部门> · <角色>)`）推送通知。
+- **功能描述**：主管或管理员审批同意或驳回，经 `asyncio.to_thread` 非阻塞持久化 `approver_username`、`approver_name`、`comment` 至 `approvals` 表，通过 `await graph.aget_state(config)` 与 `await graph.ainvoke(Command(resume={...}), config=config)` 从持久化 LangGraph Checkpointer（`lg_checkpoints`）唤醒对应挂起线程（支持进程重启与图重建后的 `thread_id` 恢复）。审批同意后由真实 MySQL Saga（`execute_procurement_saga`）原子扣减 `inventories.stock`、创建关联 `Ticket`（含 `workflow_logs`）与 `Purchase` 并回填 `Approval.purchase_id` / `ticket_id`（失败时执行 LIFO 逆序补偿并置 `db_status="FAILED"`）；审批驳回时执行幂等 `compensate_rejected_approval()`（仅当存在已关联单据时补偿），并在唤醒后重新读取最新 `Approval` 状态序列化返回 `purchase_id` 与 `ticket_id`（已处理的重复请求同样返回 `ALREADY_PROCESSED` 及对应 `purchase_id`、`ticket_id`）。
 - **请求 Body (JSON)**:
   ```json
   {
@@ -453,6 +465,8 @@
     "status": "SUCCESS",
     "approval_id": "APP-20261116-1001",
     "thread_id": "sess_8f8b340a24ad",
+    "purchase_id": "PO-20261116-9A2B1C",
+    "ticket_id": "TICK-20261116-4821",
     "action": "approve",
     "approver": "陈志远 (采购管理部 · 部门主管)",
     "db_status": "APPROVED",
@@ -472,6 +486,8 @@
       {
         "approval_id": "APP-20261202-1002",
         "thread_id": "sess_9a1b2c3d4e5f",
+        "purchase_id": "PO-20261202-7C3D4E",
+        "ticket_id": "TICK-20261202-3109",
         "item_name": "工作站主机",
         "quantity": 1,
         "unit_price": 12000.0,
@@ -687,7 +703,7 @@
 
 #### 2.9.1 获取系统遥测、工具审计与 P0~P4 SLA 监控全景
 - **接口路径**：`GET /admin/monitoring/overview`
-- **功能描述**：聚合实时组件健康探针（关系型数据库、Redis、Qdrant 向量库、当前活跃大模型引擎）、Prometheus 运行态指标（活跃 WebSocket 连接、Celery 队列深度、按模型拆分的输入/输出 Token、Prompt Cache 命中率、非累积 5 档 TTFT 首字延迟分桶）、`ToolRegistry` 工具调用统计与近期脱敏审计流水、认知链路遥测 `telemetry.cognitive`（路由意图/层级分布与决策样本、多轮改写模式/融合单次调用率 `unified_pass_count`/`unified_pass_rate_percent`/LLM 命中与回退率 `llm_hit_rate_percent`/`fallback_rate_percent` 及脱敏前后对照样本、语义抽槽完整率与多轮补槽计数、HyDE 假设文档增强调用/融合单次命中/缓存命中/领域分布与脱敏样本，以及动态知识库目录状态 `catalog`，样本文本对 `sk-*`/`Bearer *` 凭据脱敏并截断至 `<= 160` 字符），以及数据库会话/消息、审批闭环率与 P0~P4 企业服务工单 SLA 履约全景。
+- **功能描述**：聚合实时组件健康探针（关系型数据库、Redis、Qdrant 向量库、当前活跃大模型引擎）、Prometheus 运行态指标（活跃 WebSocket 连接、Celery 队列深度、按模型拆分的输入/输出/Prefix Cache 命中 `cached_tokens` 与 `prefix_cache_hit_rate_percent`、Redis `SemanticPromptCache` 命中率及叠加 `prefix_cache_rate_percent`、非累积 5 档 TTFT 首字延迟分桶）、`ToolRegistry` 工具调用统计与近期脱敏审计流水、认知链路遥测 `telemetry.cognitive`（路由意图/层级分布与决策样本、多轮改写模式/融合单次调用率 `unified_pass_count`/`unified_pass_rate_percent`/LLM 命中与回退率 `llm_hit_rate_percent`/`fallback_rate_percent` 及脱敏前后对照样本、语义抽槽完整率与多轮补槽计数、HyDE 假设文档增强调用/融合单次命中/缓存命中/领域分布与脱敏样本，以及动态知识库目录状态 `catalog`，样本文本对 `sk-*`/`Bearer *` 凭据脱敏并截断至 `<= 160` 字符），以及数据库会话/消息、审批闭环率与 P0~P4 企业服务工单 SLA 履约全景。
 - **请求 Query 参数**:
   - `audit_limit`: 整数（1~100，默认 `20`），控制返回的近期工具调用安全审计流水与认知决策/改写样本条数
   - `ticket_limit`: 整数（1~100，默认 `20`），控制返回的近期企业服务工单台账条数
@@ -730,10 +746,24 @@
       "telemetry": {
         "active_websocket_connections": 0,
         "celery_queue_depth": 0,
-        "tokens": { "input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "by_model": [] },
-        "prompt_cache": { "hits": 0, "misses": 0, "total_lookups": 0, "hit_rate_percent": 0.0 },
+        "tokens": {
+          "input_tokens": 0,
+          "output_tokens": 0,
+          "cached_tokens": 0,
+          "prefix_cache_hit_rate_percent": 0.0,
+          "total_tokens": 0,
+          "by_model": []
+        },
+        "prompt_cache": {
+          "hits": 0,
+          "misses": 0,
+          "total_lookups": 0,
+          "hit_rate_percent": 0.0,
+          "cached_tokens": 0,
+          "prefix_cache_rate_percent": 0.0
+        },
         "ttft": { "total_observations": 0, "avg_ms": 0.0, "buckets": [] },
-        "tools": { "registered_count": 6, "total_calls": 0, "success_calls": 0, "error_calls": 0, "success_rate_percent": 0.0, "by_tool": [], "recent_audits": [] },
+        "tools": { "registered_count": 8, "total_calls": 0, "success_calls": 0, "error_calls": 0, "success_rate_percent": 0.0, "by_tool": [], "recent_audits": [] },
         "cognitive": {
           "routing": {
             "total_routed": 0,

@@ -18,8 +18,10 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 
 from backend.core.config import settings
+from backend.core.http_pool import close_if_not_pooled
 from backend.core.llm import get_rewriter_llm
 from backend.core.metrics import record_rewrite_event
+from backend.core.resilience import async_retry_with_backoff
 from backend.rag.kb_catalog import get_kb_catalog_manager, get_kb_catalog_prompt
 
 logger = logging.getLogger(__name__)
@@ -46,6 +48,7 @@ class RewrittenQuery:
     hyde_document: Optional[str] = None
     unified_pass: bool = False
     llm_fallback_triggered: bool = False
+    short_query_bypass: bool = False
 
 
 # Weighted multi-domain keyword taxonomy covering all 6 enterprise policy domains.
@@ -897,6 +900,12 @@ def _extract_catalog_match_terms(text: str) -> set[str]:
     return terms
 
 
+_ANAPHORA_CUE_RE = re.compile(
+    r"(?:这|那|它|该|上述|前文|刚才|前面|上文|同样|还有|另外|顺便|然后|呢[？?！!。]*$)"
+)
+_CONDITIONAL_FRAMING_RE = re.compile(r"(?:如果|假设|假如|万一|要是|倘若)")
+
+
 class QueryRewriter:
     """Enterprise Hybrid Multi-Turn Query Rewriter & Multi-Domain Decomposer."""
 
@@ -950,15 +959,14 @@ class QueryRewriter:
         top_chapters = _dedupe_preserve_order([title for _, title in matched_headings])[:2]
         return domain_boosts, top_chapters
 
-    def _score_domains(self, query: str) -> Tuple[List[str], Dict[str, float]]:
-        """Computes multi-domain relevance scores and normalized soft weights without single-domain hard locks."""
+    def _score_builtin_domains(self, query: str) -> Dict[str, float]:
+        """Scores only built-in DOMAIN_KEYWORD_WEIGHTS without external KB catalog boosts."""
         q_lower = query.lower()
         raw_scores: Dict[str, float] = {}
 
         for domain, kw_map in DOMAIN_KEYWORD_WEIGHTS.items():
             matched_kws: List[str] = []
             score = 0.0
-            # Match longest keywords first so compound terms (e.g. "差旅报销") aren't double-counted with substrings ("报销")
             for kw in sorted(kw_map.keys(), key=len, reverse=True):
                 kw_l = kw.lower()
                 if any(kw_l in prev for prev in matched_kws):
@@ -972,6 +980,11 @@ class QueryRewriter:
                     score += kw_map[kw]
             if score > 0.0:
                 raw_scores[domain] = round(score, 4)
+        return raw_scores
+
+    def _score_domains(self, query: str) -> Tuple[List[str], Dict[str, float]]:
+        """Computes multi-domain relevance scores and normalized soft weights without single-domain hard locks."""
+        raw_scores = self._score_builtin_domains(query)
 
         # Merge Catalog-Aware Chapter & Domain Alignment boosts
         catalog_boosts, _ = self._align_with_kb_catalog(query)
@@ -1308,12 +1321,13 @@ class QueryRewriter:
         """Records query rewriting diagnostics once per public rewrite/arewrite call."""
         elapsed_ms = max(0.0, (time.perf_counter() - started) * 1000.0)
         try:
+            telemetry_method = "short_query_bypass" if result.short_query_bypass else result.rewrite_method
             record_rewrite_event(
                 original_query=result.original_query,
                 standalone_query=result.standalone_query,
                 sub_queries=result.sub_queries,
                 domains=result.domains,
-                rewrite_method=result.rewrite_method,
+                rewrite_method=telemetry_method,
                 coreference_resolved=result.coreference_resolved,
                 fallback_triggered=fallback_triggered,
                 latency_ms=elapsed_ms,
@@ -1391,6 +1405,37 @@ class QueryRewriter:
             return False
         return True
 
+    def _is_clear_short_query(
+        self,
+        query: str,
+        recent_history: Sequence[Tuple[str, str]],
+        det_result: RewrittenQuery,
+    ) -> bool:
+        """Returns True only for clear, single-turn, unambiguous short built-in domain queries."""
+        if not getattr(settings, "QUERY_REWRITE_SHORT_BYPASS_ENABLED", True):
+            return False
+        if recent_history or det_result.coreference_resolved:
+            return False
+        cleaned = (query or "").strip()
+        max_chars = max(4, int(getattr(settings, "QUERY_REWRITE_SHORT_MAX_CHARS", 18)))
+        if len(cleaned) < 4 or len(cleaned) > max_chars:
+            return False
+        if cleaned.startswith("/"):
+            return False
+        if any(p in cleaned for p in PRONOUNS) or _ANAPHORA_CUE_RE.search(cleaned):
+            return False
+        if _CONDITIONAL_FRAMING_RE.search(cleaned):
+            return False
+        if FOLLOWUP_LEAD_RE.search(cleaned):
+            return False
+        if len(det_result.domains) != 1:
+            return False
+        matched_domain = det_result.domains[0]
+        if matched_domain not in DOMAIN_KEYWORD_WEIGHTS:
+            return False
+        builtin_scores = self._score_builtin_domains(det_result.standalone_query)
+        return builtin_scores.get(matched_domain, 0.0) >= 2.0
+
     def _build_llm_messages(
         self,
         query: str,
@@ -1451,9 +1496,12 @@ class QueryRewriter:
         async_client = getattr(rewriter_llm, "http_async_client", None)
         try:
             response = await asyncio.wait_for(
-                rewriter_llm.ainvoke(
-                    prompt_messages,
-                    config={"callbacks": [], "tags": tags},
+                async_retry_with_backoff(
+                    lambda: rewriter_llm.ainvoke(
+                        prompt_messages,
+                        config={"callbacks": [], "tags": tags},
+                    ),
+                    semaphore_name="llm",
                 ),
                 timeout=timeout_sec,
             )
@@ -1472,11 +1520,7 @@ class QueryRewriter:
             )
             return None
         finally:
-            if async_client is not None and hasattr(async_client, "aclose"):
-                try:
-                    await async_client.aclose()
-                except Exception:
-                    pass
+            await close_if_not_pooled(async_client)
 
     async def arewrite(
         self,
@@ -1484,6 +1528,7 @@ class QueryRewriter:
         history: Optional[List[BaseMessage]] = None,
         data_source: Optional[str] = None,
         include_hyde: bool = False,
+        skip_llm_on_clear_short: bool = False,
     ) -> RewrittenQuery:
         """Executes hybrid async query rewriting (+ optional single-pass HyDE) with deterministic fallback."""
         started = time.perf_counter()
@@ -1492,6 +1537,12 @@ class QueryRewriter:
         recent_history = _extract_recent_history(history, max_turns=MAX_HISTORY_TURNS)
 
         if not self._should_use_llm(query, recent_history, det_result):
+            det_result.unified_pass = False
+            det_result.llm_fallback_triggered = False
+            return self._record_telemetry_event(det_result, started=started, fallback_triggered=False)
+
+        if skip_llm_on_clear_short and self._is_clear_short_query(query, recent_history, det_result):
+            det_result.short_query_bypass = True
             det_result.unified_pass = False
             det_result.llm_fallback_triggered = False
             return self._record_telemetry_event(det_result, started=started, fallback_triggered=False)

@@ -51,7 +51,7 @@
           "Auth & RBAC"
         ],
         "summary": "Login",
-        "description": "Authenticates user and issues JWT access token.",
+        "description": "Authenticates user against MySQL users table and issues JWT access token.",
         "operationId": "login_api_v1_auth_login_post",
         "requestBody": {
           "content": {
@@ -93,7 +93,7 @@
           "Auth & RBAC"
         ],
         "summary": "List Demo Identities",
-        "description": "Returns non-sensitive demo identities for quick role context switching.",
+        "description": "Returns non-sensitive demo identities from users table for quick role switching.",
         "operationId": "list_demo_identities_api_v1_auth_identities_get",
         "responses": {
           "200": {

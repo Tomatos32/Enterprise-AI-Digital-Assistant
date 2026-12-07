@@ -11,12 +11,14 @@ from fastapi.testclient import TestClient
 from backend.main import app
 from backend.core.metrics import (
     llm_token_total,
+    llm_cached_tokens_total,
     llm_time_to_first_token_seconds,
     prompt_cache_hits_total,
     prompt_cache_misses_total,
     active_websocket_connections,
     celery_queue_depth,
     record_llm_tokens,
+    record_llm_cached_tokens,
     record_ttft,
     record_cache_hit,
     record_cache_miss,
@@ -43,6 +45,20 @@ def test_llm_token_total_counter():
 
     assert llm_token_total.labels(model="qwen-max", type="input")._value.get() == initial_input + 120
     assert llm_token_total.labels(model="qwen-max", type="output")._value.get() == initial_output + 85
+
+
+def test_llm_cached_tokens_total_counter():
+    """Test llm_cached_tokens_total counter increments and ignores non-positive counts."""
+    initial_cached = llm_cached_tokens_total.labels(model="deepseek-chat")._value.get()
+
+    record_llm_cached_tokens("deepseek-chat", 640)
+    record_llm_cached_tokens("deepseek-chat", 0)
+    record_llm_cached_tokens("deepseek-chat", -5)
+
+    assert llm_cached_tokens_total.labels(model="deepseek-chat")._value.get() == initial_cached + 640
+
+    payload = get_metrics_payload().decode("utf-8")
+    assert 'llm_cached_tokens_total{model="deepseek-chat"}' in payload
 
 
 def test_llm_ttft_histogram():

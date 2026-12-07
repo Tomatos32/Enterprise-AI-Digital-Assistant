@@ -1,5 +1,6 @@
 """Base Abstract Classes and Contracts for Enterprise System Adapters."""
 
+import asyncio
 from abc import ABC, abstractmethod
 from typing import Optional, Dict, Any
 from pydantic import BaseModel, Field
@@ -27,6 +28,14 @@ class BaseHRAdapter(ABC):
     def list_employees(self, department: Optional[str] = None) -> Dict[str, Any]:
         """List all employees or filter by department."""
         pass
+
+    async def aget_employee(self, id_or_name: str, department: Optional[str] = None) -> Dict[str, Any]:
+        """Asynchronously query employee details by ID or Name."""
+        return await asyncio.to_thread(self.get_employee, id_or_name, department)
+
+    async def alist_employees(self, department: Optional[str] = None) -> Dict[str, Any]:
+        """Asynchronously list all employees or filter by department."""
+        return await asyncio.to_thread(self.list_employees, department)
 
     @abstractmethod
     async def ping(self) -> AdapterHealthStatus:
@@ -58,6 +67,25 @@ class BaseERPAdapter(ABC):
     ) -> Dict[str, Any]:
         """Create a new procurement purchase order in ERP."""
         pass
+
+    async def aget_inventory(
+        self, item_name: Optional[str] = None, category: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Asynchronously query equipment inventory stock by name or category."""
+        return await asyncio.to_thread(self.get_inventory, item_name, category)
+
+    async def acreate_purchase(
+        self,
+        item_name: str,
+        quantity: int,
+        unit_price: float,
+        department: str,
+        reason: str = "办公采购",
+    ) -> Dict[str, Any]:
+        """Asynchronously create a new procurement purchase order in ERP."""
+        return await asyncio.to_thread(
+            self.create_purchase, item_name, quantity, unit_price, department, reason
+        )
 
     @abstractmethod
     async def ping(self) -> AdapterHealthStatus:
@@ -98,6 +126,36 @@ class BaseOAAdapter(ABC):
     ) -> Dict[str, Any]:
         """Send notification email via OA system."""
         pass
+
+    async def acreate_ticket(
+        self,
+        title: str,
+        description: str,
+        priority: str = "P3",
+        department: str = "IT",
+        ticket_type: str = "GENERAL",
+        requires_approval: Optional[bool] = None,
+        applicant_username: Optional[str] = None,
+        applicant_name: Optional[str] = None,
+        applicant_department: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Asynchronously submit a service or IT support ticket in OA system."""
+        return await asyncio.to_thread(
+            self.create_ticket,
+            title,
+            description,
+            priority,
+            department,
+            ticket_type,
+            requires_approval,
+            applicant_username,
+            applicant_name,
+            applicant_department,
+        )
+
+    async def asend_email(self, to_email: str, subject: str, body: str) -> Dict[str, Any]:
+        """Asynchronously send notification email via OA system."""
+        return await asyncio.to_thread(self.send_email, to_email, subject, body)
 
     @abstractmethod
     async def ping(self) -> AdapterHealthStatus:

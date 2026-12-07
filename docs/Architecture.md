@@ -52,7 +52,8 @@
 │  │  (bind_tools / asyncio.gather /    │       │  ├─ Embed & Vectorizer │
 │  │   json-repair / MD5 Breaker)       │       └───────────┬────────────┘
 │  ├─ Bounded Re-Retrieval (<=1 Retry)  │                   │
-│  └─ MemorySaver & HITL Interrupt      │                   │
+│  ├─ ContextWindowEngine (Prefix Cache)│                   │
+│  └─ SQLAlchemyCheckpointSaver & HITL  │                   │
 └───────────────────┬───────────────────┘                   │
                     │                                       │ Write
                     ├───────────────────────────────────────┤
@@ -207,8 +208,9 @@ class AgentState(TypedDict, total=False):
     tool_call_hashes: list[str]                              # 本轮已执行的规范化 (tool_name, args) MD5 指纹
     tool_retry_count: int                                    # 参数校验 Exception Grounding 连续自愈次数
     retrieval_retry_count: int                               # 低分检索改写重检次数 (上限 1 次)
+    conversation_summary: str                                # 超窗历史异步摘要（跨轮由 router_node 保留）
 ```
-注：`agent_steps`、`token_budget_used`、`tool_call_hashes`、`tool_retry_count`、`retrieval_retry_count` 均不绑定 `operator.add`，由 `router_node` 在每轮提问开始时统一清零，避免复用 `MemorySaver` 会话线程时跨轮状态污染。
+注：`agent_steps`、`token_budget_used`、`tool_call_hashes`、`tool_retry_count`、`retrieval_retry_count` 均不绑定 `operator.add`，由 `router_node` 在每轮提问开始时统一清零，避免复用 `SQLAlchemyCheckpointSaver` 会话线程时跨轮状态污染；`conversation_summary` 则在 `router_node` 中显式跨轮保留。
 
 #### 4.2.2 流程控制节点与防死循环熔断引擎
 - **`router_node` (意图路由与快速通道守卫)**：支持 `retrieve`、`tool`、`approval`、`agent`、`chat` 五类主意图。高频单步请求（如闲聊、单次规章检索、单工具调用与缺参多轮补槽）继续走零额外开销的快速通道；复合多工具诉求或显式 `react_mode` 任务路由至 `agent` 节点。
@@ -216,55 +218,27 @@ class AgentState(TypedDict, total=False):
 - **`agent_node` (ReAct 规划节点 · `llm.bind_tools`)**：通过 `get_agent_llm()`（强制 `thinking=False`、`streaming=False`、`callbacks=[]`、`tags=["internal_agent"]`、超时控制与 `LocalEnterpriseChatModel` 离线回退）结合 `NativeOllamaChatModel` / `ResilientChatModel` 原生 `bind_tools(registry.get_openai_tools())` 生成结构化 `tool_calls`。每次调用前校验硬上限 `AGENT_MAX_STEPS=6` 与 `AGENT_MAX_TOKEN_BUDGET=12000`，超限即置 `react_halted=True` 并收敛输出。
 - **`tool_node` (并发工具执行、自愈校验与 MD5 熔断)**：
   1. **并发执行**：对同一轮批量 `tool_calls` 使用 `asyncio.gather(..., return_exceptions=True)` 并发调用并按序回传 `ToolMessage`。
-  2. **`json-repair` + Pydantic Exception Grounding**：执行前通过 `registry.validate_and_repair_args()` 结合 `json-repair` 与 6 大工具 Pydantic v2 `args_schema`（`QueryEmployeeArgs`、`QueryInventoryArgs`、`CreateTicketArgs`、`CreatePurchaseArgs`、`SendEmailArgs`、`SearchKnowledgeBaseArgs`）修复并校验参数；失败时将 `ToolArgumentError` 结构化模式反馈写入 `ToolMessage`，允许 `agent_node` 自愈重试最多 `TOOL_MAX_RETRIES=2` 次，超限则标记 `validation_exhausted=True` 与 `react_halted=True`。
+  2. **`json-repair` + Pydantic Exception Grounding**：执行前通过 `registry.validate_and_repair_args()` 结合 `json-repair` 与 8 大工具 Pydantic v2 `args_schema`（`QueryEmployeeArgs`、`QueryInventoryArgs`、`CreateTicketArgs`、`CreatePurchaseArgs`、`SendEmailArgs`、`SearchKnowledgeBaseArgs`、`GrantSystemPermissionArgs`、`SubmitReimbursementArgs`）修复并校验参数；失败时将 `ToolArgumentError` 结构化模式反馈写入 `ToolMessage`，允许 `agent_node` 自愈重试最多 `TOOL_MAX_RETRIES=2` 次，超限则标记 `validation_exhausted=True` 与 `react_halted=True`。
   3. **MD5 重复调用熔断**：按规范化 `md5({"tool": name, "args": canonical_args})` 追踪 `tool_call_hashes`，命中重复调用即触发 `CIRCUIT_BREAKER` 阻断并结束循环。
-  4. **槽位瘦身与审批门禁**：`backend/tools/slot_extractor.py` 由 2,097 行精简至 **512 行（`-75.58%`）**，保留确定性中文/阿拉伯数字解析、枚举归一化、基于 `backend/core/departments.py` 与 MySQL `User`/`Inventory` 实体的校验及策略 5.1A/5.2A；`create_ticket` 强制绑定认证用户 `state_uid` 防越权；`create_purchase` 总额超过 `5,000` RMB 时强制升级 `approval_node`。
-- **`approval_node` (HITL 审批检查点)**：高风险超额采购挂起 `interrupt()` 并持久化审批单，待主管审批通过后按 `thread_id` 恢复执行。
+  4. **槽位瘦身与审批门禁**：`backend/tools/slot_extractor.py` 依托 `backend/core/departments.py` 与 MySQL `User`/`Inventory` 实体执行确定性中文/阿拉伯数字解析、枚举归一化与策略 5.1A/5.2A 校验（并支持 `grant_system_permission` 与 `submit_reimbursement` 真实写库工具，已彻底卸除孤儿 `swarm_router.py` 与 `graph/subgraphs/*`）；`create_ticket`、`grant_system_permission`、`submit_reimbursement` 强制绑定认证用户 `state_uid` 防越权；`create_purchase` 总额超过 `5,000` RMB 时强制升级 `approval_node`。
+- **`approval_node` (HITL 审批检查点与真实 MySQL Saga)**：高风险超额采购仅落库 `Approval(PENDING)` 并挂起 `interrupt()`（不提前创建 `Ticket`/`Purchase`）；主管通过后由 `execute_procurement_saga()` 原子扣减 `inventories.stock`、创建 `Ticket`（含 `workflow_logs`）与 `Purchase` 并回填 `Approval.purchase_id`/`ticket_id`（失败执行 LIFO 逆序补偿）；主管驳回后执行幂等 `compensate_rejected_approval()`（已彻底移除内存 `EnterpriseSystemState`/`mock_enterprise_systems`）。
 - **`generate_node` & `chat_ws.py` (纯净合成与流式隔离)**：`chat_ws.py` 在 `on_chat_model_stream` 中严格屏蔽 `langgraph_node == "agent"` 与 `"internal_agent"` 标签输出，确保中间规划推理与工具 JSON 绝不泄露至员工端；`generate_node` 清洗内部熔断/校验标记并保证发送给对话模型的末条消息为干净的 `HumanMessage`。
 
 ---
 
-### 4.3 缓存与性能设计 (Prompt Cache & Redis)
-大模型系统存在明显的“首字延迟长”及“长上下文费用高”痛点。尤其是在 RAG 中，每次问答都会携带数千 Token 的企业背景知识，如果连续交互，重复的 Context 浪费巨大。
+### 4.3 Context Engineering、Prefix Cache 与统一语义缓存 (`Issue-0074`)
+大模型系统在多轮对话与长上下文 RAG 场景下面临前缀失效、工具输出撑爆窗口与重复推理高延迟三类工程瓶颈。系统通过 `backend/core/context_window.py` 与 `backend/core/llm.py` 实现全链路 Context Engineering：
 
-#### 4.3.1 本地 vLLM Prompt Cache 机制
-vLLM 原生支持 **Chunked Prefill** 和 **Automatic Prefix Caching (APC)**。
-- **工作原理**：vLLM 在显存中以 Block（块，通常为 16 个 Token）为单位缓存 KV Cache。当两个请求共享相同的前缀（如 RAG 检索出的前 5 个文档拼接在 Prompt 开头，或者系统 Prompts 加上几条历史对话）时，vLLM 会直接复用已有的 KV Cache Block，跳过前缀的 Prefill 计算过程，仅对新增的 Query 进行计算。
-- **优化效果**：对于多轮 RAG 对话，首Token延迟（TTFT）从原先的约 2s 骤降至 **200ms**，吞吐量提升 2~3 倍。
+#### 4.3.1 Prefix Cache 物理布局与原子对话窗口 (`backend/core/context_window.py`)
+1. **Static-First Prefix Cache 物理布局**：`build_generate_prompt_messages()` 与 `build_agent_prompt_messages()` 严格将静态 `SystemMessage[0]`（`STATIC_GENERATE_SYSTEM_PROMPT` / `STATIC_AGENT_SYSTEM_PROMPT`）及按名称字母序固定排列的 Tool Schemas（`ToolRegistry.get_openai_tools()` 与 `_normalize_openai_tools()`）置于 Prompt 最头部，实现跨用户、跨轮次静态前缀字节级一致；动态内容（当前日期、用户信息、`conversation_summary`、检索制度依据、工具输出、审批摘要、草稿回答）统一收敛至 `[动态上下文]` 区块并后置于历史窗口之后、本轮用户提问之前，最大化命中模型侧 Automatic Prefix Caching (APC)。
+2. **`tiktoken` (`cl100k_base`) 原子对话帧与工具裁剪**：替代 `messages[-5:-1]` / `messages[-4:]` 硬切片，以 `AtomicTurnFrame` 绑定 `HumanMessage` + 关联 `AIMessage(tool_calls)` + 对应 `ToolMessage` 作为不可拆分原子单元整体保留或整体淘汰（`sanitize_window_messages()` 保证零孤立 `ToolMessage` 与零悬空 `tool_calls`）；超长工具输出通过 `trim_tool_output()` / `trim_tool_message()` 在保留 JSON 结构与截断提示的前提下裁剪至 `CONTEXT_TOOL_OUTPUT_MAX_TOKENS` 预算内。
+3. **非阻塞异步历史摘要 (`get_summarizer_llm`)**：超窗历史优先在 `0ms` 内读取同 `overflow_hash` 缓存摘要或即时注入 `build_deterministic_summary()`，并通过 `schedule_background_summary()` 异步调用 `asummarize_overflow_frames()`（强制 `thinking=False`、`streaming=False`、`callbacks=[]`、`tags=["internal_summarizer"]`、严格超时 `CONTEXT_SUMMARY_TIMEOUT` 与确定性 `local_fallback`，由 `chat_ws.py` 完全屏蔽流事件，并在 `main.py` `lifespan` 停机时通过 `aclose_background_summaries()` 优雅回收）。
+4. **`cached_tokens` 跨引擎观测**：`extract_token_usage()` 统一解析 OpenAI (`prompt_tokens_details.cached_tokens`)、LangChain (`usage_metadata.input_token_details.cache_read`)、DeepSeek (`prompt_cache_hit_tokens`) 与 Ollama 缓存命中 Token，通过 `record_llm_cached_tokens()` 写入 Prometheus `llm_cached_tokens_total{model}` 并在 `/api/v1/admin/monitoring/overview` 暴露 `cached_tokens` 与 `prefix_cache_hit_rate_percent`。
 
-#### 4.3.2 业务层 Redis 语义缓存 (Semantic Cache)
-大模型回复对于高度相似的问题，可跳过 LLM 推理直接返回，减少服务器开销。
-
-```text
-                  ┌───────────────────────┐
-                  │      User Query       │
-                  └───────────┬───────────┘
-                              │
-                              ▼
-                  Query Vectorization (BGE)
-                              │
-                              ▼
-                  Qdrant Vector Similarity
-                              │
-               ┌──────────────┴──────────────┐
-               │ Similarity > Threshold?     │
-               └──────┬───────────────┬──────┘
-                      │ Yes           │ No
-                      ▼               ▼
-               Redis Key Read     LangGraph Flow
-                      │               │
-                      ▼               ▼
-                 Return Cache   LLM Inference
-                                      │
-                                      ▼
-                                 Update Cache &
-                                 MySQL Session
-```
-
-1. **流程**：用户提交 Query 时，首先通过本地快速模型（BGE-M3）生成 Query Vector。
-2. **相似性匹配**：在 Redis 索引 of 已有问题库中进行相似度对比。
-3. **命中**：若存在语义相似度大于 0.95 的往期问题，直接返回 Redis 中缓存的 LLM 答复。
-4. **未命中**：流转至 LangGraph，产生新回复后，异步写入 Redis，并设置 2 小时的 TTL 缓存淘汰时间。
+#### 4.3.2 统一 Redis 语义提示词缓存 (`SemanticPromptCache` in `backend/core/llm.py`)
+原 `backend/core/llm_infra.py` 的 Redis 缓存与命中遥测已正式并入 `backend/core/llm.py`（`SemanticPromptCache`），并同步清理冗余的 `llm_infra.py` 与未接入主链路的 `llm_gateway.py`：
+1. **双层匹配与隔离键**：基于 `backend/core/redis.py`（停机时由 `aclose_redis_pool()` 清理连接池）支持精确 SHA-256 与轻量规范化/语义键匹配（阈值 `LLM_CACHE_SEMANTIC_THRESHOLD=0.88`，TTL `LLM_CACHE_TTL_SECONDS=3600`），缓存键严格隔离 `model_name`、`system_hash`、`context_hash`、`history_hash` 与 RBAC 域（`tenant_id`、`user_role`、`department`）。
+2. **安全旁路与降级**：在 `ResilientChatModel._agenerate()` / `_astream()` 中执行读写并联动 `record_cache_hit()` / `record_cache_miss()`；当存在 `bound_tools`/`tools`、`cache_bypass=True`、`use_cache=False` 或处于测试隔离模式且未显式注入缓存时自动旁路，Redis 离线时静默降级直连推理。
 
 ---
 
@@ -430,11 +404,11 @@ User           Web UI          FastAPI        LangGraph State        MySQL/ERP  
 6. **LangGraph** 触发 `Interrupt`，冻结当前的 KV 消息链与变量状态。
 7. **LangGraph** 将当前挂起的状态作为检查点写入持久化存储，并反馈给 **FastAPI**。
 8. **FastAPI** 实时反馈给**用户**：“该采购额已超出您的免审额度，已自动为您发起主管审批申请，当前会话已挂起”。
-9. 同时，**FastAPI** 后台在 **MySQL** 的 `approval` 表中插入一条状态为 `pending` 的待办审批记录，并向**主管**推送企业微信通知。
-10. **主管**登录**主管管理界面**，点击“同意”。
-11. **主管界面**调用主管确认 API，回调 **FastAPI**。
-12. **FastAPI** 修改 **MySQL** 中的审批状态为 `approved`，同时通过存储中的 `thread_id` 提取检查点，执行 `resume` 唤醒 **LangGraph 状态机**。
-13. 状态机获得审批通过（`approval_status = Approved`）上下文，允许 Tool 节点真正调用外部 **ERP API** 完成采购单创建。
+9. 同时，**FastAPI / `approval_node`** 在 **MySQL** 的 `approvals` 表中插入一条状态为 `PENDING` 的待办审批记录（`interrupt()` 前不提前写入 `tickets`/`purchases`），并向**主管**推送企业微信通知。
+10. **主管**登录**主管管理界面**，点击“同意”（或“驳回”）。
+11. **主管界面**调用主管确认 API (`POST /api/v1/approval/action`)，回调 **FastAPI**。
+12. **FastAPI** 修改 **MySQL** 中的审批状态为 `APPROVED`（或 `REJECTED`），同时通过存储中的 `thread_id` 提取检查点，执行 `Command(resume=...)` 唤醒 **LangGraph 状态机**。
+13. 状态机获得审批通过上下文后，由 `execute_procurement_saga()` 原子扣减 `inventories.stock`（目录外物料平滑跳过）、创建 `Ticket`（含 `workflow_logs`）与 `Purchase` 并回填 `Approval.purchase_id`/`ticket_id`（异常时自动 LIFO 补偿回滚；驳回时触发幂等 `compensate_rejected_approval`）。
 14. 成功后，状态机将最终执行结果存盘。
 15. **LangGraph** 产生结束信号及回复内容。
-16. **FastAPI** 通过原有连接流式回复**用户**：“主管已于刚才通过您的申请，笔记本采购工单（ID: 100987）已在 ERP 系统中为您创建成功，后续会有专人对接”。
+16. **FastAPI** 通过原有连接流式回复**用户**，并在接口响应中返回最新 `db_status`、`purchase_id` 与 `ticket_id`。

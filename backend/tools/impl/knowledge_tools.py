@@ -1,9 +1,46 @@
 """Knowledge Base Search Tool Implementation for ToolRegistry and Agent Function Calling."""
 
+import asyncio
 from pathlib import Path
 from typing import Any, Dict, Optional
 from backend.rag.retriever import get_hybrid_retriever
 from backend.tools.registry import register_tool
+
+
+async def asearch_knowledge_base(
+    query: str,
+    top_k: Optional[int] = None,
+    category: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Asynchronously searches enterprise knowledge base policies and SOPs via Hybrid Retriever."""
+    product_root = Path(__file__).resolve().parent.parent.parent.parent
+    sample_kb_dir = product_root / "docs" / "sample_kb"
+    retriever = await asyncio.to_thread(get_hybrid_retriever, sample_kb_dir=sample_kb_dir)
+
+    if callable(getattr(retriever, "aretrieve", None)):
+        docs = await retriever.aretrieve(
+            query=query,
+            top_k=top_k,
+            category_filter=category,
+        )
+    else:
+        docs = await asyncio.to_thread(
+            retriever.retrieve,
+            query=query,
+            top_k=top_k,
+            category_filter=category,
+        )
+
+    results = [
+        {"content": doc.page_content, "metadata": doc.metadata}
+        for doc in docs
+    ]
+    return {
+        "status": "SUCCESS",
+        "query": query,
+        "count": len(results),
+        "documents": results,
+    }
 
 
 @register_tool(
@@ -28,6 +65,7 @@ from backend.tools.registry import register_tool
         },
         "required": ["query"],
     },
+    async_func=asearch_knowledge_base,
 )
 def search_knowledge_base(
     query: str,

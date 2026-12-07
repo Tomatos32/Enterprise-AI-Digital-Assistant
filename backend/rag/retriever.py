@@ -1,5 +1,6 @@
 """Hybrid Retrieval (BM25 + Qdrant Dense Vector) & Soft-Weighted Cross-Domain Reranker Engine with RBAC Security."""
 
+import asyncio
 from contextlib import nullcontext
 import hashlib
 import inspect
@@ -8,14 +9,16 @@ import math
 import re
 import threading
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 import httpx
 from langchain_core.documents import Document
 from rank_bm25 import BM25Okapi
 
 from backend.core.config import settings
+from backend.core.http_pool import get_async_http_client
 from backend.core.metrics import record_llm_tokens
+from backend.core.resilience import acquire_subsystem_semaphore, async_retry_with_backoff
 from backend.db.session import is_testing_mode
 from backend.rag.kb_catalog import refresh_kb_catalog
 from backend.rag.loader import (
@@ -25,12 +28,16 @@ from backend.rag.loader import (
 )
 from backend.rag.splitter import CHUNKING_VERSION, split_documents
 from backend.rag.vector_store import (
+    asearch_similar_documents,
     ensure_collection_aligned,
     get_qdrant_client,
     reconcile_collection_with_docs,
     search_similar_documents,
     upsert_documents,
 )
+
+_ORIG_GET_QDRANT_CLIENT = get_qdrant_client
+_ORIG_SEARCH_SIMILAR_DOCUMENTS = search_similar_documents
 
 logger = logging.getLogger(__name__)
 
@@ -586,12 +593,12 @@ class Reranker:
             "timeout": max(0.5, float(timeout_val)),
         }
 
-    def _rerank_siliconflow(
+    def _build_siliconflow_request(
         self,
         query: str,
         doc_texts: List[str],
         opts: Dict[str, Any],
-    ) -> List[float]:
+    ) -> Tuple[str, Dict[str, str], Dict[str, Any], httpx.Timeout]:
         api_key = opts.get("api_key")
         if not api_key:
             raise RuntimeError("RERANK_API_KEY is required for SiliconFlow reranker")
@@ -620,11 +627,15 @@ class Reranker:
             write=min(10.0, timeout_sec),
             pool=5.0,
         )
-        with httpx.Client(trust_env=False, timeout=timeout_cfg) as client:
-            resp = client.post(url, json=payload, headers=headers)
-            resp.raise_for_status()
-            data = resp.json()
+        return url, headers, payload, timeout_cfg
 
+    def _parse_siliconflow_response(
+        self,
+        data: Dict[str, Any],
+        doc_texts: List[str],
+        opts: Dict[str, Any],
+    ) -> List[float]:
+        model_name = opts["model_name"]
         results = data.get("results")
         if not isinstance(results, list):
             raise ValueError("SiliconFlow rerank response missing 'results' list")
@@ -668,6 +679,36 @@ class Reranker:
         )
         return scores
 
+    def _rerank_siliconflow(
+        self,
+        query: str,
+        doc_texts: List[str],
+        opts: Dict[str, Any],
+    ) -> List[float]:
+        url, headers, payload, timeout_cfg = self._build_siliconflow_request(query, doc_texts, opts)
+        with httpx.Client(trust_env=False, timeout=timeout_cfg) as client:
+            resp = client.post(url, json=payload, headers=headers)
+            resp.raise_for_status()
+            data = resp.json()
+        return self._parse_siliconflow_response(data, doc_texts, opts)
+
+    async def _arerank_siliconflow(
+        self,
+        query: str,
+        doc_texts: List[str],
+        opts: Dict[str, Any],
+    ) -> List[float]:
+        url, headers, payload, timeout_cfg = self._build_siliconflow_request(query, doc_texts, opts)
+        client = get_async_http_client(trust_env=False, timeout=timeout_cfg)
+
+        async def _post_rerank() -> Dict[str, Any]:
+            resp = await client.post(url, json=payload, headers=headers)
+            resp.raise_for_status()
+            return resp.json()
+
+        data = await async_retry_with_backoff(_post_rerank, semaphore_name="rerank")
+        return self._parse_siliconflow_response(data, doc_texts, opts)
+
     def _rerank_local(
         self,
         query: str,
@@ -682,6 +723,22 @@ class Reranker:
             local_files_only=local_files_only,
         )
         return reranker.score_pairs(query=query, doc_texts=doc_texts, batch_size=8)
+
+    async def _arerank_local(
+        self,
+        query: str,
+        doc_texts: List[str],
+        opts: Dict[str, Any],
+        local_files_only: bool = False,
+    ) -> List[float]:
+        async with acquire_subsystem_semaphore("rerank"):
+            return await asyncio.to_thread(
+                self._rerank_local,
+                query,
+                doc_texts,
+                opts,
+                local_files_only=local_files_only,
+            )
 
     def _score_lexical_fallback(
         self,
@@ -999,6 +1056,252 @@ class Reranker:
             filtered_docs.append(doc)
 
         return filtered_docs
+
+    def _finalize_scored_docs(
+        self,
+        docs: List[Document],
+        base_scores: List[float],
+        *,
+        mode_used: str,
+        opts: Dict[str, Any],
+        top_k: int,
+        min_score: Optional[float],
+        relative_threshold: Optional[float],
+        effective_weights: Dict[str, float],
+        is_multi_domain: bool,
+    ) -> List[Document]:
+        scored_docs: List[Document] = []
+        for doc, base_score in zip(docs, base_scores):
+            doc_cat = str(doc.metadata.get("category", "") or "").upper()
+            domain_factor = 1.0
+            applied_weight = 1.0
+            if effective_weights:
+                if doc_cat in effective_weights:
+                    applied_weight = effective_weights[doc_cat]
+                    domain_factor = 1.0 + 0.18 * applied_weight
+                elif doc_cat in ("", "GENERAL"):
+                    applied_weight = 1.0
+                    domain_factor = 1.0
+                else:
+                    applied_weight = 0.0
+                    domain_factor = 0.80 if is_multi_domain else 0.72
+
+            combined_score = float(base_score) * domain_factor
+            if mode_used in ("siliconflow", "local"):
+                combined_score = min(1.0, max(0.0, combined_score))
+
+            meta = doc.metadata.copy()
+            meta["rerank_score"] = round(float(combined_score), 4)
+            meta["domain_weight"] = round(float(applied_weight), 4)
+            meta["rerank_mode"] = mode_used
+            meta["rerank_model"] = (
+                opts["model_name"] if mode_used != "lexical_fallback" else "lexical-overlap-fallback"
+            )
+            scored_docs.append(Document(page_content=doc.page_content, metadata=meta))
+
+        scored_docs.sort(key=lambda x: x.metadata["rerank_score"], reverse=True)
+        if not scored_docs:
+            return []
+
+        top_score = scored_docs[0].metadata["rerank_score"]
+        if min_score is not None and top_score < min_score:
+            return []
+        if min_score is None and relative_threshold is None and not effective_weights:
+            return scored_docs[:top_k]
+
+        top_cat = str(scored_docs[0].metadata.get("category", "") or "").upper()
+        single_target_domain = (
+            next(iter(effective_weights.keys()))
+            if len(effective_weights) == 1
+            else (top_cat if not effective_weights else "")
+        )
+
+        if is_multi_domain and top_k >= 2:
+            selected: List[Document] = []
+            selected_ids: Set[int] = set()
+            relaxed_rel = min(relative_threshold, 0.42) if relative_threshold is not None else None
+
+            for target_dom in effective_weights.keys():
+                for idx, doc in enumerate(scored_docs):
+                    if idx in selected_ids:
+                        continue
+                    cat = str(doc.metadata.get("category", "") or "").upper()
+                    score = doc.metadata["rerank_score"]
+                    if cat != target_dom:
+                        continue
+                    if min_score is not None and score < min_score:
+                        continue
+                    if relaxed_rel is not None and score < top_score * relaxed_rel:
+                        continue
+                    selected.append(doc)
+                    selected_ids.add(idx)
+                    break
+                if len(selected) >= top_k:
+                    break
+
+            if 0 not in selected_ids:
+                selected.insert(0, scored_docs[0])
+                selected_ids.add(0)
+
+            for idx, doc in enumerate(scored_docs):
+                if len(selected) >= top_k:
+                    break
+                if idx in selected_ids:
+                    continue
+                score = doc.metadata["rerank_score"]
+                cat = str(doc.metadata.get("category", "") or "").upper()
+                if min_score is not None and score < min_score:
+                    continue
+                is_target_cat = cat in effective_weights or cat in ("", "GENERAL")
+                rel_gate = relaxed_rel if is_target_cat else relative_threshold
+                if rel_gate is not None and score < top_score * rel_gate:
+                    continue
+                if not is_target_cat and score < 0.28:
+                    continue
+                selected.append(doc)
+                selected_ids.add(idx)
+
+            selected.sort(key=lambda x: x.metadata["rerank_score"], reverse=True)
+            return selected[:top_k]
+
+        filtered_docs: List[Document] = [scored_docs[0]]
+        for doc in scored_docs[1:]:
+            if len(filtered_docs) >= top_k:
+                break
+            score = doc.metadata["rerank_score"]
+            cat = str(doc.metadata.get("category", "") or "").upper()
+            if min_score is not None and score < min_score:
+                continue
+            if relative_threshold is not None and score < top_score * relative_threshold:
+                continue
+            if (
+                single_target_domain
+                and cat
+                and cat != "GENERAL"
+                and cat != single_target_domain
+                and score < max(0.28, top_score * 0.80)
+            ):
+                continue
+            filtered_docs.append(doc)
+
+        return filtered_docs
+
+    async def arerank(
+        self,
+        query: str,
+        docs: List[Document],
+        top_k: int = 5,
+        min_score: Optional[float] = None,
+        relative_threshold: Optional[float] = None,
+        primary_domain: Optional[str] = None,
+        domains: Optional[List[str]] = None,
+        domain_weights: Optional[Dict[str, float]] = None,
+        sub_queries: Optional[List[str]] = None,
+        hyde_text: Optional[str] = None,
+    ) -> List[Document]:
+        """Async non-blocking cross-semantic reranking with pooled HTTP client, semaphore & backoff."""
+        if not docs:
+            return []
+
+        opts = self._resolve_options()
+        provider = opts["provider"]
+        doc_texts = [_doc_indexable_text(doc) for doc in docs]
+        rerank_query = _normalize_colloquial_query(query)
+        effective_weights = self._resolve_domain_weights(primary_domain, domains, domain_weights)
+        is_multi_domain = len(effective_weights) >= 2
+        clauses = _split_compound_clauses(rerank_query, list(effective_weights.keys())) if is_multi_domain else []
+
+        async def _score_neural_with_clauses_async(
+            scorer_fn: Callable[[str], Awaitable[List[float]]],
+        ) -> List[float]:
+            all_queries = [rerank_query, *clauses]
+            results = await asyncio.gather(*(scorer_fn(q_str) for q_str in all_queries))
+            merged = list(results[0])
+            for clause_scores in results[1:]:
+                merged = [max(a, b) for a, b in zip(merged, clause_scores)]
+            return merged
+
+        mode_used = "lexical_fallback"
+        base_scores: Optional[List[float]] = None
+
+        if provider == "siliconflow":
+            base_scores = await _score_neural_with_clauses_async(
+                lambda q_str: self._arerank_siliconflow(q_str, doc_texts, opts)
+            )
+            mode_used = "siliconflow"
+        elif provider == "local":
+            base_scores = await _score_neural_with_clauses_async(
+                lambda q_str: self._arerank_local(q_str, doc_texts, opts, local_files_only=False)
+            )
+            mode_used = "local"
+        elif provider == "lexical_fallback":
+            base_scores = self._score_lexical_fallback(rerank_query, docs, sub_queries=sub_queries, hyde_text=hyde_text)
+            mode_used = "lexical_fallback"
+        elif provider == "auto":
+            has_key = bool(opts.get("api_key"))
+            last_err: Optional[Exception] = None
+            if is_testing_mode() and not has_key and self._provider is None:
+                base_scores = self._score_lexical_fallback(
+                    rerank_query, docs, sub_queries=sub_queries, hyde_text=hyde_text
+                )
+                mode_used = "lexical_fallback"
+            elif has_key:
+                try:
+                    base_scores = await _score_neural_with_clauses_async(
+                        lambda q_str: self._arerank_siliconflow(q_str, doc_texts, opts)
+                    )
+                    mode_used = "siliconflow"
+                except Exception as exc:
+                    last_err = exc
+                    logger.warning(
+                        "[Reranker:auto] SiliconFlow arerank failed (%s); failing over to local '%s'.",
+                        exc,
+                        opts["model_name"],
+                    )
+                    try:
+                        base_scores = await _score_neural_with_clauses_async(
+                            lambda q_str: self._arerank_local(
+                                q_str, doc_texts, opts, local_files_only=is_testing_mode()
+                            )
+                        )
+                        mode_used = "local"
+                    except Exception as local_exc:
+                        last_err = local_exc
+            else:
+                try:
+                    base_scores = await _score_neural_with_clauses_async(
+                        lambda q_str: self._arerank_local(
+                            q_str, doc_texts, opts, local_files_only=is_testing_mode()
+                        )
+                    )
+                    mode_used = "local"
+                except Exception as local_exc:
+                    last_err = local_exc
+
+            if base_scores is None:
+                if is_testing_mode():
+                    base_scores = self._score_lexical_fallback(
+                        rerank_query, docs, sub_queries=sub_queries, hyde_text=hyde_text
+                    )
+                    mode_used = "lexical_fallback"
+                else:
+                    raise RuntimeError(
+                        f"No neural rerank backend available for '{opts['model_name']}': {last_err}"
+                    )
+        else:
+            raise ValueError(f"Unsupported RERANK_PROVIDER: '{provider}'")
+
+        return self._finalize_scored_docs(
+            docs=docs,
+            base_scores=base_scores,
+            mode_used=mode_used,
+            opts=opts,
+            top_k=top_k,
+            min_score=min_score,
+            relative_threshold=relative_threshold,
+            effective_weights=effective_weights,
+            is_multi_domain=is_multi_domain,
+        )
 
 
 def _ensure_chunk_citation_metadata(docs: List[Document]) -> List[Document]:
@@ -1415,6 +1718,237 @@ class HybridRetriever:
 
         if use_parent_coalesce:
             return coalesce_parent_chunks(ranked_children, top_k=effective_top_k)
+        return ranked_children[:effective_top_k]
+
+    async def aretrieve(
+        self,
+        query: str,
+        top_k: Optional[int] = None,
+        category_filter: Optional[str] = None,
+        candidate_k: int = 20,
+        tenant_id: Optional[str] = "default",
+        user_department: Optional[str] = None,
+        clearance_level: Optional[int] = 1,
+        sub_queries: Optional[List[str]] = None,
+        primary_domain: Optional[str] = None,
+        min_score: Optional[float] = None,
+        domains: Optional[List[str]] = None,
+        domain_weights: Optional[Dict[str, float]] = None,
+        hyde_document: Optional[str] = None,
+        hyde_alpha: float = 0.55,
+        *,
+        use_bm25: bool = True,
+        use_rerank: bool = True,
+        use_parent_coalesce: bool = True,
+        use_hyde: bool = True,
+        hyde_generator_fn: Optional[Callable[[], Awaitable[Optional[str]]]] = None,
+    ) -> List[Document]:
+        """Async parallel hybrid retrieval (Dense || BM25 || HyDE) -> RRF -> arerank -> Parent Coalescing."""
+        from backend.core.runtime_config import get_runtime_config
+
+        if getattr(self, "include_uploaded_data", False):
+            await asyncio.to_thread(self.sync_uploaded_data_if_changed)
+
+        runtime_cfg = get_runtime_config()
+        effective_top_k = top_k if top_k is not None else runtime_cfg.rag_top_k
+        runtime_min = getattr(runtime_cfg, "rerank_min_score", None)
+        if runtime_min is None:
+            runtime_min = runtime_cfg.rag_min_score
+        effective_min_score = min_score if min_score is not None else float(runtime_min)
+
+        target_queries = list(sub_queries) if sub_queries else [query]
+        if query not in target_queries:
+            target_queries.insert(0, query)
+
+        # Monkeypatch detection for unit test isolation (vector_store/retriever stubs)
+        use_sync_patched_search = (
+            search_similar_documents is not _ORIG_SEARCH_SIMILAR_DOCUMENTS
+            or get_qdrant_client is not _ORIG_GET_QDRANT_CLIENT
+        )
+        dense_fn = search_similar_documents if use_sync_patched_search else asearch_similar_documents
+
+        search_accepts_hyde = False
+        try:
+            search_params = inspect.signature(dense_fn).parameters
+            search_accepts_hyde = "hyde_query" in search_params or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in search_params.values()
+            )
+        except (TypeError, ValueError):
+            search_accepts_hyde = False
+
+        clean_hyde = (
+            hyde_document.strip()
+            if use_hyde and hyde_document and hyde_document.strip()
+            else None
+        )
+
+        async def _run_dense(dense_kwargs: Dict[str, Any]) -> List[Document]:
+            if use_sync_patched_search:
+                return await asyncio.to_thread(search_similar_documents, **dense_kwargs)
+            return await asearch_similar_documents(**dense_kwargs)
+
+        dense_tasks: List[Awaitable[List[Document]]] = []
+        bm25_tasks: List[Awaitable[List[Document]]] = []
+        for idx, q in enumerate(target_queries):
+            dense_kwargs: Dict[str, Any] = {
+                "query": q,
+                "top_k": candidate_k,
+                "tenant_id": tenant_id,
+                "user_department": user_department,
+                "clearance_level": clearance_level,
+            }
+            if clean_hyde and idx == 0 and search_accepts_hyde:
+                dense_kwargs["hyde_query"] = clean_hyde
+                dense_kwargs["hyde_alpha"] = hyde_alpha
+            dense_tasks.append(_run_dense(dense_kwargs))
+
+            if use_bm25:
+                bm25_tasks.append(
+                    asyncio.to_thread(
+                        self.bm25_retriever.search,
+                        query=q,
+                        top_k=candidate_k,
+                        tenant_id=tenant_id,
+                        user_department=user_department,
+                        clearance_level=clearance_level,
+                    )
+                )
+
+        hyde_bm25_task: Optional[Awaitable[List[Document]]] = None
+        if clean_hyde and use_bm25:
+            hyde_bm25_task = asyncio.to_thread(
+                self.bm25_retriever.search,
+                query=clean_hyde,
+                top_k=candidate_k,
+                tenant_id=tenant_id,
+                user_department=user_department,
+                clearance_level=clearance_level,
+            )
+
+        dynamic_hyde_task: Optional[Awaitable[Optional[str]]] = None
+        if clean_hyde is None and use_hyde and hyde_generator_fn is not None:
+            dynamic_hyde_task = hyde_generator_fn()
+
+        # Execute Dense || BM25 || (optional HyDE) concurrently
+        gather_coros: List[Awaitable[Any]] = [*dense_tasks, *bm25_tasks]
+        if hyde_bm25_task is not None:
+            gather_coros.append(hyde_bm25_task)
+        if dynamic_hyde_task is not None:
+            gather_coros.append(dynamic_hyde_task)
+
+        gathered = await asyncio.gather(*gather_coros)
+        n_dense = len(dense_tasks)
+        n_bm25 = len(bm25_tasks)
+        all_dense_results: List[List[Document]] = list(gathered[:n_dense])
+        all_bm25_results: List[List[Document]] = list(gathered[n_dense : n_dense + n_bm25])
+        cursor = n_dense + n_bm25
+        hyde_bm25_docs: List[Document] = []
+        if hyde_bm25_task is not None:
+            hyde_bm25_docs = list(gathered[cursor] or [])
+            cursor += 1
+        if dynamic_hyde_task is not None:
+            generated_hyde = gathered[cursor]
+            if isinstance(generated_hyde, str) and generated_hyde.strip():
+                clean_hyde = generated_hyde.strip()
+                aux_tasks: List[Awaitable[List[Document]]] = []
+                if search_accepts_hyde:
+                    aux_tasks.append(
+                        _run_dense(
+                            {
+                                "query": query,
+                                "top_k": candidate_k,
+                                "tenant_id": tenant_id,
+                                "user_department": user_department,
+                                "clearance_level": clearance_level,
+                                "hyde_query": clean_hyde,
+                                "hyde_alpha": hyde_alpha,
+                            }
+                        )
+                    )
+                if use_bm25:
+                    aux_tasks.append(
+                        asyncio.to_thread(
+                            self.bm25_retriever.search,
+                            query=clean_hyde,
+                            top_k=candidate_k,
+                            tenant_id=tenant_id,
+                            user_department=user_department,
+                            clearance_level=clearance_level,
+                        )
+                    )
+                if aux_tasks:
+                    aux_res = await asyncio.gather(*aux_tasks)
+                    aux_idx = 0
+                    if search_accepts_hyde:
+                        all_dense_results.append(list(aux_res[aux_idx]))
+                        aux_idx += 1
+                    if use_bm25:
+                        hyde_bm25_docs = list(aux_res[aux_idx] or [])
+
+        combined_lists = all_dense_results + all_bm25_results
+        list_weights: List[float] = [1.0] * len(combined_lists)
+        if hyde_bm25_docs:
+            combined_lists.append(hyde_bm25_docs)
+            list_weights.append(0.5)
+
+        fused_results = reciprocal_rank_fusion(combined_lists, k=60, weights=list_weights)
+
+        if category_filter:
+            cat_matched = [
+                doc for doc in fused_results
+                if doc.metadata.get("category", "").upper() == category_filter.upper()
+            ]
+            if cat_matched:
+                fused_results = cat_matched
+
+        has_parent_chunks = any(
+            bool(getattr(d, "metadata", {}).get("parent_id")) for d in fused_results
+        )
+        expand_pool = has_parent_chunks and use_parent_coalesce
+        rerank_top_k = (
+            max(effective_top_k * 3, effective_top_k + 4)
+            if expand_pool
+            else effective_top_k
+        )
+        if use_rerank:
+            rerank_pool = (
+                fused_results[: max(rerank_top_k + 8, 20)]
+                if expand_pool
+                else fused_results
+            )
+            reranker = Reranker()
+            rerank_fn = reranker.arerank if hasattr(reranker, "arerank") else reranker.rerank
+            rerank_kwargs: Dict[str, Any] = {
+                "query": query,
+                "docs": rerank_pool,
+                "top_k": rerank_top_k,
+                "min_score": effective_min_score,
+                "relative_threshold": 0.60,
+                "primary_domain": category_filter or primary_domain,
+            }
+            try:
+                sig_params = inspect.signature(rerank_fn).parameters
+                accepts_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values())
+                if not category_filter and domains and (accepts_var_kw or "domains" in sig_params):
+                    rerank_kwargs["domains"] = domains
+                if not category_filter and domain_weights and (accepts_var_kw or "domain_weights" in sig_params):
+                    rerank_kwargs["domain_weights"] = domain_weights
+                if len(target_queries) > 1 and (accepts_var_kw or "sub_queries" in sig_params):
+                    rerank_kwargs["sub_queries"] = target_queries
+                if clean_hyde and (accepts_var_kw or "hyde_text" in sig_params):
+                    rerank_kwargs["hyde_text"] = clean_hyde
+            except (TypeError, ValueError):
+                pass
+
+            if hasattr(reranker, "arerank"):
+                ranked_children = await reranker.arerank(**rerank_kwargs)
+            else:
+                ranked_children = await asyncio.to_thread(reranker.rerank, **rerank_kwargs)
+        else:
+            ranked_children = fused_results[:rerank_top_k]
+
+        if use_parent_coalesce:
+            return await asyncio.to_thread(coalesce_parent_chunks, ranked_children, top_k=effective_top_k)
         return ranked_children[:effective_top_k]
 
 

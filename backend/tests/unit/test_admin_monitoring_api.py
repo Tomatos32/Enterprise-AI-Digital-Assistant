@@ -15,8 +15,7 @@ import backend.core.knowledge_ledger as ledger_module
 import backend.core.runtime_config as runtime_config_module
 from backend.api.v1.chat_ws import ConnectionManager
 from backend.core.config import settings
-from backend.core.llm_gateway import LLMGateway as ShadowLLMGateway
-from backend.core.llm_infra import LLMGateway as InfraLLMGateway
+from backend.core.llm import ResilientChatModel, SemanticPromptCache
 from backend.core.metrics import (
     active_websocket_connections,
     clear_cognitive_telemetry,
@@ -27,6 +26,7 @@ from backend.core.metrics import (
     record_cache_hit,
     record_cache_miss,
     record_hyde_event,
+    record_llm_cached_tokens,
     record_llm_tokens,
     record_rewrite_event,
     record_tool_execution,
@@ -164,7 +164,7 @@ async def test_prometheus_ttft_buckets_tokens_cache_and_ws_gauge(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Verifies non-cumulative TTFT 5-bucket deltas, token counters, LLMGateway cache hits, and WS gauge."""
+    """Verifies non-cumulative TTFT 5-bucket deltas, token/cached_tokens counters, SemanticPromptCache, and WS gauge."""
 
     async def _redis_down() -> bool:
         return False
@@ -177,6 +177,7 @@ async def test_prometheus_ttft_buckets_tokens_cache_and_ws_gauge(
     base_buckets = {b["bucket"]: b["count"] for b in baseline["ttft"]["buckets"]}
     base_in_tokens = baseline["tokens"]["input_tokens"]
     base_out_tokens = baseline["tokens"]["output_tokens"]
+    base_cached_tokens = baseline["tokens"]["cached_tokens"]
     base_hits = baseline["prompt_cache"]["hits"]
     base_misses = baseline["prompt_cache"]["misses"]
 
@@ -184,32 +185,53 @@ async def test_prometheus_ttft_buckets_tokens_cache_and_ws_gauge(
     for sample_sec in (0.04, 0.18, 0.35, 0.90, 2.20):
         record_ttft(sample_sec)
 
-    # 2. Emit direct LLM tokens + run ShadowLLMGateway cache miss -> hit + InfraLLMGateway token/cache tracking
+    # 2. Emit direct LLM tokens + KV cached_tokens + run ResilientChatModel SemanticPromptCache miss -> hit
     record_llm_tokens("qwen3.5:2b", "input", 240)
     record_llm_tokens("qwen3.5:2b", "output", 110)
+    record_llm_cached_tokens("qwen3.5:2b", 180)
 
-    gateway = ShadowLLMGateway(primary_model="gateway-test-model", enable_cache=True)
+    class _InMemoryRedis:
+        def __init__(self) -> None:
+            self.store: Dict[str, str] = {}
 
-    async def _dummy_caller(model: str, prompt: str, system_prompt: str | None = None) -> str:
-        return f"OK from {model}: {prompt}"
+        async def get(self, key: str) -> str | None:
+            return self.store.get(key)
 
-    miss_res = await gateway.invoke(prompt="差旅报销标准是什么", llm_caller=_dummy_caller)
-    hit_res = await gateway.invoke(prompt="差旅报销标准是什么", llm_caller=_dummy_caller)
-    assert miss_res.cached is False
-    assert hit_res.cached is True
+        async def set(self, key: str, value: str, ex: int | None = None) -> bool:
+            self.store[key] = value
+            return True
 
-    infra_gw = InfraLLMGateway(primary_model_name="infra-primary-v1", fallback_model_name="infra-backup-v1")
+    from langchain_core.language_models.chat_models import BaseChatModel
+    from langchain_core.messages import AIMessage
+    from langchain_core.outputs import ChatGeneration, ChatResult
 
-    async def _no_redis() -> None:
-        return None
+    class _StubRemoteModel(BaseChatModel):
+        model_name: str = "gateway-test-model"
+        calls: int = 0
 
-    monkeypatch.setattr(infra_gw, "_get_redis", _no_redis)
+        @property
+        def _llm_type(self) -> str:
+            return "stub_remote"
 
-    async def _infra_primary(prompt: str) -> str:
-        return f"Infra reply for {prompt}"
+        def _generate(self, messages: Any, stop: Any = None, run_manager: Any = None, **kwargs: Any) -> ChatResult:
+            self.calls += 1
+            return ChatResult(generations=[ChatGeneration(message=AIMessage(content=f"OK from {self.model_name}"))])
 
-    infra_res = await infra_gw.generate_response("报销审批需要哪些材料", primary_func=_infra_primary, use_cache=False)
-    assert infra_res["model_used"] == "infra-primary-v1"
+        async def _agenerate(self, messages: Any, stop: Any = None, run_manager: Any = None, **kwargs: Any) -> ChatResult:
+            self.calls += 1
+            return ChatResult(generations=[ChatGeneration(message=AIMessage(content=f"OK from {self.model_name}"))])
+
+    stub_remote = _StubRemoteModel()
+    cached_llm = ResilientChatModel(
+        primary_model=stub_remote,
+        prompt_cache=SemanticPromptCache(redis_client=_InMemoryRedis(), enabled=True),
+    )
+
+    miss_res = await cached_llm.ainvoke([HumanMessage(content="差旅报销标准是什么")])
+    hit_res = await cached_llm.ainvoke([HumanMessage(content="差旅报销标准是什么")])
+    assert stub_remote.calls == 1
+    assert not miss_res.response_metadata.get("cached")
+    assert hit_res.response_metadata.get("cached") is True
 
     # 3. Also verify generate_node token telemetry emission under offline fallback
     runtime_config_module.update_runtime_config(
@@ -246,14 +268,20 @@ async def test_prometheus_ttft_buckets_tokens_cache_and_ws_gauge(
     for label in ("<= 100ms", "100ms - 250ms", "250ms - 500ms", "500ms - 1.5s", "> 1.5s"):
         assert after_buckets[label] == base_buckets[label] + 1
 
-    # Token & cache check
+    # Token, cached_tokens & cache check
     assert after["tokens"]["input_tokens"] > base_in_tokens + 240
     assert after["tokens"]["output_tokens"] > base_out_tokens + 110
+    assert after["tokens"]["cached_tokens"] == base_cached_tokens + 180
+    assert after["tokens"]["prefix_cache_hit_rate_percent"] > 0.0
     assert after["tokens"]["total_tokens"] == after["tokens"]["input_tokens"] + after["tokens"]["output_tokens"]
-    assert any(m["model"] == "qwen3.5:2b" for m in after["tokens"]["by_model"])
+    qwen_entry = next((m for m in after["tokens"]["by_model"] if m["model"] == "qwen3.5:2b"), None)
+    assert qwen_entry is not None
+    assert qwen_entry["cached_tokens"] >= 180
 
     assert after["prompt_cache"]["misses"] == base_misses + 1
     assert after["prompt_cache"]["hits"] == base_hits + 1
+    assert after["prompt_cache"]["cached_tokens"] == after["tokens"]["cached_tokens"]
+    assert after["prompt_cache"]["prefix_cache_rate_percent"] == after["tokens"]["prefix_cache_hit_rate_percent"]
     assert after["active_websocket_connections"] == 1
 
     # Explicit cache helpers sanity

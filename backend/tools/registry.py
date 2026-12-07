@@ -3,6 +3,7 @@
 import asyncio
 import inspect
 import json
+import math
 import re
 import time
 from typing import Any, Callable, Dict, List, Optional, Type
@@ -100,6 +101,58 @@ class SearchKnowledgeBaseArgs(BaseModel):
     category: Optional[str] = Field(default=None, description="可选规章分类过滤")
 
 
+class GrantSystemPermissionArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    system_name: str = Field(..., min_length=1, max_length=100, description="目标企业系统名称")
+    permission_level: str = Field(..., min_length=1, description="权限等级 (read / write / admin)")
+    reason: str = Field(..., min_length=1, max_length=300, description="权限申请业务事由说明")
+    duration_days: int = Field(default=30, ge=1, le=365, description="权限有效期天数 (1-365 天)")
+    user_id: Optional[str] = Field(default=None, description="申请人账号或工号")
+
+    @field_validator("permission_level")
+    @classmethod
+    def _validate_permission_level(cls, v: str) -> str:
+        alias_map = {
+            "read": "read",
+            "readonly": "read",
+            "ro": "read",
+            "只读": "read",
+            "查看": "read",
+            "write": "write",
+            "rw": "write",
+            "readwrite": "write",
+            "读写": "write",
+            "编辑": "write",
+            "修改": "write",
+            "admin": "admin",
+            "administrator": "admin",
+            "管理员": "admin",
+            "管理": "admin",
+        }
+        norm = alias_map.get(str(v).strip().lower())
+        if norm is None:
+            raise ValueError("permission_level 必须为 read、write 或 admin 之一")
+        return norm
+
+
+class SubmitReimbursementArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    category: str = Field(..., min_length=1, max_length=80, description="报销费用类别")
+    amount: float = Field(..., gt=0, description="报销总金额 (单位: 元 RMB，必须大于 0)")
+    reason: str = Field(..., min_length=1, max_length=300, description="报销业务事由说明")
+    expense_date: Optional[str] = Field(default=None, max_length=40, description="费用发生日期")
+    receipt_no: Optional[str] = Field(default=None, max_length=64, description="电子发票或票据编号")
+    user_id: Optional[str] = Field(default=None, description="申请人账号或工号")
+
+    @field_validator("amount")
+    @classmethod
+    def _validate_amount(cls, v: float) -> float:
+        val = float(v)
+        if not math.isfinite(val) or val <= 0:
+            raise ValueError("amount 必须为大于 0 的有限数值")
+        return round(val, 2)
+
+
 DEFAULT_TOOL_ARGS_SCHEMAS: Dict[str, Type[BaseModel]] = {
     "query_employee": QueryEmployeeArgs,
     "query_inventory": QueryInventoryArgs,
@@ -107,6 +160,8 @@ DEFAULT_TOOL_ARGS_SCHEMAS: Dict[str, Type[BaseModel]] = {
     "create_purchase": CreatePurchaseArgs,
     "send_email": SendEmailArgs,
     "search_knowledge_base": SearchKnowledgeBaseArgs,
+    "grant_system_permission": GrantSystemPermissionArgs,
+    "submit_reimbursement": SubmitReimbursementArgs,
 }
 
 
@@ -194,6 +249,7 @@ class ToolRegistry:
         description: Optional[str] = None,
         parameters: Optional[Dict[str, Any]] = None,
         args_schema: Optional[Type[BaseModel]] = None,
+        async_func: Optional[Callable] = None,
     ):
         """
         Registers a tool function into the registry.
@@ -214,6 +270,7 @@ class ToolRegistry:
 
             self._tools[tool_name] = {
                 "func": fn,
+                "async_func": async_func,
                 "name": tool_name,
                 "description": docstring,
                 "parameters": param_schema,
@@ -269,10 +326,12 @@ class ToolRegistry:
 
     def get_openai_tools(self) -> List[Dict[str, Any]]:
         """
-        Exports registered tools in standard OpenAI / Qwen function calling format.
+        Exports registered tools in standard OpenAI / Qwen function calling format
+        (deterministically sorted by tool_name for Prefix Cache byte-stability).
         """
         tools_list = []
-        for tool_name, info in self._tools.items():
+        for tool_name in sorted(self._tools.keys()):
+            info = self._tools[tool_name]
             tools_list.append({
                 "type": "function",
                 "function": {
@@ -327,7 +386,20 @@ class ToolRegistry:
         """Builds a concise, sanitized summary string from a tool result."""
         if isinstance(result, dict):
             parts = []
-            for key in ("status", "ticket_id", "purchase_id", "approval_status", "message_id", "count", "priority"):
+            for key in (
+                "status",
+                "ticket_id",
+                "approval_id",
+                "purchase_id",
+                "approval_status",
+                "message_id",
+                "system_name",
+                "permission_level",
+                "amount",
+                "category",
+                "count",
+                "priority",
+            ):
                 if key in result and result[key] is not None:
                     parts.append(f"{key}={result[key]}")
             if not parts:
@@ -352,13 +424,17 @@ class ToolRegistry:
             )
             raise ValueError(f"Tool '{name}' is not registered in ToolRegistry.")
 
-        fn = self._tools[name]["func"]
+        tool_entry = self._tools[name]
+        fn = tool_entry["func"]
+        async_fn = tool_entry.get("async_func")
         try:
             validated_args = self.validate_and_repair_args(name, args)
-            if asyncio.iscoroutinefunction(fn):
+            if callable(async_fn):
+                result = await async_fn(**validated_args)
+            elif asyncio.iscoroutinefunction(fn):
                 result = await fn(**validated_args)
             else:
-                result = fn(**validated_args)
+                result = await asyncio.to_thread(fn, **validated_args)
 
             elapsed = time.perf_counter() - started
             logical_status = "success"
@@ -394,6 +470,7 @@ def register_tool(
     description: Optional[str] = None,
     parameters: Optional[Dict[str, Any]] = None,
     args_schema: Optional[Type[BaseModel]] = None,
+    async_func: Optional[Callable] = None,
 ):
     """Global decorator for registering tool functions."""
     return registry.register(
@@ -402,4 +479,5 @@ def register_tool(
         description=description,
         parameters=parameters,
         args_schema=args_schema,
+        async_func=async_func,
     )

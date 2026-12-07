@@ -264,3 +264,59 @@ def test_init_db_fails_loudly_without_sqlite_fallback(monkeypatch: pytest.Monkey
     )
     exit_code = init_db.main(["--verify"])
     assert exit_code == 1
+
+
+def test_user_auth_columns_alembic_0003_and_idempotent_backfill(tmp_path: Path):
+    """Verify Alembic 20261206_0003 upgrade/downgrade and idempotent backfill of legacy users."""
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import inspect as sa_inspect, text
+    from backend.db.seed import seed_demo_users
+
+    db_file = tmp_path / "alembic_0003.db"
+    db_url = f"sqlite:///{db_file.as_posix()}"
+    repo_root = Path(__file__).resolve().parents[3]
+    cfg = Config(str(repo_root / "alembic.ini"))
+    cfg.set_main_option("sqlalchemy.url", db_url)
+
+    command.upgrade(cfg, "20261206_0002")
+    eng = create_engine(db_url, connect_args={"check_same_thread": False})
+    try:
+        # Insert a pre-0003 user row without auth columns
+        with eng.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO users (employee_id, name, department, title, rank, email, status, join_date) "
+                    "VALUES ('EMP-1001', '张伟', 'IT运维部', '资深运维工程师', 'P6', 'zhangwei@company.com', 'Active', '2022-03-15')"
+                )
+            )
+
+        command.upgrade(cfg, "head")
+        inspector = sa_inspect(eng)
+        user_cols = {c["name"] for c in inspector.get_columns("users")}
+        assert {"username", "hashed_password", "role", "role_label", "department_code"}.issubset(user_cols)
+        user_indexes = {ix["name"]: ix for ix in inspector.get_indexes("users")}
+        assert "ix_users_username" in user_indexes
+        assert user_indexes["ix_users_username"]["unique"]
+
+        Sess = sessionmaker(autocommit=False, autoflush=False, bind=eng)
+        with Sess() as db:
+            changed_first = seed_demo_users(db)
+            assert changed_first == 10
+            changed_second = seed_demo_users(db)
+            assert changed_second == 0
+            assert db.query(User).count() == 10
+            emp_1001 = db.query(User).filter(User.employee_id == "EMP-1001").first()
+            assert emp_1001 is not None and emp_1001.username == "mgr_it" and emp_1001.hashed_password
+            emp_1003 = db.query(User).filter(User.employee_id == "EMP-1003").first()
+            assert emp_1003 is not None and emp_1003.username is None
+
+        command.downgrade(cfg, "20261206_0002")
+        cols_after_down = {c["name"] for c in sa_inspect(eng).get_columns("users")}
+        assert "username" not in cols_after_down
+        command.upgrade(cfg, "head")
+        cols_after_reup = {c["name"] for c in sa_inspect(eng).get_columns("users")}
+        assert {"username", "hashed_password", "role", "role_label", "department_code"}.issubset(cols_after_reup)
+    finally:
+        eng.dispose()
+

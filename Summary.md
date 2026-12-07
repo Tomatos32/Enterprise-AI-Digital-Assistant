@@ -2,8 +2,8 @@
 
 > **文档用途**：面向新对话窗口的一键式上下文承接与工程交接档案  
 > **基准分支**：`feat/frontend-modernization-copilot`  
-> **当前日期**：2026-12-06  
-> **当前工程模式**：**PRODUCTION HARDENING MODE**（`Sprint R-05 ~ R-07`、`Sprint P-01` 与 `Sprint P-02 / Issue-0072` 已闭环）  
+> **当前日期**：2026-12-07  
+> **当前工程模式**：**PRODUCTION HARDENING MODE**（`Sprint R-05 ~ R-07`、`Sprint P-01 ~ P-02` 与 `Sprint P-03 / Issue-0075` 已闭环）  
 > **关联权威文档**：[AGENTS.md](file:///g:/LLM_Learning/product/AGENTS.md) · [docs/PROJECT_PROGRESS.md](file:///g:/LLM_Learning/product/docs/PROJECT_PROGRESS.md) · [docs/FRONTEND_PROGRESS.md](file:///g:/LLM_Learning/product/docs/FRONTEND_PROGRESS.md) · [docs/MOCK_INVENTORY.md](file:///g:/LLM_Learning/product/docs/MOCK_INVENTORY.md) · [docs/plans/sprint-active.md](file:///g:/LLM_Learning/product/docs/plans/sprint-active.md)
 
 ---
@@ -19,7 +19,8 @@
 | **认知意图路由与语境改写 (Sprint R-06)** | `Issue-0060` ~ `Issue-0063` 全量闭环：三层混合认知路由、三段式多轮改写与跨领域软加权检索、双层混合语义槽位提取与全站中性单色重塑、黄金评测与对抗矩阵、认知策略热配置与 `telemetry.cognitive` 诊断联动、历史遗留测试清零 (`Issue-0063` Score: 95/100 `APPROVED`) | `[DONE] 100%` |
 | **HyDE 检索增强、LLM-First 融合认知与六部门闭环工单 (Sprint R-07)** | `Issue-0064` `[DONE]` + `Issue-0065` `[DONE]` + `Issue-0066` `[DONE]` + `Issue-0067` `[DONE]`：`Issue-0064` 完成 `docs/HYDE_DESIGN.md`、`hyde.py` 瞬态 HyDE 向量/BM25/Rerank 融合与模糊报障加固；`Issue-0065` 新建 `kb_catalog.py` 动态目录摘要与单次融合通道及 `5.0s` 超时遥测联动；`Issue-0066` 重构 `ChatContainer.vue`/`ChatInput.vue`/`ChatView.vue` 为无边框通栏 `--bg-main` 画布并完成 `kb_catalog.py` H1-H3 可见性、口语 `FILLER_PREFIX_RE` 与 `retriever.py` 二元组/章节标题匹配；`Issue-0067` 新建 `departments.py`（6 大规范部门与 8 类工单）与 `/api/v1/tickets` 闭环工作流，扩展 `rbac.py`/`auth.py` 至 9 演示账号并透传 `department_code`，升级 `Ticket`/`Approval` 表列并接入 `/api/v1/approval/mine` 与前端 `/tickets` 工单协同中心（`ticketStore.js` + `TicketCenterView.vue` + 9 账号分组切换）并强化 6 部门路由抽槽与 `state.user_id` 防伪造护栏 (`Score: 100/100 APPROVED`) | `[DONE] 100%` |
 | **生产级 MySQL 8.4 迁库与真实 RAG 基座 (Sprint P-01)** | `Issue-0068` `[DONE]` + `Issue-0069` `[DONE]` + `Issue-0070` `[DONE]` + `Issue-0071` `[DONE]`：`Issue-0068` 完成本机 MySQL 8.4 (`enterprise_ai` / `utf8mb4`) 迁库、Alembic (`20261203_0001`) 与 8 表外键索引 (`95/100 APPROVED`)；`Issue-0069` 落地真实 `fastembed` (`BAAI/bge-small-zh-v1.5`, 512-d ONNX) 与 OpenAI/SiliconFlow Embedding（消除非测试态 SHA-256 静默降级）、`ensure_collection_aligned()` Qdrant 动态维度重建、双模 `BAAI/bge-reranker-v2-m3`（SiliconFlow `/v1/rerank` + 本地 CUDA FP16/ONNX 共存与 Failover、`rerank_*` 热配置与密钥掩码）、`generate_node` 工程层硬拒答与 `chat_ws` 真实 `{source_file}::{section_path}::{chunk_id}` 引用追踪 (`100/100 APPROVED`)；`Issue-0070` 落地 `pdfplumber`/`pymupdf` PDF 真实表格与 `python-docx` DOCX 解析、`parent_child_v1` 分层切片（256-token Child / 1024-token Parent + 超大表格保留表头）、`coalesce_parent_chunks()` Child 重排与 Parent 回填、版本感知重建与跨进程 BM25/Qdrant 同步及 `AdminTasksView.vue` `.docx` 支持 (`100/100 APPROVED`)；`Issue-0071` 新增 `HybridRetriever.retrieve()` 4 项消融开关与 `get_eval_judge_llm()`，重写 `benchmark/eval_ragas.py`（移除静态自测与保底常数，接入真实检索+`generate_node`、0/1 原子声明 Rubric 与 Qdrant 锁守卫），落地 100 题 Golden Dataset `v2.0.0` 并实测 4 组消融（G4 `Faithfulness=0.9567`、`Recall@5=0.9437`、`RefusalAcc=0.9400`、`95/100 APPROVED`） | `[DONE] 100%` |
-| **环状 ReAct Agent、校验自愈与限次重检 (Sprint P-02)** | `Issue-0072` `[DONE]`（`Issue-0073`、`Issue-0074` 待排期）：`Issue-0072` 保留简单意图快速通道并落地 `agent <-> tool` 环状 ReAct 引擎（`agent_node.py` + `llm.bind_tools()` across `LocalEnterpriseChatModel`/`NativeOllamaChatModel`/`ResilientChatModel` + `get_agent_llm()`），实现 `tool_node.py` `asyncio.gather` 并发执行、`json-repair` + 6 工具 Pydantic v2 `args_schema` Exception Grounding 自愈（`<=2` 次）、规范化 `(tool_name, args)` MD5 重复调用熔断、`AGENT_MAX_STEPS=6` / `AGENT_MAX_TOKEN_BUDGET=12000` 硬上限、强绑定登录态 `state_uid` 与 >5,000 RMB 审批升级；落地 `retrieve -> retrieve` 最多 1 次扩写重检环（仍低分走 `Issue-0069` 硬拒答）与 `chat_ws.py` `agent`/`internal_agent` 流式隔离；将 `slot_extractor.py` 从 `2,097` 行精简至 `512` 行（`-75.58%`）并接入 `User`/`Inventory` DB 实体校验（`513 passed, 0 failed`、`100/100 APPROVED`） | `[IN PROGRESS] 1/3` |
+| **环状 ReAct、持久化 Checkpointer 与上下文工程 (Sprint P-02)** | `Issue-0072` `[DONE]` + `Issue-0073` `[DONE]` + `Issue-0074` `[DONE]`：`Issue-0072` 落地 `agent <-> tool` 环状 ReAct、`json-repair` + Pydantic 自愈、MD5 熔断、`retrieve -> retrieve` 限次重检及 `slot_extractor.py` 瘦身 (`100/100 APPROVED`)；`Issue-0073` 落地 `SQLAlchemyCheckpointSaver`（MySQL 8.4 三表 `20261206_0002` + 可选 Redis L1 缓存 + `aget_state`/`Command(resume=...)` 跨重启 HITL 恢复）、Loop 级 `http_pool` (`trust_env=False`) 与 `resilience` 信号量/抖动退避/多 Provider Failover、`vector_store` `_QDRANT_CLIENT_LOCK` 与 `AsyncQdrantClient`、`HybridRetriever.aretrieve()` (`Dense \|\| BM25 \|\| HyDE`)、6 项护栏短查询旁路及异步工具/适配器卸载 (`95/100 APPROVED`)；`Issue-0074` 落地 `context_window.py` Static-First Prefix Cache 物理布局、字母序 Tool Schemas、`tiktoken` `AtomicTurnFrame` 原子窗口与工具裁剪、非阻塞 `asummarize_overflow_frames` (`internal_summarizer` 流隔离)、`extract_token_usage` + `llm_cached_tokens_total` 与 `/admin/monitoring/overview` 观测，并将 Redis `SemanticPromptCache` 并入 `llm.py`，清理删除 `llm_infra.py`/`llm_gateway.py`/`test_ab_testing.py`（`529 passed, 0 failed`、`100/100 APPROVED`） | `[DONE] 100% (3/3)` |
+| **工单真库联动、孤儿减负、白盒 Trace 与容器交付 (Sprint P-03)** | `Issue-0075` `[DONE]`（`Issue-0076 ~ Issue-0078` `[TODO]`）：`Issue-0075` 扩展 `users` 5 个认证列（Alembic `20261206_0003` + 幂等 `seed_demo_users()` 10 用户）并清除 `MOCK_USERS_DB`；清除 `saga_orchestrator.py` `EnterpriseSystemState`/`mock_enterprise_systems` 落地真实 MySQL Saga（库存原子扣减、目录外物品平滑跳过、`Ticket`+`workflow_logs`/`Purchase`/`Approval` 外键联动及 LIFO 逆序补偿）；新增真实写库工具 `grant_system_permission` 与 `submit_reimbursement`（`ToolRegistry` 6 -> 8 工具）并物理移除 `swarm_router.py`/`graph/subgraphs/*`/`test_swarm_collaboration.py`（`537 passed, 0 failed`、`100/100 APPROVED`） | `[IN PROGRESS] 25% (1/4)` |
 | **Day-2 SRE 运维任务** | `Ops-0001`、`Ops-0002` 已归档；`Ops-0003` ~ `Ops-0005`（指标告警调优、影子流量切流、脱敏红蓝审计）保留待排期 | `[PENDING]` |
 | **明确剔除与暂缓搁置范围** | `[EXCLUDED]` 4 级安全密级前端切换与密级权限过滤开发；`[DEFERRED]` `/workflows`（Dify/N8N 编排页）与 `/eval`（DPO 标注导出台），对应后端路由继续保留可用 | `[SCOPE LOCKED]` |
 
@@ -27,22 +28,22 @@
 
 ## 二、当前实测技术基线与工作区状态 (Verified Baseline)
 
-### 2.1 运行环境与核心验收数据（2026-12-06 实测 · `Issue-0072` 闭环基线）
+### 2.1 运行环境与核心验收数据（2026-12-07 实测 · `Issue-0075` 闭环基线）
 - **Python 虚拟环境**：`backend/.venv/Scripts/python.exe`（严禁使用全局 Python）。
 - **静态检查与类型**：
   - `backend/.venv/Scripts/python.exe -m ruff check backend/ benchmark/`：`All checks passed!`（`0` 错误）。
-  - `mypy`：`Issue-0072` 涉及的 `13` 个修改/新增 `.py` 源文件（`--follow-imports=skip`）及全仓增量（`--follow-imports=silent`）均为 `0` 新增错误。
-- **前端生产构建**：`Issue-0072` 为纯后端编排升级（`0` 前端改动）；`verify_frontend_dejargon.py` 扫描 `52` 源文件 `0` 术语/`0` Emoji 违规；最新构建基线维持 `npm run build` (`7,925` modules transformed，`0` 错误)。
+  - `mypy`：`Issue-0075` `scope.md` 中 `68` 个修改/新增 `.py` 源文件（`--follow-imports=skip`）`0` 错误（`Success: no issues found in 68 source files`），全仓增量 `0` 新增错误。
+- **前端生产构建**：`Issue-0075` 为纯后端/基准测试治理升级（`0` 前端改动）；`verify_frontend_dejargon.py` 扫描 `52` 源文件 `0` 术语/`0` Emoji 违规；最新构建基线维持 `npm run build` (`7,925` modules transformed，`0` 错误，`built in 8.49s`)。
 - **自动化测试、评测与审查基线**：
-  - 全仓 `backend/.venv/Scripts/python.exe -m pytest backend/tests/ -q --tb=line --no-header`：**`513 passed, 0 failed`**（`499` 基线 + `14` 项 `Issue-0072` 新增单测，100% PASS，零回归）。
+  - 全仓 `backend/.venv/Scripts/python.exe -m pytest backend/tests/ -q --tb=line --no-header`（58 个测试文件）：**`537 passed, 0 failed`**（20 个定向套件 `246 passed`，100% PASS，零回归）。
   - 4 组消融实测基线（`Issue-0071` · `benchmark/test-dataset.json` `v2.0.0` 100 题 × 4 组）：G4 (`full_system`) `Faithfulness=0.9567`、`Recall@5=0.9437`、`MRR@5=0.9437`、`Hits@5=0.9625`、`Answer Relevancy=0.8053`、`Refusal Accuracy=0.9400`、`passed_gate=True`。
-  - Wave 4 Reviewer 11 维审查：**`100/100 APPROVED`**（`0 Critical`、`0 Warning`）；`PROTECTED_COUNT=0`；`GET /api/v1/health` 3 次探活 `[200, 200, 200]`。
+  - Wave 4 Reviewer 11 维审查：**`100/100 APPROVED`**（`0 Critical`、`0 Warning`、`3 Info`）；`PROTECTED_COUNT=0`；`0` 运行时残留引用（`EnterpriseSystemState`/`mock_enterprise_systems`/`MOCK_USERS_DB`/`swarm_router`/`graph.subgraphs`/`handoff_to_agent`）；In-process `/api/v1/health` 3 次探活 `[200, 200, 200]`。
 - **数据库与迁移基线**：
-  - MySQL 8.4 (`MySQL84` 本地服务)：`MYSQL_HEALTH=True`、`alembic current = 20261203_0001 (head)`、`alembic check` 零漂移，8 张 ORM 表 `InnoDB / utf8mb4_unicode_ci` 全表读写通过（`Issue-0072` 无 ORM 改动）。
+  - MySQL 8.4 (`MySQL84` 本地服务)：`MYSQL_HEALTH=True`、`alembic current = 20261206_0003 (head)`、`alembic check` 零漂移，`11` 张 ORM 表（8 业务表 + 3 Checkpointer 表，`InnoDB / utf8mb4_unicode_ci`）+ `alembic_version`（共 `12` 张物理表），`users` 表实测 `10` 行（`9` 认证账号 + `EMP-1003` 目录专属用户），`init_db.py --verify` 全表校验通过。
 - **API 契约与向量库状态**：
-  - `docs/generated/openapi-spec.json`：`43` 条路径，`IN_SYNC=True`（SHA-256 `24dc8183b74f1123ff71e70f287c76f4811c4ee44a0df45eb21fbd8e65ba6ca2`）。
+  - `docs/generated/openapi-spec.json`：`43` 条路径（Wave 5 已刷新同步）。
   - Qdrant (`get_qdrant_info()`)：`status="healthy"`，`client_mode="local_storage"`，`storage_location="backend/data/qdrant_storage"`，`collection_name="enterprise_knowledge"`，`points_count=82`（`dimension_aligned=True`），`vector_size=1024`，`chunking_version="parent_child_v1"`，`embedding_engine="siliconflow:BAAI/bge-m3:1024"`。
-- **RBAC 演示账号（`backend/core/rbac.py`，9 账号六大制度域矩阵）**：
+- **RBAC 演示账号（MySQL `users` 表持久化 + `backend/db/seed.py` 幂等种子 + `backend/core/rbac.py`，9 账号六大制度域矩阵）**：
   - 普通员工：`employee` / `emp123`（林小晴 · 人力资源部 `HR`）、`emp_rd` / `emp123`（李娜 · 研发部 `RD`）-> `/`、`/tickets`、`/knowledge`、外观偏好弹窗。
   - 六大制度域部门主管（统一演示口令 `manager123`）：`mgr_it`（张伟 · IT运维部 `IT`）、`mgr_hr`（赵敏 · 行政人事部 `HR`）、`manager`（陈志远 · 采购管理部 `PROCUREMENT`）、`mgr_finance`（陈明 · 财务部 `FINANCE`）、`mgr_security`（陆沉 · 信息安全与合规部 `SECURITY`）、`mgr_cs`（苏晴 · 客户服务部 `CS`）-> 增加 `/tickets` 本部门闭环审批处理与 `/approvals` 审批工作台。
   - 系统管理员：`admin` / `admin123`（周明辉 · IT 系统管理部 `IT`）-> 全部门 `/tickets`、`/approvals` 及 `/admin/settings`、`/admin/tasks`、`/admin/monitoring`。

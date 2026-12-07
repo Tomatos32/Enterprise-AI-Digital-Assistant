@@ -23,3 +23,4 @@ class AgentState(TypedDict, total=False):
     tool_call_hashes: list[str]
     tool_retry_count: int
     retrieval_retry_count: int
+    conversation_summary: str

@@ -1,8 +1,10 @@
 """Mock Implementation for Enterprise System Adapters."""
 
 import random
+import sys
 from datetime import datetime
 from typing import Optional, Dict, Any, List
+import uuid
 
 from backend.adapters.base import (
     BaseHRAdapter,
@@ -17,13 +19,24 @@ from backend.core.departments import (
     get_ticket_type_meta,
     resolve_ticket_creation_fields,
 )
-from backend.core.rbac import MOCK_USERS_DB
-from backend.db.session import SessionLocal
+from backend.core.saga_orchestrator import find_matching_inventory
+import backend.db.session as db_session
 from backend.models.user import User
 from backend.models.inventory import Inventory
 from backend.models.ticket import Ticket
 from backend.models.purchase import Purchase
-from backend.db.seed import seed_initial_data
+from backend.db.seed import seed_demo_users, seed_initial_data
+
+_ORIGINAL_SESSION_LOCAL = db_session.SessionLocal
+SessionLocal = _ORIGINAL_SESSION_LOCAL
+
+
+def _resolve_session_factory() -> Any:
+    """Honors module-level or db.session SessionLocal monkeypatches."""
+    local_cls = getattr(sys.modules[__name__], "SessionLocal", None)
+    if local_cls is not None and local_cls is not _ORIGINAL_SESSION_LOCAL:
+        return local_cls
+    return db_session.SessionLocal
 
 # In-memory fallbacks
 MOCK_EMPLOYEES_DATA: List[Dict[str, Any]] = [
@@ -111,7 +124,7 @@ class MockHRAdapter(BaseHRAdapter):
 
     def get_employee(self, id_or_name: str, department: Optional[str] = None) -> Dict[str, Any]:
         try:
-            with SessionLocal() as db:
+            with db_session.session_scope(_resolve_session_factory()) as db:
                 seed_initial_data(db)
                 query = db.query(User).filter(
                     (User.employee_id == id_or_name) | (User.name.like(f"%{id_or_name}%"))
@@ -155,7 +168,7 @@ class MockHRAdapter(BaseHRAdapter):
 
     def list_employees(self, department: Optional[str] = None) -> Dict[str, Any]:
         try:
-            with SessionLocal() as db:
+            with db_session.session_scope(_resolve_session_factory()) as db:
                 seed_initial_data(db)
                 query = db.query(User)
                 if department:
@@ -199,7 +212,7 @@ class MockERPAdapter(BaseERPAdapter):
 
     def get_inventory(self, item_name: Optional[str] = None, category: Optional[str] = None) -> Dict[str, Any]:
         try:
-            with SessionLocal() as db:
+            with db_session.session_scope(_resolve_session_factory()) as db:
                 seed_initial_data(db)
                 query = db.query(Inventory)
                 if item_name:
@@ -248,7 +261,10 @@ class MockERPAdapter(BaseERPAdapter):
         quantity: int,
         unit_price: float,
         department: str,
-        reason: str = "办公采购"
+        reason: str = "办公采购",
+        *,
+        ticket_id: Optional[str] = None,
+        applicant_username: Optional[str] = None,
     ) -> Dict[str, Any]:
         if quantity <= 0:
             return {"status": "ERROR", "message": "采购数量必须大于 0"}
@@ -256,9 +272,8 @@ class MockERPAdapter(BaseERPAdapter):
             return {"status": "ERROR", "message": "预估单价必须大于 0"}
 
         total_price = round(quantity * unit_price, 2)
-        po_num = random.randint(1000, 9999)
         today_str = datetime.now().strftime("%Y%m%d")
-        purchase_id = f"PO-{today_str}-{po_num}"
+        purchase_id = f"PO-{today_str}-{random.randint(1000, 9999)}"
 
         if total_price <= 5000:
             approval_status = "AUTO_APPROVED"
@@ -278,9 +293,45 @@ class MockERPAdapter(BaseERPAdapter):
             action_note = "强制启动招投标 (RFP)，评审委员会审查"
 
         try:
-            with SessionLocal() as db:
+            with db_session.session_scope(_resolve_session_factory()) as db:
+                for _ in range(10):
+                    if db.query(Purchase.id).filter(Purchase.purchase_id == purchase_id).first() is None:
+                        break
+                    purchase_id = f"PO-{today_str}-{random.randint(1000, 9999)}"
+                else:
+                    purchase_id = f"PO-{today_str}-{uuid.uuid4().hex[:6].upper()}"
+
+                inv = find_matching_inventory(db, item_name)
+                matched_item_id = inv.item_id if inv is not None else None
+
+                if approval_status == "AUTO_APPROVED" and inv is not None:
+                    updated = (
+                        db.query(Inventory)
+                        .filter(Inventory.item_id == inv.item_id, Inventory.stock >= quantity)
+                        .update(
+                            {Inventory.stock: Inventory.stock - quantity},
+                            synchronize_session=False,
+                        )
+                    )
+                    if updated == 0:
+                        db.rollback()
+                        available = int(
+                            db.query(Inventory.stock).filter(Inventory.item_id == inv.item_id).scalar() or 0
+                        )
+                        return {
+                            "status": "ERROR",
+                            "message": f"库存不足：'{inv.item_name}' 当前可用库存 {available} 件，无法满足采购数量 {quantity} 件",
+                        }
+                    db.flush()
+                    db.refresh(inv)
+                    if inv.stock <= 0:
+                        inv.status = "Out of Stock"
+
                 po_obj = Purchase(
                     purchase_id=purchase_id,
+                    item_id=matched_item_id,
+                    ticket_id=ticket_id,
+                    applicant_username=applicant_username,
                     item_name=item_name,
                     quantity=quantity,
                     unit_price=unit_price,
@@ -290,7 +341,7 @@ class MockERPAdapter(BaseERPAdapter):
                     approval_status=approval_status,
                     approval_node=approval_node,
                     action_note=action_note,
-                    created_at=datetime.utcnow()
+                    created_at=datetime.utcnow(),
                 )
                 db.add(po_obj)
                 db.commit()
@@ -298,6 +349,8 @@ class MockERPAdapter(BaseERPAdapter):
                 return {
                     "status": "SUCCESS",
                     "purchase_id": po_obj.purchase_id,
+                    "item_id": po_obj.item_id,
+                    "ticket_id": po_obj.ticket_id,
                     "item_name": po_obj.item_name,
                     "quantity": po_obj.quantity,
                     "unit_price": po_obj.unit_price,
@@ -307,7 +360,7 @@ class MockERPAdapter(BaseERPAdapter):
                     "approval_status": po_obj.approval_status,
                     "approval_node": po_obj.approval_node,
                     "action_note": po_obj.action_note,
-                    "created_at": po_obj.created_at.strftime("%Y-%m-%d %H:%M:%S")
+                    "created_at": po_obj.created_at.strftime("%Y-%m-%d %H:%M:%S"),
                 }
         except Exception:
             pass
@@ -315,6 +368,7 @@ class MockERPAdapter(BaseERPAdapter):
         return {
             "status": "SUCCESS",
             "purchase_id": purchase_id,
+            "item_id": None,
             "item_name": item_name,
             "quantity": quantity,
             "unit_price": unit_price,
@@ -366,30 +420,45 @@ class MockOAAdapter(BaseOAAdapter):
         clean_username = str(applicant_username or "").strip()
         if clean_username == "u_ws_default" or not clean_username:
             clean_username = ""
-        seed_user = MOCK_USERS_DB.get(clean_username, {}) if clean_username else {}
-        clean_name = str(applicant_name or seed_user.get("display_name") or "").strip() or None
-        clean_dept = str(applicant_department or seed_user.get("department") or "").strip() or None
-        actor_role_obj = seed_user.get("role")
-        actor_role = actor_role_obj.value if actor_role_obj is not None else "employee"
+
+        clean_name = str(applicant_name or "").strip() or None
+        clean_dept = str(applicant_department or "").strip() or None
+        actor_role = "employee"
+        applicant_emp_id: Optional[str] = None
 
         ticket_num = random.randint(1000, 9999)
         today_str = datetime.now().strftime("%Y%m%d")
         ticket_id = f"TICK-{today_str}-{ticket_num}"
         now_utc = datetime.utcnow()
-        workflow_logs = build_initial_workflow_logs(
-            initial_status=initial_status,
-            department_code=dept_code,
-            ticket_type=t_type,
-            actor_username=clean_username or "system",
-            actor_name=clean_name or "企业员工",
-            actor_role=actor_role,
-            created_at=now_utc,
-        )
         type_meta = get_ticket_type_meta(t_type)
         dept_name = get_department_name(dept_code)
 
         try:
-            with SessionLocal() as db:
+            with db_session.session_scope(_resolve_session_factory()) as db:
+                if clean_username:
+                    db_user = db.query(User).filter(User.username == clean_username).first()
+                    if db_user is None:
+                        seed_demo_users(db)
+                        db_user = db.query(User).filter(User.username == clean_username).first()
+                    if db_user is not None:
+                        applicant_emp_id = db_user.employee_id
+                        if not clean_name:
+                            clean_name = str(db_user.name or "").strip() or None
+                        if not clean_dept:
+                            clean_dept = str(db_user.department or "").strip() or None
+                        if db_user.role:
+                            actor_role = str(db_user.role)
+
+                workflow_logs = build_initial_workflow_logs(
+                    initial_status=initial_status,
+                    department_code=dept_code,
+                    ticket_type=t_type,
+                    actor_username=clean_username or "system",
+                    actor_name=clean_name or "企业员工",
+                    actor_role=actor_role,
+                    created_at=now_utc,
+                )
+
                 t_obj = Ticket(
                     ticket_id=ticket_id,
                     title=title,
@@ -399,6 +468,7 @@ class MockOAAdapter(BaseOAAdapter):
                     priority=p_code,
                     department=dept_code,
                     status=initial_status,
+                    applicant_employee_id=applicant_emp_id,
                     applicant_username=clean_username or None,
                     applicant_name=clean_name,
                     applicant_department=clean_dept,
@@ -434,6 +504,16 @@ class MockOAAdapter(BaseOAAdapter):
                 }
         except Exception:
             pass
+
+        workflow_logs = build_initial_workflow_logs(
+            initial_status=initial_status,
+            department_code=dept_code,
+            ticket_type=t_type,
+            actor_username=clean_username or "system",
+            actor_name=clean_name or "企业员工",
+            actor_role=actor_role,
+            created_at=now_utc,
+        )
 
         return {
             "status": "SUCCESS",

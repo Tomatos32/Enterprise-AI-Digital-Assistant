@@ -9,11 +9,19 @@ import logging
 import re
 from typing import Any, Dict, List
 
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 
 from backend.core.config import settings
-from backend.core.llm import get_agent_llm
-from backend.core.metrics import estimate_token_count, record_llm_tokens
+from backend.core.context_window import (
+    AgentPromptBuildResult,
+    build_agent_prompt_messages,
+    count_text_tokens,
+    trim_tool_output,
+)
+from backend.core.http_pool import close_if_not_pooled
+from backend.core.llm import extract_token_usage, get_agent_llm
+from backend.core.metrics import estimate_token_count, record_llm_cached_tokens, record_llm_tokens
+from backend.core.resilience import async_retry_with_backoff
 from backend.core.runtime_config import get_runtime_config, resolve_active_engine_name
 from backend.graph.state import AgentState
 from backend.tools.registry import registry
@@ -55,22 +63,6 @@ def _close_async_clients_sync_collect(*objs: Any) -> List[Any]:
     return clients
 
 
-def _current_turn_messages(messages: List[BaseMessage]) -> List[BaseMessage]:
-    last_human_idx = -1
-    for idx in range(len(messages) - 1, -1, -1):
-        if isinstance(messages[idx], HumanMessage):
-            last_human_idx = idx
-            break
-    if last_human_idx == -1:
-        return list(messages[-4:])
-    history_slice = [
-        m
-        for m in messages[max(0, last_human_idx - 4) : last_human_idx]
-        if isinstance(m, (HumanMessage, AIMessage)) and not getattr(m, "tool_calls", None)
-    ]
-    return history_slice + list(messages[last_human_idx:])
-
-
 def _summarize_partial_outputs(messages: List[BaseMessage]) -> str:
     last_human_idx = -1
     for idx in range(len(messages) - 1, -1, -1):
@@ -89,7 +81,7 @@ def _summarize_partial_outputs(messages: List[BaseMessage]) -> str:
         try:
             parsed = json.loads(raw)
         except Exception:
-            summaries.append(f"{tool_name}: {raw[:200]}")
+            summaries.append(f"{tool_name}: {trim_tool_output(raw, max_tokens=200, tool_name=tool_name)}")
             continue
         if isinstance(parsed, dict) and str(parsed.get("status", "")).upper() in (
             "VALIDATION_ERROR",
@@ -97,44 +89,26 @@ def _summarize_partial_outputs(messages: List[BaseMessage]) -> str:
             "CIRCUIT_BREAKER",
         ):
             continue
-        summaries.append(f"{tool_name}: {json.dumps(parsed, ensure_ascii=False)[:320]}")
+        summaries.append(
+            f"{tool_name}: {trim_tool_output(json.dumps(parsed, ensure_ascii=False), max_tokens=240, tool_name=tool_name)}"
+        )
     if summaries:
         return "已完成部分协同查询与处理，当前已获取结果如下：\n" + "\n".join(f"- {s}" for s in summaries)
     return "当前多步协同任务已达到执行步数或预算上限，请补充更明确的参数或拆分指令后重试。"
 
 
+def _build_agent_prompt_result(state: AgentState, metadata: Dict[str, Any]) -> AgentPromptBuildResult:
+    return build_agent_prompt_messages(
+        state_messages=list(state.get("messages") or []),
+        metadata=metadata,
+        context_docs=list(state.get("context") or []),
+        conversation_summary=str(state.get("conversation_summary") or ""),
+        session_id=str(state.get("session_id") or ""),
+    )
+
+
 def _build_agent_prompt_messages(state: AgentState, metadata: Dict[str, Any]) -> List[BaseMessage]:
-    lines = [
-        "你是企业数字员工系统的多步协同 ReAct 规划器。",
-        "你的职责是分析用户目标与当前已返回的业务工具观测结果（ToolMessage），决定下一步行动：",
-        "1. 若仍需调用业务工具获取信息或执行操作，请仅发出必要的工具调用（支持并行调用多个独立工具）；",
-        "2. 严禁重复调用完全相同的工具与参数；若工具返回参数校验错误（VALIDATION_ERROR），请严格依据 error_summary 与 expected_schema 修正后重试；",
-        "3. 严禁编造员工邮箱、工号、库存数量或商品单价（如create_purchase缺少单价且用户未提供时，不要猜测价格）；",
-        "4. 当所需工具均已执行完成并获得观测结果后，请不再发起工具调用，直接用专业中文汇总最终结论。",
-    ]
-    requester_parts: List[str] = []
-    if metadata.get("display_name"):
-        requester_parts.append(f"姓名={metadata['display_name']}")
-    if metadata.get("department"):
-        requester_parts.append(f"部门={metadata['department']}")
-    if metadata.get("user_role"):
-        requester_parts.append(f"角色={metadata['user_role']}")
-    if requester_parts:
-        lines.append("当前发起人上下文：" + "，".join(requester_parts))
-
-    context_docs = state.get("context") or []
-    if context_docs:
-        snippets: List[str] = []
-        for idx, doc in enumerate(context_docs[:3], 1):
-            snippet = str(doc.get("content") or "").strip()[:320]
-            if snippet:
-                src = str((doc.get("metadata") or {}).get("source_file") or f"制度片段{idx}")
-                snippets.append(f"[{idx}] 《{src}》: {snippet}")
-        if snippets:
-            lines.append("已检索参考资料：\n" + "\n".join(snippets))
-
-    messages = list(state.get("messages") or [])
-    return [SystemMessage(content="\n".join(lines)), *_current_turn_messages(messages)]
+    return _build_agent_prompt_result(state, metadata).prompt_messages
 
 
 async def agent_node(state: AgentState) -> Dict[str, Any]:
@@ -180,7 +154,8 @@ async def agent_node(state: AgentState) -> Dict[str, Any]:
         )
         return {"metadata": metadata, "current_step": "agent_completed"}
 
-    prompt_messages = _build_agent_prompt_messages(state, metadata)
+    prompt_build = _build_agent_prompt_result(state, metadata)
+    prompt_messages = prompt_build.prompt_messages
     llm = get_agent_llm(timeout_sec=timeout_sec, max_tokens=1024)
     openai_tools = registry.get_openai_tools()
     bound_llm = llm.bind_tools(openai_tools) if hasattr(llm, "bind_tools") else llm
@@ -189,11 +164,16 @@ async def agent_node(state: AgentState) -> Dict[str, Any]:
     clients_to_close = _close_async_clients_sync_collect(llm, bound_llm)
     try:
         invoke_fn = bound_llm.ainvoke
-        if _supports_config_kwarg(invoke_fn):
-            coro = invoke_fn(prompt_messages, config={"callbacks": [], "tags": ["internal_agent"]})
-        else:
-            coro = invoke_fn(prompt_messages)
-        response_obj = await asyncio.wait_for(coro, timeout=timeout_sec)
+
+        async def _call_agent_llm() -> Any:
+            if _supports_config_kwarg(invoke_fn):
+                return await invoke_fn(prompt_messages, config={"callbacks": [], "tags": ["internal_agent"]})
+            return await invoke_fn(prompt_messages)
+
+        response_obj = await asyncio.wait_for(
+            async_retry_with_backoff(_call_agent_llm, semaphore_name="llm"),
+            timeout=timeout_sec,
+        )
     except Exception as exc:
         logger.warning("[AgentNode] ReAct planner invocation failed (%s): %s", type(exc).__name__, exc)
         metadata["react_active"] = False
@@ -207,21 +187,20 @@ async def agent_node(state: AgentState) -> Dict[str, Any]:
         }
     finally:
         for client in clients_to_close:
-            try:
-                await client.aclose()
-            except Exception:
-                pass
+            await close_if_not_pooled(client)
 
     raw_content = getattr(response_obj, "content", "")
     clean_content = _strip_thinking(raw_content if isinstance(raw_content, str) else str(raw_content or ""))
     tool_calls = list(getattr(response_obj, "tool_calls", None) or [])
     invalid_tool_calls = list(getattr(response_obj, "invalid_tool_calls", None) or [])
 
-    usage = getattr(response_obj, "usage_metadata", None)
-    in_tok = int(usage.get("input_tokens") or 0) if isinstance(usage, dict) else 0
-    out_tok = int(usage.get("output_tokens") or 0) if isinstance(usage, dict) else 0
+    usage = extract_token_usage(response_obj)
+    in_tok = usage["input_tokens"]
+    out_tok = usage["output_tokens"]
+    cached_tok = usage["cached_tokens"]
     if in_tok <= 0:
-        in_tok = estimate_token_count("\n".join(str(getattr(m, "content", "")) for m in prompt_messages))
+        prompt_text = "\n".join(str(getattr(m, "content", "")) for m in prompt_messages)
+        in_tok = count_text_tokens(prompt_text) or estimate_token_count(prompt_text)
     if out_tok <= 0:
         tool_text = json.dumps(tool_calls or invalid_tool_calls, ensure_ascii=False) if (tool_calls or invalid_tool_calls) else ""
         out_tok = estimate_token_count(f"{clean_content} {tool_text}".strip())
@@ -235,6 +214,7 @@ async def agent_node(state: AgentState) -> Dict[str, Any]:
     try:
         record_llm_tokens(metric_model, "input", in_tok)
         record_llm_tokens(metric_model, "output", out_tok)
+        record_llm_cached_tokens(metric_model, cached_tok)
     except Exception:
         pass
 
@@ -248,20 +228,26 @@ async def agent_node(state: AgentState) -> Dict[str, Any]:
             tool_calls=tool_calls,
             invalid_tool_calls=invalid_tool_calls,
         )
-        return {
+        planned_out: Dict[str, Any] = {
             "messages": [ai_msg],
             "agent_steps": new_steps,
             "token_budget_used": new_budget,
             "metadata": metadata,
             "current_step": "agent_planned",
         }
+        if prompt_build.effective_summary:
+            planned_out["conversation_summary"] = prompt_build.effective_summary
+        return planned_out
 
     metadata["react_active"] = False
     if clean_content:
         metadata["agent_draft_answer"] = clean_content
-    return {
+    done_out: Dict[str, Any] = {
         "agent_steps": new_steps,
         "token_budget_used": new_budget,
         "metadata": metadata,
         "current_step": "agent_completed",
     }
+    if prompt_build.effective_summary:
+        done_out["conversation_summary"] = prompt_build.effective_summary
+    return done_out

@@ -93,56 +93,60 @@ graph TD
 
 #### 1. 意图路由器 (`router_node` + `route_intent`)
 - **输入**：用户最新提问、多轮对话历史及数据源/指令元数据。
-- **动作**：每轮开始先清零 `agent_steps`、`token_budget_used`、`tool_call_hashes`、`tool_retry_count`、`retrieval_retry_count`；通过三层混合认知路由判断意图：高频单意图直达 `retrieve` / `tool` / `approval` / `generate` 快速通道，复合多工具诉求或显式 `react_mode` 路由至 `agent`。
+- **动作**：每轮开始先清零 `agent_steps`、`token_budget_used`、`tool_call_hashes`、`tool_retry_count`、`retrieval_retry_count`（同时跨轮显式保留 `conversation_summary`）；通过三层混合认知路由判断意图：高频单意图直达 `retrieve` / `tool` / `approval` / `generate` 快速通道，复合多工具诉求或显式 `react_mode` 路由至 `agent`。
 
 #### 2. 检索节点 (`retrieve_node` + `route_after_retrieve`)
-- **Pass 1**：经 `QueryRewriter` 执行指代消解与跨领域子查询扩展，再通过 `HyDEGenerator`（详见 [docs/HYDE_DESIGN.md](file:///g:/LLM_Learning/product/docs/HYDE_DESIGN.md)）在内存态生成瞬态假设文档（非思考路径 + `tags=["internal_hyde"]` 流隔离 + 6 域离线兜底），驱动 `HybridRetriever` 执行向量融合、加权 BM25/RRF 融合与重排（并发检索 Qdrant 与图谱）。仅将检索到的真实知识库 Top-K 文本块写入 `context`，`hyde_document` 严禁进入生成上下文。
+- **Pass 1**：`retrieve_node.py` 调用 `QueryRewriter.arewrite(..., skip_llm_on_clear_short=True)`。对于单轮、无指代/条件句、长度 `4..18` 字符且高置信命中单一内置制度域（`score >= 2.0`）的清晰短查询，安全旁路改写 LLM 以降低 TTFT；其余复杂查询及多轮指代仍执行混合改写，并经 `HyDEGenerator.agenerate()`（详见 [docs/HYDE_DESIGN.md](file:///g:/LLM_Learning/product/docs/HYDE_DESIGN.md)）生成瞬态假设文档（非思考路径 + `tags=["internal_hyde"]` 流隔离 + 6 域离线兜底）。随后 `HybridRetriever.aretrieve()` 通过 `asyncio.gather` **三路并行召回** `Dense (AsyncQdrantClient) || BM25 (asyncio.to_thread) || HyDE`，经 RRF 融合、`Reranker.arerank()` 重排与 `coalesce_parent_chunks()` 回填，并与 `asyncio.to_thread(_attach_graph_rag_context, ...)` 协同。仅将真实知识库 Top-K 文本块写入 `context`，`hyde_document` 严禁进入生成上下文。
 - **Pass 2（限次重检环）**：当最高有效重排分低于 `resolve_effective_min_score()` 且 `retrieval_retry_count < RETRIEVAL_MAX_RETRIES`（默认 `1`）时，允许执行最多 1 次 `retrieve -> retrieve` 扩写重检；若仍低于门限，立即退出重检并交由 `generate_node` 执行 `Issue-0069` 工程层硬拒答。
 
 #### 3. ReAct 规划节点 (`agent_node` + `route_after_agent`)
-- **输入**：本轮消息链、工具定义 `registry.get_openai_tools()` 与预算计数器。
-- **动作**：使用非思考 `get_agent_llm()`（`thinking=False`、`streaming=False`、`callbacks=[]`、`tags=["internal_agent"]`，`chat_ws.py` 严格拦截不向员工端流式输出）调用 `llm.bind_tools()` 生成 `tool_calls` 或完成总结。每次调用前校验 `AGENT_MAX_STEPS=6` 与 `AGENT_MAX_TOKEN_BUDGET=12000`，超限即终止循环并标记 `react_halted=True`。
+- **输入**：本轮消息链、按工具名固定字母序排列的 `registry.get_openai_tools()` 与预算计数器。
+- **动作**：通过 `context_window.build_agent_prompt_messages()` 构造静态 `STATIC_AGENT_SYSTEM_PROMPT` 前置、`AtomicTurnFrame` 预算裁剪与 `ToolMessage` 限长后的输入消息链，使用非思考 `get_agent_llm()`（`thinking=False`、`streaming=False`、`callbacks=[]`、`tags=["internal_agent"]`，复用 `http_pool` 并受 `LLM_MAX_CONCURRENCY` 信号量与带抖动指数退避及多 Provider Failover/`local_fallback` 保护，`chat_ws.py` 严格拦截不向员工端流式输出）调用 `llm.bind_tools()` 生成 `tool_calls` 或完成总结，并上报 `record_llm_cached_tokens()`。每次调用前校验 `AGENT_MAX_STEPS=6` 与 `AGENT_MAX_TOKEN_BUDGET=12000`，超限即终止循环并标记 `react_halted=True`。
 
 #### 4. 工具执行节点 (`tool_node` + `route_after_tool`)
-- **双路径执行**：支持 ReAct 模型直出的 `tool_calls` / `invalid_tool_calls`（Path 1）以及单工具快速通道的确定性槽位提取（Path 2，基于精简至 **512 行** 的 `backend/tools/slot_extractor.py` 与 `User`/`Inventory` DB 实体校验）。
+- **双路径执行**：支持 ReAct 模型直出的 `tool_calls` / `invalid_tool_calls`（Path 1）以及单工具快速通道的确定性槽位提取（Path 2，基于 `backend/tools/slot_extractor.py` 与 `User`/`Inventory` DB 实体校验；`ToolRegistry` 共注册 8 个标准工具，含 `Issue-0075` 去 Mock 落地的 `grant_system_permission` 与 `submit_reimbursement`，并已移除孤儿 `swarm_router.py` 与 `graph/subgraphs/*`）。
 - **核心护栏**：
-  - **参数自愈与并发**：调用 `json-repair` + 6 工具 Pydantic v2 `args_schema` 校验参数；若参数缺失或格式有误，通过 `Exception Grounding` 将结构化模式反馈给 `agent_node` 重试（最多 `TOOL_MAX_RETRIES=2` 次）；批量有效工具调用通过 `asyncio.gather` 并发执行。
+  - **参数自愈与非阻塞并发**：调用 `json-repair` + 8 工具 Pydantic v2 `args_schema` 校验参数；若参数缺失或格式有误，通过 `Exception Grounding` 将结构化模式反馈给 `agent_node` 重试（最多 `TOOL_MAX_RETRIES=2` 次）；`ToolRegistry.execute_tool` 优先执行原生 `async_func` 或经 `asyncio.to_thread` 卸载同步 DB/适配器调用，保障 `asyncio.gather` 全链路不阻塞事件循环。
   - **防死循环熔断**：对规范化 `(tool_name, args)` 计算 MD5 并记录于 `tool_call_hashes`，重复调用立即触发 `CIRCUIT_BREAKER` 熔断终止循环。
-  - **权限与审批门禁**：`create_ticket` 强制绑定认证态 `state_uid`；`create_purchase` 若 `quantity * unit_price > 5000.0` 元（`APPROVAL_THRESHOLD_RMB = 5000.0`）则触发 `escalate_to_approval=True` 转入 `approval_node` 挂起 `interrupt()`。
+  - **权限与审批门禁**：`create_ticket`、`grant_system_permission`、`submit_reimbursement` 强制绑定认证态 `state_uid`；`create_purchase` 若 `quantity * unit_price <= 5000.0` 元直接原子扣减库存并写 `purchases`，超过 `5000.0` 元（`APPROVAL_THRESHOLD_RMB = 5000.0`）则触发 `escalate_to_approval=True` 转入 `approval_node` 挂起 `interrupt()`。
+
+#### 5. 生成与上下文工程节点 (`generate_node` + `context_window.py`)
+- **Prefix Cache 与原子窗口**：通过 `build_generate_prompt_messages()` 严格将 `STATIC_GENERATE_SYSTEM_PROMPT` 置于 `messages[0]`，将检索制度依据（`Issue-0069` 低置信度先走工程层硬拒答）、工具输出（`trim_tool_output` 限长）、用户信息、当前日期、`conversation_summary` 及审批/草稿后置入 `[动态上下文]`，并以 `tiktoken` `AtomicTurnFrame` 保证多轮工具调用帧整体保留或淘汰（零孤立 `ToolMessage`）。
+- **非阻塞历史摘要与流隔离**：超出预算的历史帧即时采用缓存摘要或 `build_deterministic_summary()`，并通过 `schedule_background_summary()` 在后台调用 `get_summarizer_llm()`（`thinking=False`、`streaming=False`、`callbacks=[]`、`tags=["internal_summarizer"]`、严格超时及 `local_fallback`）异步精炼并写入 `AgentState.conversation_summary`；`chat_ws.py` 的 `on_chat_model_stream` 严格过滤 `"internal_summarizer"` 标签事件。
+- **缓存与指标闭环**：`ResilientChatModel` 统一集成 `SemanticPromptCache`（基于 `backend/core/redis.py`，按模型、上下文哈希与 RBAC 域隔离，存在 `bound_tools` 时自动旁路），并经 `extract_token_usage()` 提取 `cached_tokens` 上报至 `record_llm_cached_tokens()`。
 
 ---
 
-## 4. Human-in-the-loop (人机协同) 机制深度设计
+## 4. Human-in-the-loop (人机协同) 与持久化 Checkpointer 机制
 
-在企业流程中，AI 不能拥有完全的财务与行政自主权。本系统设计了严密的中断与恢复协议。
+在企业流程中，AI 不能拥有完全的财务与行政自主权。本系统设计了基于持久化 Checkpointer（`Issue-0073` `SQLAlchemyCheckpointSaver`）的中断与跨重启恢复协议。
 
-### 4.1 挂起与中断 (Interrupt)
-当 Agent 执行到高风险节点（例如：`create_purchase(price=13500)`）时，系统执行以下控制流：
+### 4.1 持久化检查点底座 (`backend/graph/checkpointer.py`)
+- **双层存储架构**：
+  - **L2 持久层（MySQL 8.4）**：通过动态 `db_session.SessionLocal()`（在 `TESTING=1` 下自动隔离至测试库，不污染生产库）与 `asyncio.to_thread` 读写 `lg_checkpoints`、`lg_checkpoint_blobs`、`lg_checkpoint_writes` 三张表（`LONGBLOB` 载体，严格遵循 `WRITES_IDX_MAP` 语义），确保服务重启或 `build_graph()` 重建后所有 `thread_id` 快照完整留存。
+  - **L1 可选热缓存（Redis）**：开启 `CHECKPOINT_REDIS_CACHE_ENABLED` 时缓存序列化快照（TTL=`CHECKPOINT_REDIS_TTL_SECONDS`），Redis 离线或异常时自动非致命降级回退 MySQL。
 
-1. **状态存盘**：LangGraph 在执行 `tool_executor` 节点前触发 `interrupt()`，生成当前 Thread 唯一的检查点 ID（`checkpoint_id`）。
-2. **通知创建**：FastAPI 后台捕获此事件，在 MySQL 的 `approvals` 表中插入一条关联当前 `session_id` 和 `langgraph_thread_id` 状态为 `PENDING` 的审批工单。
-3. **推送到人**：通过企业微信 Webhook 或内部通知模块向主管张经理推送审批通知。
-4. **会话冻结**：向前端 WebSocket 抛出 `approval_interrupt` 事件，客户端展现“已发起主管审批，会话挂起”的交互卡片。
+### 4.2 挂起与中断 (Interrupt)
+当 Agent 或工具流程执行到高风险审批节点（例如：`create_purchase` 总价超过 `5000.0` 元）时，系统执行以下控制流：
 
-### 4.2 唤醒与恢复 (Resume)
-1. **主管操作**：张经理登录管理界面，查阅审批细节（包括 AI 检索出的采购条例依据、采购明细），点击“同意”按钮。
-2. **触发回调**：前端向 FastAPI 发送请求 `POST /api/v1/workflow/approvals/182/action`，Body 携带状态 `APPROVED`。
-3. **状态注入与恢复**：
-   FastAPI 业务层获取到对应的 `langgraph_thread_id`，利用 LangGraph 客户端以 `approved` 状态恢复执行：
+1. **状态存盘**：`approval_node` 触发 LangGraph `interrupt()`，持久化 Checkpointer 将当前 Thread 状态及 `pending_writes` 落盘至 `lg_checkpoints` / `lg_checkpoint_writes`。
+2. **通知创建**：`approval_node` 经 `asyncio.to_thread` 在 MySQL 的 `approvals` 表中幂等插入或复用关联 `thread_id`、状态为 `PENDING` 的审批单据（`interrupt()` 挂起前不提前生成 `Ticket` 或 `Purchase`）。
+3. **推送到人**：通过企业微信 Webhook 或审批工作台向对应部门主管推送审批通知。
+4. **会话冻结**：向前端 WebSocket 抛出 `approval_interrupt` 事件，客户端展现审批挂起状态卡片。
+
+### 4.3 唤醒与恢复 (Resume)
+1. **主管操作**：主管登录工作台（或通过 WebSocket `resume` 帧）点击“同意”或“驳回”。
+2. **触发回调**：前端向 FastAPI 发送请求 `POST /api/v1/approval/action`（或 WS 发送 `{"type": "resume", "thread_id": "...", "resume": {"action": "approve"}}`）。
+3. **状态查询与 Command 恢复**：
+   FastAPI 业务层（`backend/api/v1/approval.py` / `chat_ws.py`）先通过 `aget_state` 校验持久化的 Thread 检查点，再使用 `Command(resume=...)` 唤醒状态机（即便经历服务重启与 `build_graph()` 重建仍可精确续跑）：
    ```python
-   # 唤醒 LangGraph 状态机并注入审批通过状态
-   app.update_state(
-       config={"configurable": {"thread_id": thread_id}},
-       values={"approval_status": "APPROVED", "approval_needed": False},
-       as_node="tool_executor"
-   )
-   
-   # 继续驱动执行后续节点
-   async for event in app.astream(None, config={"configurable": {"thread_id": thread_id}}):
-       # 实时向用户推送后续流式消息
-       await connection_manager.send_json_message(session_id, event)
+   config = {"configurable": {"thread_id": thread_id}}
+   # 非阻塞探查持久化检查点（Mock 图降级支持 get_state）
+   snapshot = await graph.aget_state(config)
+   # 传入 Command(resume=...) 从中断点继续执行至 generate_node
+   result = await graph.ainvoke(Command(resume={"action": act}), config=config)
    ```
-4. **闭环执行**：唤醒后的 `tool_executor` 检查到 `approval_status == 'APPROVED'`，解除拦截，成功调用真实 ERP 服务创建采购工单，将采购单号（如 ERP-20260721-09）回填入状态并正常生成回复。
+4. **闭环执行与真实 MySQL Saga 补偿**：`approval_node` 收到 `resume={"action": "approve"}` 后经 `asyncio.to_thread` 执行 `execute_procurement_saga()`（原子扣减 `inventories.stock`、创建 `Ticket` 与 `workflow_logs`、写入 `Purchase` 并回填 `Approval.purchase_id`/`ticket_id`；任一步骤失败则执行 LIFO 逆序补偿恢复库存并标记 `FAILED`）；若收到 `reject`，则执行幂等 `compensate_rejected_approval()` 置为 `REJECTED`（仅当存在已关联单据时补偿），随后交由 `generate_node` 生成最终答复。
 
 ---
 

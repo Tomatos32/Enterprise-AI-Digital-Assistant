@@ -3,7 +3,7 @@
 Simulates 1,000 concurrent user sessions executing the end-to-end enterprise workflow:
   1. Chat & Input Safety Guardrail (with TTFT streaming latency measurement)
   2. Hybrid RAG Retrieval (BM25 + Dense Semantic Fusion)
-  3. Domain Subgraph Handoff (Swarm Collaboration Protocol)
+  3. Cognitive Intent Routing & Slot Extraction (LangGraph Router + Parser)
   4. Human-in-the-Loop Approval Gate (Purchase threshold interrupt)
   5. Distributed Saga Transaction LIFO Reverse Compensation (Chaos Recovery)
 
@@ -28,6 +28,8 @@ import time
 from typing import Any, Dict, List, Optional
 import tracemalloc
 
+from langchain_core.messages import HumanMessage
+
 # Ensure project root is in sys.path
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if PROJECT_ROOT not in sys.path:
@@ -36,8 +38,13 @@ if PROJECT_ROOT not in sys.path:
 from backend.core.config import settings  # noqa: E402
 from backend.core.guardrails.input_guard import validate_input  # noqa: E402
 from backend.core.saga_orchestrator import SagaExecutionError, SagaOrchestrator, SagaStatus  # noqa: E402
-from backend.graph.swarm_router import handoff_to_agent  # noqa: E402
+from backend.graph.nodes.router_node import router_node  # noqa: E402
+from backend.graph.state import AgentState  # noqa: E402
 from backend.rag.retriever import BM25Retriever, Document  # noqa: E402
+from backend.tools.slot_extractor import (  # noqa: E402
+    APPROVAL_THRESHOLD_RMB,
+    extract_purchase_quantity_and_prices,
+)
 
 logger = logging.getLogger("production_load_test")
 
@@ -47,7 +54,7 @@ class LoadTestStep(str, Enum):
 
     CHAT_GUARD = "CHAT_GUARD"
     RAG_RETRIEVE = "RAG_RETRIEVE"
-    SUBGRAPH_HANDOFF = "SUBGRAPH_HANDOFF"
+    INTENT_ROUTING = "INTENT_ROUTING"
     APPROVAL_GATE = "APPROVAL_GATE"
     SAGA_ROLLBACK = "SAGA_ROLLBACK"
 
@@ -237,27 +244,34 @@ class ProductionLoadTestRunner:
             step_latencies[LoadTestStep.RAG_RETRIEVE.value] = (time.perf_counter() - s2_start) * 1000.0
 
             # -------------------------------------------------------------
-            # Step 3: 专职领域 Subgraph 调度移交 (Swarm Handoff)
+            # Step 3: 认知意图路由与槽位解析 (Cognitive Intent Routing)
             # -------------------------------------------------------------
             s3_start = time.perf_counter()
-            handoff = handoff_to_agent(
-                target_agent="it",
-                context_payload={"user_id": user_id, "amount": 8500, "item": "ThinkPad"},
-                reason="Directing to IT Subgraph for equipment provisioning",
-            )
-            if handoff.target_agent != "it":
-                raise RuntimeError(f"Unexpected handoff target: {handoff.target_agent}")
+            route_state: AgentState = {
+                "messages": [HumanMessage(content=prompt)],
+                "user_id": f"user_{user_id}",
+            }
+            route_result = await router_node(route_state)
+            if route_result.get("intent") != "approval":
+                raise RuntimeError(f"Unexpected routed intent: {route_result.get('intent')}")
+            parsed_purchase = extract_purchase_quantity_and_prices(prompt)
+            if not parsed_purchase.get("total_price"):
+                raise RuntimeError("Failed to extract purchase total_price from prompt")
             if self.simulate_network_delay:
                 await asyncio.sleep(random.uniform(0.005, 0.015))
-            step_latencies[LoadTestStep.SUBGRAPH_HANDOFF.value] = (time.perf_counter() - s3_start) * 1000.0
+            step_latencies[LoadTestStep.INTENT_ROUTING.value] = (time.perf_counter() - s3_start) * 1000.0
 
             # -------------------------------------------------------------
             # Step 4: 审批流状态机决策 (Approval Gate)
             # -------------------------------------------------------------
             s4_start = time.perf_counter()
-            purchase_amount = 8500.0
-            approval_threshold = 5000.0
-            requires_human_approval = purchase_amount > approval_threshold
+            route_meta = route_result.get("metadata") or {}
+            purchase_amount = float(
+                route_meta.get("parsed_purchase_amount")
+                or parsed_purchase.get("total_price")
+                or 0.0
+            )
+            requires_human_approval = purchase_amount > APPROVAL_THRESHOLD_RMB
             if not requires_human_approval:
                 raise RuntimeError("Approval threshold logic failed")
             # Simulating human approval gate interrupt and evaluation
@@ -298,7 +312,7 @@ class ProductionLoadTestRunner:
             saga.add_step("erp_sync", step3_external_erp_sync, comp3_cancel_sync)
 
             try:
-                await saga.execute({"user_id": user_id, "amount": 8500})
+                await saga.execute({"user_id": user_id, "amount": purchase_amount})
             except SagaExecutionError:
                 pass  # Expected compensation trigger
 

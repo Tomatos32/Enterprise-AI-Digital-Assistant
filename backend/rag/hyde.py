@@ -17,8 +17,10 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 
+from backend.core.http_pool import close_if_not_pooled
 from backend.core.llm import get_hyde_llm
 from backend.core.metrics import record_hyde_event
+from backend.core.resilience import async_retry_with_backoff
 from backend.core.runtime_config import get_runtime_config
 
 logger = logging.getLogger(__name__)
@@ -645,9 +647,12 @@ class HyDEGenerator:
 
         try:
             response = await asyncio.wait_for(
-                hyde_llm.ainvoke(
-                    prompt_messages,
-                    config={"callbacks": [], "tags": ["internal_hyde"]},
+                async_retry_with_backoff(
+                    lambda: hyde_llm.ainvoke(
+                        prompt_messages,
+                        config={"callbacks": [], "tags": ["internal_hyde"]},
+                    ),
+                    semaphore_name="llm",
                 ),
                 timeout=timeout_sec,
             )
@@ -671,11 +676,7 @@ class HyDEGenerator:
             )
             fallback_triggered = True
         finally:
-            if async_client is not None and hasattr(async_client, "aclose"):
-                try:
-                    await async_client.aclose()
-                except Exception:
-                    pass
+            await close_if_not_pooled(async_client)
 
         if llm_passage:
             result = HyDEResult(

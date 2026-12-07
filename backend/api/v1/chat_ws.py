@@ -11,6 +11,7 @@ from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
 from starlette.websockets import WebSocketState
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langgraph.errors import GraphInterrupt
+from langgraph.types import Command
 
 from backend.core.exceptions import AuthenticationError
 from backend.core.guardrails import StreamingSanitizer, sanitize_text, validate_input
@@ -18,13 +19,12 @@ from backend.core.metrics import record_ttft, set_active_ws_connections
 from backend.core.rbac import UserPayload, resolve_user_from_token
 from backend.core.runtime_config import get_runtime_config
 from backend.core.task_manager import task_manager
-from backend.db.session import SessionLocal
+from backend.db.session import SessionLocal, session_scope
 from backend.graph.nodes.generate_node import (
     _is_low_confidence_context,
     _safe_float,
     resolve_effective_min_score,
 )
-from backend.graph.state import AgentState
 from backend.graph.workflow import graph
 from backend.models.chat import ChatMessage, ChatSession
 
@@ -70,7 +70,7 @@ def _ensure_session_and_record_user_message(
     """
     history_messages: List[BaseMessage] = []
     try:
-        with SessionLocal() as db:
+        with session_scope(SessionLocal) as db:
             session = (
                 db.query(ChatSession)
                 .filter(ChatSession.session_id == session_id, ChatSession.is_deleted == False)  # noqa: E712
@@ -136,7 +136,7 @@ def _record_assistant_message(
     if not assistant_message:
         return
     try:
-        with SessionLocal() as db:
+        with session_scope(SessionLocal) as db:
             assistant_record = ChatMessage(
                 session_id=session_id,
                 role="assistant",
@@ -274,6 +274,13 @@ async def safe_send_json(websocket: WebSocket, payload: dict) -> bool:
         return False
 
 
+async def _get_graph_state(config: Dict[str, Any]) -> Any:
+    """Fetches LangGraph state snapshot without blocking the asyncio event loop."""
+    if hasattr(graph, "aget_state"):
+        return await graph.aget_state(config)
+    return await asyncio.to_thread(graph.get_state, config)
+
+
 async def process_ws_chat_stream(
     websocket: WebSocket,
     client_id: str,
@@ -282,6 +289,7 @@ async def process_ws_chat_stream(
 ):
     """Processes chat request over WebSocket and streams events in real-time."""
     user_message = data.get("message", "").strip()
+    is_resume_request = data.get("type") == "resume" or data.get("resume") is not None
     thread_id = data.get("thread_id", f"ws_thread_{client_id}")
     user_id = authenticated_user.username if authenticated_user else data.get("user_id", "u_ws_default")
     session_id = data.get("session_id", f"s_ws_{client_id}")
@@ -294,53 +302,80 @@ async def process_ws_chat_stream(
         metadata["display_name"] = authenticated_user.display_name
 
     # 0. Input Security & Guardrail Check (OWASP LLM01 Prompt Injection / Jailbreak)
-    guard_result = validate_input(user_message)
-    if not guard_result.is_valid:
-        await safe_send_json(
-            websocket,
-            {
-                "type": "error",
-                "status": 400,
-                "thread_id": thread_id,
-                "session_id": session_id,
-                "message": f"400 Bad Request: Policy Violation - {guard_result.reason} ({guard_result.category})",
-                "category": guard_result.category,
-            },
-        )
-        return
+    if not is_resume_request:
+        guard_result = validate_input(user_message)
+        if not guard_result.is_valid:
+            await safe_send_json(
+                websocket,
+                {
+                    "type": "error",
+                    "status": 400,
+                    "thread_id": thread_id,
+                    "session_id": session_id,
+                    "message": f"400 Bad Request: Policy Violation - {guard_result.reason} ({guard_result.category})",
+                    "category": guard_result.category,
+                },
+            )
+            return
 
-    # 1. Database Persistence: Ensure session & persist user message with multi-turn history
-    try:
-        full_conversation_messages = _ensure_session_and_record_user_message(
-            session_id=session_id,
-            user_id=user_id,
-            user_message=user_message,
-            enforce_owner=authenticated_user is not None,
-        )
-    except PermissionError as perm_err:
-        await safe_send_json(
-            websocket,
-            {
-                "type": "error",
-                "status": 403,
-                "thread_id": thread_id,
-                "session_id": session_id,
-                "message": str(perm_err),
-            },
-        )
-        return
-
-    initial_state: AgentState = {
-        "messages": full_conversation_messages,
-        "user_id": user_id,
-        "session_id": session_id,
-        "current_step": "init",
-        "intent": "",
-        "secondary_intent": "",
-        "context": [],
-        "metadata": metadata,
-    }
     config = {"configurable": {"thread_id": thread_id}}
+    graph_input: Any
+    if is_resume_request:
+        resume_payload = data.get("resume")
+        if resume_payload is None:
+            resume_payload = {"action": str(data.get("action") or "approve")}
+        graph_input = Command(resume=resume_payload)
+    else:
+        # 1. Database Persistence: Ensure session & persist user message off event loop
+        try:
+            full_conversation_messages = await asyncio.to_thread(
+                _ensure_session_and_record_user_message,
+                session_id=session_id,
+                user_id=user_id,
+                user_message=user_message,
+                enforce_owner=authenticated_user is not None,
+            )
+        except PermissionError as perm_err:
+            await safe_send_json(
+                websocket,
+                {
+                    "type": "error",
+                    "status": 403,
+                    "thread_id": thread_id,
+                    "session_id": session_id,
+                    "message": str(perm_err),
+                },
+            )
+            return
+
+        has_persisted_messages = False
+        try:
+            existing_snapshot = await _get_graph_state(config)
+            if (
+                existing_snapshot
+                and getattr(existing_snapshot, "values", None)
+                and existing_snapshot.values.get("messages")
+                and not getattr(existing_snapshot, "next", None)
+            ):
+                has_persisted_messages = True
+        except Exception:
+            has_persisted_messages = False
+
+        turn_messages = (
+            [HumanMessage(content=user_message)]
+            if has_persisted_messages
+            else full_conversation_messages
+        )
+        graph_input = {
+            "messages": turn_messages,
+            "user_id": user_id,
+            "session_id": session_id,
+            "current_step": "init",
+            "intent": "",
+            "secondary_intent": "",
+            "context": [],
+            "metadata": metadata,
+        }
 
     # Initialize streaming PII sanitizer & timing telemetry
     sanitizer = StreamingSanitizer()
@@ -363,7 +398,7 @@ async def process_ws_chat_stream(
     )
 
     try:
-        async for event in graph.astream_events(initial_state, config=config, version="v2"):
+        async for event in graph.astream_events(graph_input, config=config, version="v2"):
             kind = event.get("event")
             name = event.get("name", "")
 
@@ -468,6 +503,7 @@ async def process_ws_chat_stream(
                     or "internal_slot_extractor" in event_tags
                     or "internal_hyde" in event_tags
                     or "internal_agent" in event_tags
+                    or "internal_summarizer" in event_tags
                 ):
                     continue
                 # Deduplicate nested ChatOpenAI / EnterpriseChatOpenAI / NativeOllamaChatModel stream events when wrapped in ResilientChatModel
@@ -580,7 +616,7 @@ async def process_ws_chat_stream(
         return
 
     # Check Graph State Post-Stream for Interrupt or Final Result
-    state_snapshot = graph.get_state(config)
+    state_snapshot = await _get_graph_state(config)
     if state_snapshot and state_snapshot.next == ("approval",):
         # State paused at approval_node interrupt()
         interrupt_val = {}
@@ -620,8 +656,9 @@ async def process_ws_chat_stream(
         persisted_thought = "".join(streamed_thought_chunks).strip() if streamed_thought_chunks else None
         persisted_steps = json.dumps(thought_steps_history, ensure_ascii=False) if thought_steps_history else None
 
-        # Persist assistant answer to database
-        _record_assistant_message(
+        # Persist assistant answer to database off the async event loop
+        await asyncio.to_thread(
+            _record_assistant_message,
             session_id=session_id,
             assistant_message=sanitized_answer,
             sources=sources_str,
@@ -698,9 +735,10 @@ async def websocket_chat_endpoint(
                 await safe_send_json(websocket, {"type": "pong", "timestamp": data.get("timestamp")})
                 continue
 
-            # 2. Ignore empty message payloads
+            # 2. Ignore empty message payloads unless explicit HITL resume frame
             user_msg = data.get("message", "").strip()
-            if not user_msg:
+            is_resume = data.get("type") == "resume" or data.get("resume") is not None
+            if not user_msg and not is_resume:
                 continue
 
             thread_id = data.get("thread_id", f"ws_thread_{client_id}")

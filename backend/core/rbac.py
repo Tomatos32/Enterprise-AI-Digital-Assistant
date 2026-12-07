@@ -1,13 +1,17 @@
 """Role-Based Access Control (RBAC) & User Security Dependencies."""
 
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Dict, List, Optional
 from fastapi import Depends, Header
 from pydantic import BaseModel
+from sqlalchemy.orm import Session
 
 from backend.core.departments import resolve_user_department_code
-from backend.core.security import decode_access_token, get_password_hash
+from backend.core.security import decode_access_token
 from backend.core.exceptions import AuthenticationError, PermissionDeniedError
+import backend.db.session as db_session
+from backend.db.seed import DEMO_ACCOUNT_ORDER, seed_demo_users
+from backend.models.user import User
 
 
 class RoleEnum(str, Enum):
@@ -22,6 +26,8 @@ ROLE_LABELS: Dict[RoleEnum, str] = {
     RoleEnum.EMPLOYEE: "普通员工",
 }
 
+_ORDER_INDEX: Dict[str, int] = {name: idx for idx, name in enumerate(DEMO_ACCOUNT_ORDER)}
+
 
 class UserPayload(BaseModel):
     username: str
@@ -32,108 +38,59 @@ class UserPayload(BaseModel):
     role_label: str = ""
 
 
-# Initial Bootstrap Seed Users (In-Memory Demo/Dev User Directory - 9 Accounts)
-MOCK_USERS_DB: Dict[str, Dict[str, Any]] = {
-    "employee": {
-        "username": "employee",
-        "display_name": "林小晴",
-        "hashed_password": get_password_hash("emp123"),
-        "role": RoleEnum.EMPLOYEE,
-        "role_label": ROLE_LABELS[RoleEnum.EMPLOYEE],
-        "department": "人力资源部",
-        "department_code": "HR",
-    },
-    "emp_rd": {
-        "username": "emp_rd",
-        "display_name": "李娜",
-        "hashed_password": get_password_hash("emp123"),
-        "role": RoleEnum.EMPLOYEE,
-        "role_label": ROLE_LABELS[RoleEnum.EMPLOYEE],
-        "department": "研发部",
-        "department_code": "RD",
-    },
-    "mgr_it": {
-        "username": "mgr_it",
-        "display_name": "张伟",
-        "hashed_password": get_password_hash("manager123"),
-        "role": RoleEnum.MANAGER,
-        "role_label": "IT运维主管",
-        "department": "IT运维部",
-        "department_code": "IT",
-    },
-    "mgr_hr": {
-        "username": "mgr_hr",
-        "display_name": "赵敏",
-        "hashed_password": get_password_hash("manager123"),
-        "role": RoleEnum.MANAGER,
-        "role_label": "行政人事主管",
-        "department": "行政人事部",
-        "department_code": "HR",
-    },
-    "manager": {
-        "username": "manager",
-        "display_name": "陈志远",
-        "hashed_password": get_password_hash("manager123"),
-        "role": RoleEnum.MANAGER,
-        "role_label": ROLE_LABELS[RoleEnum.MANAGER],
-        "department": "采购管理部",
-        "department_code": "PROCUREMENT",
-    },
-    "mgr_finance": {
-        "username": "mgr_finance",
-        "display_name": "陈明",
-        "hashed_password": get_password_hash("manager123"),
-        "role": RoleEnum.MANAGER,
-        "role_label": "财务主管",
-        "department": "财务部",
-        "department_code": "FINANCE",
-    },
-    "mgr_security": {
-        "username": "mgr_security",
-        "display_name": "陆沉",
-        "hashed_password": get_password_hash("manager123"),
-        "role": RoleEnum.MANAGER,
-        "role_label": "信息安全主管",
-        "department": "信息安全与合规部",
-        "department_code": "SECURITY",
-    },
-    "mgr_cs": {
-        "username": "mgr_cs",
-        "display_name": "苏晴",
-        "hashed_password": get_password_hash("manager123"),
-        "role": RoleEnum.MANAGER,
-        "role_label": "客户服务主管",
-        "department": "客户服务部",
-        "department_code": "CS",
-    },
-    "admin": {
-        "username": "admin",
-        "display_name": "周明辉",
-        "hashed_password": get_password_hash("admin123"),
-        "role": RoleEnum.ADMIN,
-        "role_label": ROLE_LABELS[RoleEnum.ADMIN],
-        "department": "IT 系统管理部",
-        "department_code": "IT",
-    },
-}
+def serialize_demo_identity(user: User) -> Dict[str, str]:
+    """Serializes non-sensitive User metadata for identity switching and profiles."""
+    role_val = str(user.role or RoleEnum.EMPLOYEE.value).strip().lower()
+    try:
+        role_enum = RoleEnum(role_val)
+    except ValueError:
+        role_enum = RoleEnum.EMPLOYEE
+    role_label = str(user.role_label or ROLE_LABELS.get(role_enum, role_enum.value))
+    dept_code = str(user.department_code or resolve_user_department_code(user.department))
+    return {
+        "username": str(user.username or ""),
+        "display_name": str(user.name or user.username or ""),
+        "role": role_enum.value,
+        "role_label": role_label,
+        "department": str(user.department or ""),
+        "department_code": dept_code,
+    }
 
 
-def get_demo_identities() -> List[Dict[str, str]]:
-    """Returns non-sensitive demo identity metadata for dev/demo role switching."""
-    return [
-        {
-            "username": user["username"],
-            "display_name": user["display_name"],
-            "role": user["role"].value,
-            "role_label": user["role_label"],
-            "department": user["department"],
-            "department_code": str(user.get("department_code") or resolve_user_department_code(user["department"])),
-        }
-        for user in MOCK_USERS_DB.values()
-    ]
+def _query_demo_identities(db: Session) -> List[Dict[str, str]]:
+    seed_demo_users(db)
+    users = db.query(User).filter(User.username.isnot(None)).all()
+    users.sort(key=lambda u: (_ORDER_INDEX.get(str(u.username or ""), len(_ORDER_INDEX)), u.id))
+    return [serialize_demo_identity(u) for u in users if u.username]
 
 
-def resolve_user_from_token(token: str) -> UserPayload:
+def get_demo_identities(db: Optional[Session] = None) -> List[Dict[str, str]]:
+    """Returns non-sensitive demo identity metadata from the users table."""
+    if db is not None:
+        return _query_demo_identities(db)
+    with db_session.session_scope(db_session.SessionLocal) as session:
+        return _query_demo_identities(session)
+
+
+def _lookup_user_metadata(username: str, db: Optional[Session] = None) -> Dict[str, str]:
+    """Looks up non-sensitive user metadata from DB when JWT claims omit optional fields."""
+    def _fetch(session: Session) -> Dict[str, str]:
+        user = session.query(User).filter(User.username == username).first()
+        if user is None:
+            seed_demo_users(session)
+            user = session.query(User).filter(User.username == username).first()
+        return serialize_demo_identity(user) if user is not None else {}
+
+    try:
+        if db is not None:
+            return _fetch(db)
+        with db_session.session_scope(db_session.SessionLocal) as session:
+            return _fetch(session)
+    except Exception:
+        return {}
+
+
+def resolve_user_from_token(token: str, db: Optional[Session] = None) -> UserPayload:
     """Decodes a raw JWT token string and builds a validated UserPayload."""
     payload = decode_access_token(token)
     if not payload or "sub" not in payload or "role" not in payload:
@@ -144,16 +101,20 @@ def resolve_user_from_token(token: str) -> UserPayload:
     except ValueError as exc:
         raise AuthenticationError("Invalid user role in access token") from exc
 
-    username = payload["sub"]
-    seed_user = MOCK_USERS_DB.get(username, {})
-    display_name = payload.get("display_name") or seed_user.get("display_name") or username
-    department = payload.get("department") or seed_user.get("department") or "General"
+    username = str(payload["sub"])
+    has_all_claims = all(
+        payload.get(k) for k in ("display_name", "department", "department_code", "role_label")
+    )
+    db_user = {} if has_all_claims else _lookup_user_metadata(username, db=db)
+
+    display_name = payload.get("display_name") or db_user.get("display_name") or username
+    department = payload.get("department") or db_user.get("department") or "General"
     department_code = (
         payload.get("department_code")
-        or seed_user.get("department_code")
+        or db_user.get("department_code")
         or resolve_user_department_code(department)
     )
-    role_label = payload.get("role_label") or seed_user.get("role_label") or ROLE_LABELS.get(role_enum, role_enum.value)
+    role_label = payload.get("role_label") or db_user.get("role_label") or ROLE_LABELS.get(role_enum, role_enum.value)
 
     return UserPayload(
         username=username,

@@ -1,0 +1,325 @@
+"""Unit tests for persistent SQLAlchemy LangGraph Checkpointer, Redis L1 cache & HITL resume."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Dict, List, Optional
+
+import pytest
+from langchain_core.messages import HumanMessage
+from langgraph.types import Command
+from sqlalchemy import String, create_engine
+from sqlalchemy.orm import sessionmaker
+
+import backend.db.session as db_session_module
+from backend.db.session import Base
+from backend.graph.checkpointer import SQLAlchemyCheckpointSaver, get_checkpointer
+from backend.graph.state import AgentState
+from backend.graph.workflow import build_graph
+from backend.models.approval import Approval
+from backend.models.checkpoint import (
+    LangGraphCheckpoint,
+    LangGraphCheckpointBlob,
+    LangGraphCheckpointWrite,
+)
+
+
+class _InMemoryAsyncRedis:
+    def __init__(self, fail_mode: bool = False) -> None:
+        self.store: Dict[str, str] = {}
+        self.gets: List[str] = []
+        self.sets: List[str] = []
+        self.deletes: List[tuple[str, ...]] = []
+        self.fail_mode = fail_mode
+
+    async def get(self, key: str) -> Optional[str]:
+        self.gets.append(key)
+        if self.fail_mode:
+            raise ConnectionError("Redis offline")
+        return self.store.get(key)
+
+    async def set(self, key: str, val: str, ex: Optional[int] = None) -> bool:
+        self.sets.append(key)
+        if self.fail_mode:
+            raise ConnectionError("Redis offline")
+        self.store[key] = val
+        return True
+
+    async def delete(self, *keys: str) -> int:
+        self.deletes.append(tuple(keys))
+        if self.fail_mode:
+            raise ConnectionError("Redis offline")
+        removed = 0
+        for k in keys:
+            if k in self.store:
+                del self.store[k]
+                removed += 1
+        return removed
+
+
+@pytest.mark.asyncio
+async def test_sqlalchemy_checkpointer_cross_graph_rebuild_hitl_resume(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Interrupts an approval flow on Graph A, rebuilds Graph B, and resumes by thread_id."""
+    db_file = tmp_path / "persisted_ckpt.db"
+    eng = create_engine(
+        f"sqlite:///{db_file.as_posix()}",
+        connect_args={"check_same_thread": False},
+    )
+    FileSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=eng)
+    Base.metadata.create_all(bind=eng)
+    monkeypatch.setattr(db_session_module, "SessionLocal", FileSessionLocal)
+
+    thread_id = "thread_cross_rebuild_001"
+    config = {"configurable": {"thread_id": thread_id}}
+    try:
+        # Graph Instance A: run until HITL interrupt
+        graph_a = build_graph(checkpointer=SQLAlchemyCheckpointSaver(redis_cache_enabled=False))
+        initial_state: AgentState = {
+            "messages": [HumanMessage(content="申请大额采购：MacBook Pro 16 1台，单价 22999 元")],
+            "intent": "approval",
+            "metadata": {
+                "thread_id": thread_id,
+                "purchase_args": {
+                    "item_name": "MacBook Pro 16",
+                    "quantity": 1,
+                    "unit_price": 22999.0,
+                    "department": "研发部",
+                    "reason": "AI 模型开发工作站",
+                },
+            },
+        }
+        await graph_a.ainvoke(initial_state, config=config)
+
+        snap_a = await graph_a.aget_state(config)
+        assert snap_a is not None
+        assert snap_a.next == ("approval",)
+
+        with FileSessionLocal() as db:
+            ckpt_count = db.query(LangGraphCheckpoint).filter(
+                LangGraphCheckpoint.thread_id == thread_id
+            ).count()
+            assert ckpt_count >= 1
+            pending_app = db.query(Approval).filter(Approval.thread_id == thread_id).first()
+            assert pending_app is not None
+            assert pending_app.status == "PENDING"
+
+        # Graph Instance B (simulates fresh process restart with new CompiledStateGraph + Checkpointer)
+        graph_b = build_graph(checkpointer=SQLAlchemyCheckpointSaver(redis_cache_enabled=False))
+        snap_b = await graph_b.aget_state(config)
+        assert snap_b is not None
+        assert snap_b.next == ("approval",)
+
+        resumed = await graph_b.ainvoke(Command(resume={"action": "approve"}), config=config)
+        assert resumed["current_step"] == "completed"
+        assert resumed["metadata"]["approval_executed"] is True
+        assert resumed["metadata"]["approval_result"]["approval_status"] == "APPROVED_BY_SUPERVISOR"
+        assert resumed["metadata"]["approval_result"]["purchase_id"].startswith("PO-")
+
+        final_snap = await graph_b.aget_state(config)
+        assert final_snap.next == ()
+    finally:
+        eng.dispose()
+
+
+def test_checkpointer_writes_idx_map_write_once_and_special_overwrite(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies WRITES_IDX_MAP semantics: idx >= 0 write-once vs negative special writes overwrite."""
+    db_file = tmp_path / "writes_idx.db"
+    eng = create_engine(f"sqlite:///{db_file.as_posix()}", connect_args={"check_same_thread": False})
+    LocalSess = sessionmaker(autocommit=False, autoflush=False, bind=eng)
+    Base.metadata.create_all(bind=eng)
+    monkeypatch.setattr(db_session_module, "SessionLocal", LocalSess)
+
+    try:
+        saver = SQLAlchemyCheckpointSaver(redis_cache_enabled=False)
+        cfg = {"configurable": {"thread_id": "t_writes_1", "checkpoint_ns": ""}}
+        ckpt = {
+            "v": 1,
+            "id": "ckpt_001",
+            "ts": "2026-12-06T00:00:00Z",
+            "channel_values": {"intent": "retrieve"},
+            "channel_versions": {"intent": saver.get_next_version(None, None)},
+            "versions_seen": {},
+        }
+        saved_cfg = saver.put(cfg, ckpt, {"source": "loop", "step": 1}, ckpt["channel_versions"])
+
+        # First normal write (idx=0) + special __interrupt__ write (idx=-3)
+        saver.put_writes(
+            saved_cfg,
+            [("intent", "retrieve"), ("__interrupt__", {"id": "first"})],
+            task_id="task_1",
+            task_path="approval",
+        )
+        # Second call with same task_id: normal idx=0 must NOT overwrite, __interrupt__ (idx=-3) MUST overwrite
+        saver.put_writes(
+            saved_cfg,
+            [("intent", "tool_overwritten_attempt"), ("__interrupt__", {"id": "second"})],
+            task_id="task_1",
+            task_path="approval",
+        )
+
+        loaded = saver.get_tuple(saved_cfg)
+        assert loaded is not None
+        writes_map = {(tid, ch): val for tid, ch, val in loaded.pending_writes}
+        assert writes_map[("task_1", "intent")] == "retrieve"
+        assert writes_map[("task_1", "__interrupt__")] == {"id": "second"}
+    finally:
+        eng.dispose()
+
+
+@pytest.mark.asyncio
+async def test_checkpointer_redis_l1_cache_hit_invalidation_and_graceful_degradation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies Redis L1 hot cache population, hit, invalidation on write, and offline MySQL fallback."""
+    db_file = tmp_path / "redis_l1.db"
+    eng = create_engine(f"sqlite:///{db_file.as_posix()}", connect_args={"check_same_thread": False})
+    LocalSess = sessionmaker(autocommit=False, autoflush=False, bind=eng)
+    Base.metadata.create_all(bind=eng)
+    monkeypatch.setattr(db_session_module, "SessionLocal", LocalSess)
+
+    try:
+        fake_redis = _InMemoryAsyncRedis(fail_mode=False)
+        saver = SQLAlchemyCheckpointSaver(
+            redis_cache_enabled=True,
+            redis_ttl_seconds=120,
+            redis_client_override=fake_redis,
+        )
+        cfg = {"configurable": {"thread_id": "t_redis_1", "checkpoint_ns": ""}}
+        v1 = saver.get_next_version(None, None)
+        ckpt1 = {
+            "v": 1,
+            "id": "0001",
+            "ts": "2026-12-06T00:00:01Z",
+            "channel_values": {"intent": "chat"},
+            "channel_versions": {"intent": v1},
+            "versions_seen": {},
+        }
+        saved1 = await saver.aput(cfg, ckpt1, {"source": "loop", "step": 1}, {"intent": v1})
+        assert len(fake_redis.deletes) == 1
+
+        # Miss on first aget_tuple -> reads SQLite and warms Redis L1
+        tup1 = await saver.aget_tuple({"configurable": {"thread_id": "t_redis_1"}})
+        assert tup1 is not None
+        assert tup1.checkpoint["channel_values"]["intent"] == "chat"
+        assert len(fake_redis.sets) == 2  # item key + latest key
+
+        # Second aget_tuple -> hits Redis L1 even if SQLite row is temporarily queried
+        prev_gets = len(fake_redis.gets)
+        tup2 = await saver.aget_tuple({"configurable": {"thread_id": "t_redis_1"}})
+        assert tup2 is not None
+        assert tup2.checkpoint["id"] == "0001"
+        assert len(fake_redis.gets) > prev_gets
+
+        # aput_writes invalidates Redis L1 key
+        await saver.aput_writes(saved1, [("intent", "retrieve")], task_id="task_a")
+        assert len(fake_redis.deletes) == 2
+
+        # Degrade gracefully when Redis goes offline
+        fake_redis.fail_mode = True
+        tup3 = await saver.aget_tuple({"configurable": {"thread_id": "t_redis_1"}})
+        assert tup3 is not None
+        assert tup3.checkpoint["id"] == "0001"
+    finally:
+        eng.dispose()
+
+
+@pytest.mark.asyncio
+async def test_checkpointer_list_allowlist_and_delete_thread(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies alist(filter, before, limit), with_allowlist(), and adelete_thread cleanup."""
+    db_file = tmp_path / "list_delete.db"
+    eng = create_engine(f"sqlite:///{db_file.as_posix()}", connect_args={"check_same_thread": False})
+    LocalSess = sessionmaker(autocommit=False, autoflush=False, bind=eng)
+    Base.metadata.create_all(bind=eng)
+    monkeypatch.setattr(db_session_module, "SessionLocal", LocalSess)
+
+    try:
+        saver = SQLAlchemyCheckpointSaver(redis_cache_enabled=False)
+        cloned = saver.with_allowlist([("backend", "graph")])
+        assert isinstance(cloned, SQLAlchemyCheckpointSaver)
+
+        cfg = {"configurable": {"thread_id": "t_list_1", "checkpoint_ns": ""}}
+        for step in (1, 2, 3):
+            ver = saver.get_next_version(None if step == 1 else f"{step - 1:032}.0", None)
+            ckpt = {
+                "v": 1,
+                "id": f"ckpt_{step:04d}",
+                "ts": f"2026-12-06T00:00:0{step}Z",
+                "channel_values": {"agent_steps": step},
+                "channel_versions": {"agent_steps": ver},
+                "versions_seen": {},
+            }
+            await saver.aput(cfg, ckpt, {"source": "loop", "step": step}, {"agent_steps": ver})
+
+        items = [item async for item in saver.alist(cfg, limit=2)]
+        assert [i.checkpoint["id"] for i in items] == ["ckpt_0003", "ckpt_0002"]
+
+        before_items = [
+            item
+            async for item in saver.alist(
+                cfg,
+                before={"configurable": {"thread_id": "t_list_1", "checkpoint_id": "ckpt_0003"}},
+                filter={"step": 2},
+            )
+        ]
+        assert len(before_items) == 1
+        assert before_items[0].checkpoint["id"] == "ckpt_0002"
+
+        await saver.adelete_thread("t_list_1")
+        assert await saver.aget_tuple(cfg) is None
+        with LocalSess() as db:
+            assert db.query(LangGraphCheckpoint).count() == 0
+            assert db.query(LangGraphCheckpointBlob).count() == 0
+            assert db.query(LangGraphCheckpointWrite).count() == 0
+    finally:
+        eng.dispose()
+
+
+def test_checkpoint_orm_longblob_and_utf8mb4_index_budget() -> None:
+    """Verifies LONGBLOB MySQL variant and InnoDB utf8mb4 PK/index width <= 3072 bytes."""
+    from sqlalchemy.dialects import mysql
+
+    assert isinstance(
+        LangGraphCheckpoint.__table__.c.checkpoint.type.dialect_impl(mysql.dialect()),
+        mysql.LONGBLOB,
+    )
+    assert isinstance(
+        LangGraphCheckpoint.__table__.c.metadata.type.dialect_impl(mysql.dialect()),
+        mysql.LONGBLOB,
+    )
+    assert isinstance(
+        LangGraphCheckpointBlob.__table__.c.blob.type.dialect_impl(mysql.dialect()),
+        mysql.LONGBLOB,
+    )
+    assert isinstance(
+        LangGraphCheckpointWrite.__table__.c.blob.type.dialect_impl(mysql.dialect()),
+        mysql.LONGBLOB,
+    )
+
+    for tbl in (
+        LangGraphCheckpoint.__table__,
+        LangGraphCheckpointBlob.__table__,
+        LangGraphCheckpointWrite.__table__,
+    ):
+        pk_bytes = sum(
+            (col.type.length * 4 if isinstance(col.type, String) and col.type.length else 8)
+            for col in tbl.primary_key.columns
+        )
+        assert pk_bytes <= 3072
+        for idx in tbl.indexes:
+            idx_bytes = sum(
+                (col.type.length * 4 if isinstance(col.type, String) and col.type.length else 8)
+                for col in idx.columns
+            )
+            assert idx_bytes <= 3072
+
+    assert isinstance(get_checkpointer(), SQLAlchemyCheckpointSaver)

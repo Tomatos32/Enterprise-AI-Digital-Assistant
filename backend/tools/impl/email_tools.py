@@ -1,9 +1,15 @@
 """Email Notification Dispatch Tool Implementation."""
 
+import asyncio
 import random
 from datetime import datetime
 from typing import Dict, Any
 from backend.tools.registry import register_tool
+
+
+async def asend_email(to_email: str, subject: str, body: str) -> Dict[str, Any]:
+    """Asynchronously simulates sending an email notification without blocking the event loop."""
+    return await asyncio.to_thread(send_email, to_email=to_email, subject=subject, body=body)
 
 
 @register_tool(
@@ -17,7 +23,8 @@ from backend.tools.registry import register_tool
             "body": {"type": "string", "description": "邮件正文内容"}
         },
         "required": ["to_email", "subject", "body"]
-    }
+    },
+    async_func=asend_email,
 )
 def send_email(to_email: str, subject: str, body: str) -> Dict[str, Any]:
     """Simulates sending an email notification."""

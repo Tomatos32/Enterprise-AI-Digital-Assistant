@@ -23,9 +23,11 @@ from backend.core.departments import (
     resolve_ticket_creation_fields,
 )
 from backend.core.exceptions import PermissionDeniedError
-from backend.core.rbac import MOCK_USERS_DB, RoleEnum, UserPayload, get_optional_current_user
+from backend.core.rbac import RoleEnum, UserPayload, get_optional_current_user
+from backend.db.seed import seed_demo_users
 from backend.db.session import get_db
 from backend.models.ticket import Ticket
+from backend.models.user import User
 
 router = APIRouter()
 
@@ -223,6 +225,34 @@ def _filter_tickets_by_scope(
     return tickets
 
 
+def _resolve_user_by_username(db: Session, username: str) -> Optional[User]:
+    clean = username.strip()
+    if not clean:
+        return None
+    user = db.query(User).filter(User.username == clean).first()
+    if user is None:
+        seed_demo_users(db)
+        user = db.query(User).filter(User.username == clean).first()
+    return user
+
+
+def _assign_ticket_handler(
+    db: Session,
+    ticket: Ticket,
+    requested_assignee: Optional[str],
+    actor_username: str,
+    actor_name: str,
+) -> None:
+    if requested_assignee and requested_assignee.strip():
+        assignee_key = requested_assignee.strip()
+        assignee_user = _resolve_user_by_username(db, assignee_key)
+        ticket.assignee_username = assignee_key
+        ticket.assignee_name = str((assignee_user.name if assignee_user else None) or assignee_key)
+    elif not ticket.assignee_username:
+        ticket.assignee_username = actor_username
+        ticket.assignee_name = actor_name
+
+
 def _generate_unique_ticket_id(db: Session) -> str:
     today_str = datetime.now().strftime("%Y%m%d")
     for _ in range(10):
@@ -390,10 +420,17 @@ def create_ticket_api(
 
     if current_user is not None:
         applicant_username: Optional[str] = current_user.username
-        applicant_name: Optional[str] = current_user.display_name or current_user.username
-        applicant_dept: Optional[str] = current_user.department
+        applicant_user = _resolve_user_by_username(db, current_user.username)
+        applicant_employee_id: Optional[str] = applicant_user.employee_id if applicant_user else None
+        applicant_name: Optional[str] = current_user.display_name or (
+            applicant_user.name if applicant_user else current_user.username
+        )
+        applicant_dept: Optional[str] = current_user.department or (
+            applicant_user.department if applicant_user else None
+        )
         actor_role = current_user.role.value
     else:
+        applicant_employee_id = None
         applicant_username = None
         applicant_name = "系统提交"
         applicant_dept = None
@@ -418,6 +455,7 @@ def create_ticket_api(
         priority=p_code,
         department=dept_code,
         status=initial_status,
+        applicant_employee_id=applicant_employee_id,
         applicant_username=applicant_username,
         applicant_name=applicant_name,
         applicant_department=applicant_dept,
@@ -478,24 +516,10 @@ def perform_ticket_action(
         ticket.reviewer_name = actor_name
         ticket.review_comment = comment or "主管审核驳回"
     elif action == "start":
-        if req.assignee_username:
-            assignee_key = req.assignee_username.strip()
-            seed_assignee = MOCK_USERS_DB.get(assignee_key, {})
-            ticket.assignee_username = assignee_key
-            ticket.assignee_name = str(seed_assignee.get("display_name") or assignee_key)
-        elif not ticket.assignee_username:
-            ticket.assignee_username = actor_username
-            ticket.assignee_name = actor_name
+        _assign_ticket_handler(db, ticket, req.assignee_username, actor_username, actor_name)
         ticket.started_at = now_utc
     elif action == "resolve":
-        if req.assignee_username:
-            assignee_key = req.assignee_username.strip()
-            seed_assignee = MOCK_USERS_DB.get(assignee_key, {})
-            ticket.assignee_username = assignee_key
-            ticket.assignee_name = str(seed_assignee.get("display_name") or assignee_key)
-        elif not ticket.assignee_username:
-            ticket.assignee_username = actor_username
-            ticket.assignee_name = actor_name
+        _assign_ticket_handler(db, ticket, req.assignee_username, actor_username, actor_name)
         ticket.resolution_note = comment or ticket.resolution_note or "问题已处理完成，请申请人确认关闭"
         ticket.resolved_at = now_utc
     elif action == "close":

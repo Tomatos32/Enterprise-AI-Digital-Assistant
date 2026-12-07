@@ -7,17 +7,20 @@ Supported Backends:
 """
 
 from abc import ABC, abstractmethod
+import asyncio
 import hashlib
 import inspect
 import logging
 import math
 import re
 import threading
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 import httpx
 
 from backend.core.config import settings
+from backend.core.http_pool import get_async_http_client
 from backend.core.metrics import record_llm_tokens
+from backend.core.resilience import acquire_subsystem_semaphore, async_retry_with_backoff
 from backend.db.session import is_testing_mode
 
 logger = logging.getLogger(__name__)
@@ -74,6 +77,14 @@ class BaseEmbeddingEngine(ABC):
     def embed_batch(self, texts: List[str], dim: Optional[int] = None) -> List[List[float]]:
         """Embeds a batch of passage strings."""
         pass
+
+    async def aembed_text(self, text: str, dim: Optional[int] = None) -> List[float]:
+        """Asynchronously embeds a single query or passage string."""
+        return await asyncio.to_thread(self.embed_text, text, dim=dim)
+
+    async def aembed_batch(self, texts: List[str], dim: Optional[int] = None) -> List[List[float]]:
+        """Asynchronously embeds a batch of passage strings."""
+        return await asyncio.to_thread(self.embed_batch, texts, dim=dim)
 
     @property
     @abstractmethod
@@ -214,6 +225,16 @@ class FastEmbedEngine(BaseEmbeddingEngine):
         self._validate_dim(dim)
         return vectors
 
+    async def aembed_text(self, text: str, dim: Optional[int] = None) -> List[float]:
+        async with acquire_subsystem_semaphore("embedding"):
+            return await asyncio.to_thread(self.embed_text, text, dim=dim)
+
+    async def aembed_batch(self, texts: List[str], dim: Optional[int] = None) -> List[List[float]]:
+        if not texts:
+            return []
+        async with acquire_subsystem_semaphore("embedding"):
+            return await asyncio.to_thread(self.embed_batch, texts, dim=dim)
+
 
 class OpenAIEmbeddingEngine(BaseEmbeddingEngine):
     """OpenAI-Compatible & SiliconFlow Embedding API Engine (proxy-isolated via trust_env=False)."""
@@ -266,9 +287,9 @@ class OpenAIEmbeddingEngine(BaseEmbeddingEngine):
         results = self.embed_batch([text], dim=dim)
         return results[0]
 
-    def embed_batch(self, texts: List[str], dim: Optional[int] = None) -> List[List[float]]:
-        if not texts:
-            return []
+    def _build_request_spec(
+        self, texts: List[str], dim: Optional[int] = None
+    ) -> Tuple[str, Dict[str, str], Dict[str, Any], Optional[int], httpx.Timeout]:
         url = (
             self._api_base
             if self._api_base.endswith("/embeddings")
@@ -292,11 +313,11 @@ class OpenAIEmbeddingEngine(BaseEmbeddingEngine):
             write=min(10.0, self._timeout),
             pool=5.0,
         )
-        with httpx.Client(trust_env=False, timeout=timeout_cfg) as client:
-            resp = client.post(url, json=payload, headers=headers)
-            resp.raise_for_status()
-            data = resp.json()
+        return url, headers, payload, requested_dim, timeout_cfg
 
+    def _parse_response_vectors(
+        self, data: Dict[str, Any], requested_dim: Optional[int]
+    ) -> List[List[float]]:
         usage = data.get("usage")
         if isinstance(usage, dict):
             try:
@@ -317,6 +338,34 @@ class OpenAIEmbeddingEngine(BaseEmbeddingEngine):
                     f"expected {requested_dim}."
                 )
         return vectors
+
+    def embed_batch(self, texts: List[str], dim: Optional[int] = None) -> List[List[float]]:
+        if not texts:
+            return []
+        url, headers, payload, requested_dim, timeout_cfg = self._build_request_spec(texts, dim=dim)
+        with httpx.Client(trust_env=False, timeout=timeout_cfg) as client:
+            resp = client.post(url, json=payload, headers=headers)
+            resp.raise_for_status()
+            data = resp.json()
+        return self._parse_response_vectors(data, requested_dim)
+
+    async def aembed_text(self, text: str, dim: Optional[int] = None) -> List[float]:
+        results = await self.aembed_batch([text], dim=dim)
+        return results[0]
+
+    async def aembed_batch(self, texts: List[str], dim: Optional[int] = None) -> List[List[float]]:
+        if not texts:
+            return []
+        url, headers, payload, requested_dim, timeout_cfg = self._build_request_spec(texts, dim=dim)
+        client = get_async_http_client(trust_env=False, timeout=timeout_cfg)
+
+        async def _post_embeddings() -> Dict[str, Any]:
+            resp = await client.post(url, json=payload, headers=headers)
+            resp.raise_for_status()
+            return resp.json()
+
+        data = await async_retry_with_backoff(_post_embeddings, semaphore_name="embedding")
+        return self._parse_response_vectors(data, requested_dim)
 
 
 class LocalSemanticEngine(BaseEmbeddingEngine):
@@ -400,6 +449,14 @@ class LocalSemanticEngine(BaseEmbeddingEngine):
 
     def embed_batch(self, texts: List[str], dim: Optional[int] = None) -> List[List[float]]:
         return [self.embed_text(t, dim=dim) for t in texts]
+
+    async def aembed_text(self, text: str, dim: Optional[int] = None) -> List[float]:
+        return self.embed_text(text, dim=dim)
+
+    async def aembed_batch(self, texts: List[str], dim: Optional[int] = None) -> List[List[float]]:
+        if len(texts) > 8:
+            return await asyncio.to_thread(self.embed_batch, texts, dim=dim)
+        return self.embed_batch(texts, dim=dim)
 
 
 def reset_embedding_engine() -> None:
@@ -528,6 +585,18 @@ def get_embeddings_batch(texts: List[str], dim: Optional[int] = None) -> List[Li
     """Generates embedding vectors for a batch of texts using the active engine."""
     engine = get_embedding_engine()
     return engine.embed_batch(texts, dim=dim)
+
+
+async def aget_embedding(text: str, dim: Optional[int] = None) -> List[float]:
+    """Asynchronously generates an embedding vector for a given text using the active engine."""
+    engine = get_embedding_engine()
+    return await engine.aembed_text(text, dim=dim)
+
+
+async def aget_embeddings_batch(texts: List[str], dim: Optional[int] = None) -> List[List[float]]:
+    """Asynchronously generates embedding vectors for a batch of texts using the active engine."""
+    engine = get_embedding_engine()
+    return await engine.aembed_batch(texts, dim=dim)
 
 
 def get_embedding_engine_info() -> Dict[str, Any]:
