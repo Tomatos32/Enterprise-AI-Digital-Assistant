@@ -1,10 +1,11 @@
 """Comprehensive Unit & Integration Tests for Issue-0061:
 Multi-Turn Coreference Resolution, Implicit Ellipsis Completion,
 Hybrid Contextual Query Rewriting, Cross-Domain Soft-Weighted Retrieval,
-Graph RAG Standalone Query Alignment, and Startup BM25 Upload Sync.
+Retrieve Node Standalone Query Alignment, and Startup BM25 Upload Sync.
 """
 
 import asyncio
+import importlib
 from pathlib import Path
 from typing import Any, List
 from unittest.mock import patch
@@ -27,6 +28,8 @@ from backend.rag.query_rewriter import (
     _parse_llm_rewriter_json,
 )
 from backend.rag.retriever import HybridRetriever, Reranker, get_hybrid_retriever
+
+retrieve_node_module = importlib.import_module("backend.graph.nodes.retrieve_node")
 
 
 class _FakeAsyncClient:
@@ -438,60 +441,84 @@ async def test_rewriter_llm_stream_isolation_in_astream_events() -> None:
 
 
 @pytest.mark.asyncio
-async def test_retrieve_node_passes_standalone_query_to_graph_rag() -> None:
-    """Verifies retrieve_node feeds rewritten standalone_query into Graph RAG for multi-turn reasoning."""
-    # 1. Pronoun follow-up targeting Knowledge Graph entity MacBook Pro M3
+async def test_retrieve_node_passes_standalone_query_to_retriever(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies retrieve_node feeds rewritten standalone_query into HybridRetriever.aretrieve for multi-turn queries."""
+
+    class _CapturingRetriever:
+        def __init__(self) -> None:
+            self.calls: List[dict[str, Any]] = []
+
+        async def aretrieve(self, **kwargs: Any) -> List[Document]:
+            self.calls.append(dict(kwargs))
+            hyde_fn = kwargs.get("hyde_generator_fn")
+            if callable(hyde_fn):
+                await hyde_fn()
+            return [
+                Document(
+                    page_content=f"命中条款：{kwargs.get('query', '')}",
+                    metadata={"source_file": "02_PROCUREMENT.md", "rerank_score": 0.91},
+                )
+            ]
+
+    capturing = _CapturingRetriever()
+    monkeypatch.setattr(retrieve_node_module, "get_hybrid_retriever", lambda **kwargs: capturing)
+
+    # 1. Pronoun follow-up targeting MacBook Pro M3
     state_pronoun: AgentState = {
         "messages": [
             HumanMessage(content="研发部的标准开发机 MacBook Pro M3 怎么样？"),
             AIMessage(content="研发部标准开发机为 MacBook Pro M3。"),
             HumanMessage(content="它的参考单价是多少？"),
         ],
-        "user_id": "u_graph_coref",
-        "session_id": "s_graph_coref",
+        "user_id": "u_ret_coref",
+        "session_id": "s_ret_coref",
         "current_step": "init",
         "context": [],
         "metadata": {"existing_flag": "keep_me"},
     }
-    with patch("backend.rag.query_rewriter.get_rewriter_llm", return_value=None):
+    with (
+        patch("backend.rag.query_rewriter.get_rewriter_llm", return_value=None),
+        patch("backend.rag.hyde.get_hyde_llm", return_value=None),
+    ):
         res_pronoun = await retrieve_node(state_pronoun)
 
     assert res_pronoun["current_step"] == "retrieved"
     assert res_pronoun["metadata"]["existing_flag"] == "keep_me"
     assert res_pronoun["metadata"]["coreference_resolved"] is True
     assert "MacBook Pro M3" in res_pronoun["metadata"]["rewritten_query"]
+    assert len(capturing.calls) == 1
+    assert capturing.calls[0]["query"] == res_pronoun["metadata"]["rewritten_query"]
+    assert "MacBook Pro M3" in capturing.calls[0]["query"]
+    assert len(res_pronoun["context"]) == 1
 
-    graph_ctx = next(
-        (c for c in res_pronoun["context"] if c.get("metadata", {}).get("type") == "graph_rag_topological_reasoning"),
-        None,
-    )
-    assert graph_ctx is not None
-    assert "MacBook Pro M3" in graph_ctx["metadata"]["detected_entities"]
-    assert "¥16,000" in graph_ctx["content"]
-
-    # 2. Parallel sibling follow-up targeting Knowledge Graph department 市场部
+    # 2. Parallel sibling follow-up targeting 市场部
     state_sibling: AgentState = {
         "messages": [
             HumanMessage(content="研发部主管采购审批上限是多少？"),
             AIMessage(content="研发部主管为技术总监，采购单笔审批上限为 ¥20,000。"),
             HumanMessage(content="那市场部呢？"),
         ],
-        "user_id": "u_graph_sibling",
-        "session_id": "s_graph_sibling",
+        "user_id": "u_ret_sibling",
+        "session_id": "s_ret_sibling",
         "current_step": "init",
         "context": [],
         "metadata": {},
     }
-    with patch("backend.rag.query_rewriter.get_rewriter_llm", return_value=None):
+    with (
+        patch("backend.rag.query_rewriter.get_rewriter_llm", return_value=None),
+        patch("backend.rag.hyde.get_hyde_llm", return_value=None),
+    ):
         res_sibling = await retrieve_node(state_sibling)
 
-    graph_ctx_2 = next(
-        (c for c in res_sibling["context"] if c.get("metadata", {}).get("type") == "graph_rag_topological_reasoning"),
-        None,
-    )
-    assert graph_ctx_2 is not None
-    assert "市场部" in graph_ctx_2["metadata"]["detected_entities"]
-    assert "¥15,000" in graph_ctx_2["content"]
+    assert res_sibling["current_step"] == "retrieved"
+    assert res_sibling["metadata"]["coreference_resolved"] is True
+    assert len(capturing.calls) == 2
+    assert capturing.calls[1]["query"] == res_sibling["metadata"]["rewritten_query"]
+    assert "市场部" in capturing.calls[1]["query"]
+    assert "审批" in capturing.calls[1]["query"] or "采购" in capturing.calls[1]["query"]
+    assert len(res_sibling["context"]) == 1
 
 
 def test_hybrid_retriever_startup_loads_uploaded_backend_data_into_bm25(

@@ -224,17 +224,8 @@ def build_traceable_sources(
             continue
         seen_doc_ids.add(doc_id)
 
-        title = (
-            "《企业知识图谱》"
-            if source_file == "enterprise_knowledge_graph"
-            else f"《{source_file}》"
-        )
-        default_tag = (
-            "知识图谱"
-            if meta.get("type") == "graph_rag_topological_reasoning"
-            else "制度条款"
-        )
-        tag = str(meta.get("category") or default_tag)
+        title = f"《{source_file}》"
+        tag = str(meta.get("category") or "制度条款")
 
         parsed_score = _safe_float(meta.get("score"))
         parsed_rerank = _safe_float(meta.get("rerank_score"))

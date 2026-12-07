@@ -148,17 +148,7 @@ def _is_low_confidence_context(context: List[Dict[str, Any]], min_score: float =
                 return False
             continue
 
-        # 3. Graph RAG topological reasoning context (when triples are matched with non-empty content)
-        if meta.get("type") == "graph_rag_topological_reasoning":
-            try:
-                triples_count = int(meta.get("triples_count") or 0)
-            except (TypeError, ValueError):
-                triples_count = 0
-            if triples_count > 0 and content:
-                return False
-            continue
-
-        # 4. Sparse BM25 score fallback ONLY when neither rerank_score nor dense score is present
+        # 3. Sparse BM25 score fallback ONLY when neither rerank_score nor dense score is present
         raw_bm25 = meta.get("bm25_score")
         if raw_bm25 is not None:
             bm25_val = _safe_float(raw_bm25)

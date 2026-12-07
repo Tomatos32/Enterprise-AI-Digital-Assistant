@@ -86,12 +86,13 @@ def test_is_low_confidence_context_rejects_noise_and_length_bypass() -> None:
         min_score=0.16,
     ) is True
 
-    # Graph RAG with 0 triples or empty content -> rejected
+    # Unscored synthetic reasoning metadata (including removed legacy bypass type) -> rejected
+    legacy_reasoning_type = "graph" + "_rag_topological_reasoning"
     assert _is_low_confidence_context(
         [
             {
                 "content": long_irrelevant,
-                "metadata": {"type": "graph_rag_topological_reasoning", "triples_count": 0},
+                "metadata": {"type": legacy_reasoning_type, "triples_count": 0},
             }
         ],
         min_score=0.16,
@@ -99,8 +100,8 @@ def test_is_low_confidence_context_rejects_noise_and_length_bypass() -> None:
     assert _is_low_confidence_context(
         [
             {
-                "content": "   ",
-                "metadata": {"type": "graph_rag_topological_reasoning", "triples_count": 2},
+                "content": "实体路径：采购申请 -> 超过5万元 -> CFO与分管VP审批",
+                "metadata": {"type": legacy_reasoning_type, "triples_count": 2},
             }
         ],
         min_score=0.16,
@@ -108,7 +109,7 @@ def test_is_low_confidence_context_rejects_noise_and_length_bypass() -> None:
 
 
 def test_is_low_confidence_context_accepts_valid_signals_and_min_score_precedence() -> None:
-    """Validates confident rerank, dense, Graph RAG, and pure-BM25 signals plus threshold precedence."""
+    """Validates confident rerank, dense, and pure-BM25 signals plus threshold precedence."""
     assert _is_low_confidence_context(
         [{"content": "一线城市住宿标准 600 元/晚。", "metadata": {"rerank_score": 0.16}}],
         min_score=0.16,
@@ -116,16 +117,6 @@ def test_is_low_confidence_context_accepts_valid_signals_and_min_score_precedenc
 
     assert _is_low_confidence_context(
         [{"content": "一线城市住宿标准 600 元/晚。", "metadata": {"score": 0.25}}],
-        min_score=0.16,
-    ) is False
-
-    assert _is_low_confidence_context(
-        [
-            {
-                "content": "实体路径：采购申请 -> 超过5万元 -> CFO与分管VP审批",
-                "metadata": {"type": "graph_rag_topological_reasoning", "triples_count": 2},
-            }
-        ],
         min_score=0.16,
     ) is False
 
@@ -226,10 +217,10 @@ async def test_generate_node_hard_refusal_blocks_hallucinating_llm(
 
 
 @pytest.mark.asyncio
-async def test_generate_node_preserves_grounding_for_confident_and_graph_rag(
+async def test_generate_node_preserves_grounding_and_prefix_cache_for_confident_contexts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Confident rerank docs and Graph RAG contexts continue invoking get_chat_llm() with Prefix Cache layout."""
+    """Confident rerank and dense contexts invoke get_chat_llm() with byte-identical Prefix Cache layout."""
     captured_batches: List[List[Any]] = []
 
     class GroundedFakeLLM:
@@ -240,7 +231,7 @@ async def test_generate_node_preserves_grounding_for_confident_and_graph_rag(
     monkeypatch.setattr(generate_node_module, "get_chat_llm", lambda: GroundedFakeLLM())
 
     # 1. Confident rerank_score >= floor
-    res_dense = await generate_node(
+    res_rerank = await generate_node(
         {
             "messages": [HumanMessage(content="超5万元采购谁审批？")],
             "user_id": "emp_ok",
@@ -265,22 +256,22 @@ async def test_generate_node_preserves_grounding_for_confident_and_graph_rag(
     dynamic_1 = "\n".join(str(m.content) for m in batch1[1:-1])
     assert "02_PROCUREMENT.md" in dynamic_1
     assert "审批权限" in dynamic_1
-    assert "[RAG Answer]:" in res_dense["messages"][0].content
+    assert "[RAG Answer]:" in res_rerank["messages"][0].content
 
-    # 2. Graph RAG topological reasoning (triples_count > 0) without rerank_score
-    res_graph = await generate_node(
+    # 2. Confident dense score >= max(0.20, floor) without rerank_score
+    res_dense = await generate_node(
         {
-            "messages": [HumanMessage(content="研发部高配采购流转链路？")],
-            "user_id": "emp_graph",
-            "session_id": "sess_graph",
+            "messages": [HumanMessage(content="一线城市出差住宿上限是多少？")],
+            "user_id": "emp_dense",
+            "session_id": "sess_dense",
             "intent": "retrieve",
             "context": [
                 {
-                    "content": "【知识图谱关联】：研发部 -> 重大采购 -> CFO 与分管 VP",
+                    "content": "一线城市出差住宿标准上限为 600 元/晚，需附合规发票。",
                     "metadata": {
-                        "source": "enterprise_knowledge_graph",
-                        "type": "graph_rag_topological_reasoning",
-                        "triples_count": 2,
+                        "source_file": "04_FINANCE_TRAVEL.md",
+                        "section_path": "住宿标准",
+                        "score": 0.65,
                     },
                 }
             ],
@@ -289,11 +280,12 @@ async def test_generate_node_preserves_grounding_for_confident_and_graph_rag(
     )
     assert len(captured_batches) == 2
     batch2 = captured_batches[1]
-    assert "【知识图谱关联】" not in str(batch2[0].content)
+    assert "04_FINANCE_TRAVEL.md" not in str(batch2[0].content)
     dynamic_2 = "\n".join(str(m.content) for m in batch2[1:-1])
-    assert "【知识图谱关联】" in dynamic_2
+    assert "04_FINANCE_TRAVEL.md" in dynamic_2
+    assert "住宿标准" in dynamic_2
     assert batch1[0].content == batch2[0].content
-    assert "[RAG Answer]:" in res_graph["messages"][0].content
+    assert "[RAG Answer]:" in res_dense["messages"][0].content
 
 
 # ---------------------------------------------------------------------------

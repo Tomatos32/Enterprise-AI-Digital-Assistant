@@ -11,7 +11,7 @@
 
 ```text
 【Demo 底座与交互闭环 (Issue-0001~0067)】████████████████████████████ 100% (已归档 · 466 tests pass)
-【生产级深度改造 (Issue-0068~0078)】      █████████████████████░░░░░░░  73% (8/11 · Sprint P-01 + P-02 全部完成, Sprint P-03 进行中 · 537 tests pass)
+【生产级深度改造 (Issue-0068~0078)】      ███████████████████████░░░░░  82% (9/11 · Sprint P-01 + P-02 全部完成, Sprint P-03 50% (2/4) · 512 tests pass)
 ```
 
 | 阶段 | Issue 范围 | 已交付并保留的核心能力（浓缩） |
@@ -31,7 +31,7 @@
 3. **P2 孤儿模块分流**：
    * **与 Demo 工单/审批闭环有关**（`saga_orchestrator.py`、`it/finance_subgraph` 权限与报销能力、`rbac.py` 用户目录）→ **去 Mock 并真实写入 MySQL 8.4**（`Issue-0075`）；
    * **重复引擎/缓存/遥测**（`core/database.py`、`llm_infra.py`、`llm_gateway.py`、`telemetry.py`）→ **合并收敛进主模块或原地升级**（`Issue-0068`/`0074`/`0077`）；
-   * **非闭环纯空壳玩具**（`graph_rag.py`、`swarm_router.py`、`canary_controller.py`、`disaster_recovery.py`）→ **清除代码并登记远期搁置**（`Issue-0075`/`0076`）。
+   * **非闭环纯空壳玩具**（`graph_rag.py`、`swarm_router.py`、`canary_controller.py`、`disaster_recovery.py`）→ **清除代码并登记远期搁置**（`Issue-0075`/`0076` 已完成物理清理）。
 
 ---
 
@@ -80,7 +80,7 @@ Sprint P-03 (工单真库联动、减负、白盒 Trace 与容器交付 · P1/P2
 | Issue | 优先级 | 核心目标 | 具体改动位置 | 具体改动趋势与验收口径 | 状态 |
 | :--- | :---: | :--- | :--- | :--- | :---: |
 | **Issue-0075** | `P2→P1` | **工单闭环孤儿去 Mock 与 MySQL 8.4 真实事务联动** | `backend/models/user.py`, `backend/migrations/versions/20261206_0003_add_user_auth_columns.py`, `backend/db/seed.py`, `backend/core/{rbac,saga_orchestrator,context_window}.py`, `backend/api/v1/{auth,approval,tickets}.py`, `backend/adapters/mock_impl.py`, `backend/tools/{registry,slot_extractor}.py`, `backend/tools/impl/{__init__,permission_tools,reimbursement_tools}.py`, `backend/graph/nodes/{approval_node,tool_node,router_node}.py`, `backend/graph/{swarm_router,subgraphs/*}`(移除), `benchmark/production_load_test.py`, `backend/tests/unit/{test_saga_rollback,test_subgraphs,test_tools,test_auth_role_isolation,test_mysql_schema_and_fk,test_production_hardening}.py`, `test_swarm_collaboration.py`(移除) | ① 清除 `saga_orchestrator.py` `EnterpriseSystemState`/`mock_enterprise_systems` 及 6 个内存模拟函数，落地真实 MySQL Saga（审批通过原子扣减 `inventories.stock`、目录外物品平滑跳过、创建关联 `Ticket`+`workflow_logs` 与 `Purchase` 并回填 `Approval.purchase_id`/`ticket_id`；失败/驳回执行 LIFO 逆序补偿与幂等回滚，`<=5000` 元 `create_purchase` 原子扣减库存）；② 新增 `grant_system_permission` 与 `submit_reimbursement` 真实写 `tickets`/`approvals` 工具（`ToolRegistry` 6→8 工具），物理移除 `swarm_router.py`/`graph/subgraphs/*`/`test_swarm_collaboration.py` 并更新 `benchmark/production_load_test.py`；③ `users` 新增 5 个认证列（Alembic `20261206_0003`）与幂等 `seed_demo_users()`（10 用户：9 演示账号 + `EMP-1003` 禁用登录），`rbac.py`/`auth.py`/`tickets.py`/`mock_impl.py` 彻底清除 `MOCK_USERS_DB`（`537 passed, 0 failed`、`ruff` 0、`mypy` 68 文件 0 errors、Alembic `20261206_0003 (head)`、`100/100 APPROVED`）。 | `[DONE]` |
-| **Issue-0076** | `P2` | **非闭环空壳孤儿模块清理与文档台账收敛** | `backend/core/graph_rag.py`(移除), `backend/ops/{canary_controller,disaster_recovery}.py`(移除), `backend/tests/unit/{test_graph_rag,test_canary_rollout,test_disaster_recovery_ops}.py`(移除), `docs/MOCK_INVENTORY.md`, `docs/DEFERRED_MODULES.md` | ① 移除未接入运行时的 21 条静态三元组假 `graph_rag.py` 及纯内存模拟器 `canary_controller.py`/`disaster_recovery.py` 与其孤儿测试，确认远期演进定位已归档于 `DEFERRED_MODULES.md`；② 更新 `MOCK_INVENTORY.md` 核销已真库化/已移除条目，确保 `pytest`、`ruff`、`mypy` 全绿无残留引用。 | `[TODO]` |
+| **Issue-0076** | `P2` | **非闭环空壳孤儿模块清理与文档台账收敛** | `backend/core/graph_rag.py`(移除), `backend/ops/{__init__,canary_controller,disaster_recovery}.py`(移除), `benchmark/{canary_rollout_inspector,disaster_recovery_drill}.py`(移除), `backend/tests/unit/{test_graph_rag,test_canary_rollout,test_disaster_recovery_ops}.py`(移除), `backend/graph/nodes/{retrieve_node,generate_node}.py`, `backend/api/v1/chat_ws.py`, `backend/tests/unit/{test_admin_config_rbac,test_graph_topology,test_contextual_query_rewriter,test_hard_refusal_and_citations,test_production_hardening}.py`, `docs/{MOCK_INVENTORY,DEFERRED_MODULES}.md` | ① 物理清理 9 个孤儿/模拟器/脚本/单测文件及 `backend/ops/` 目录（`deployments/helm/` 完整保留），解耦 `retrieve_node.py` / `generate_node.py` / `chat_ws.py` 静态图谱旁路并重构/加固对应单测，全仓残留引用清零；② 收敛 `DEFERRED_MODULES.md`（`DF-05`~`DF-07` 标记已移除）与 `MOCK_INVENTORY.md` `V2.12` 台账；③ `512 passed, 0 failed`（定向 6 套件 `59 passed`）、`ruff` 0、`mypy` 8 文件/154 全仓 `0` 新增、`100/100 APPROVED`。 | `[DONE]` |
 | **Issue-0077** | `P1` | **全链路白盒 Trace（Langfuse/OTel）与点踩回归闭环** | `backend/core/telemetry.py`, `backend/graph/workflow.py`, `backend/api/v1/{chat_ws,feedback}.py`, `benchmark/export_badcases.py`(新增), `docker-compose.yml`, `backend/tests/unit/test_telemetry.py` | ① 废除未接入的内存 `SpanRecord` 列表，将 `telemetry.py` 升级为真实 Langfuse（自托管 Docker）或 OTel CallbackHandler 挂载至 LangGraph，完整追踪每节点输入输出、耗时、重排分与 Cache 命中；② 增加线上异步抽样无参考 Faithfulness 评分（`< 0.7` 告警打标）；③ 新增 `export_badcases.py`，打通 MySQL `feedback_records` 点踩导出 → 合入 Golden Dataset → 一键评测回归闭环。 | `[TODO]` |
 | **Issue-0078** | `P1` | **可运行容器化一键交付与 Locust 真实并发压测基准** | `Dockerfile`(新增), `frontend/Dockerfile`(新增), `docker-compose.yml`, `backend/api/v1/health.py`, `backend/adapters/factory.py`, `benchmark/locustfile.py`(新增), `benchmark/{production_load_test,stress_test}.py`(淘汰假 sleep) | ① 补齐前后端 `Dockerfile` 并修复 `docker-compose.yml`（一键拉起 Backend/Frontend/MySQL 8.4/Redis/Qdrant/Celery/Langfuse）；② 修复 `health/integrations` 对依赖硬编码返回 `"UP"(0.1ms)` 的失真探针，真实探测各组件连通性；③ 淘汰 `asyncio.sleep` 假压测，用 `Locust` 对真实 HTTP/WS 接口跑 20~50 并发压测，落盘优化前后的真实 TTFT/P95/吞吐基准报告。 | `[TODO]` |
 

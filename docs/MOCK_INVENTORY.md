@@ -2,165 +2,178 @@
 # Global Asset Inventory & Feasible Realization Specification
 
 > **文档性质**：面向用户视角的真实化落地、可及性边界与 Mock 割接规范  
-> **版本定义**：V2.11 (V2.0 真实化割接规范 + Sprint R-05 ~ P-03 / Issue-0056~0075 全仓 Mock、多部门演示数据、MySQL 8.4/Alembic、持久化 Checkpointer、真 Embedding/Reranker、全链路异步韧性、Context Engineering 与工单/认证/Saga 去 Mock 核销台账)  
+> **版本定义**：V2.12 (V2.0 真实化割接规范 + Sprint R-05 ~ P-03 / Issue-0056~0076 全仓 Mock、多部门演示数据、MySQL 8.4/Alembic、持久化 Checkpointer、真 Embedding/Reranker、全链路异步韧性、Context Engineering、工单/认证/Saga 去 Mock 与非闭环孤儿模块核销台账)  
 > **最后维护**：2026-12-07  
 
 ---
 
 ## 1. 现实边界与设计哲学纠偏 (Pragmatic Philosophy)
 
-在前期开发阶段，项目规划了大量大型企业专有系统（如飞书人事、SAP ERP、泛微 OA、企业微信 Bot 等），并在核心链路（对话持久化、向量化 Embedding、LLM 生成）上大量采用了内存 Mock 与伪算法。
+在前期开发阶段，项目规划了大量大型企业专有系统（如飞书人事、SAP ERP、泛微 OA、企业微信 Bot 等），并在核心链路（对话持久化、向量化 Embedding、LLM 生成）上采用过内存 Mock 与伪算法。
 
-面向个人独立开发者与实际演示交付视角，必须明确**可及性边界 (Feasibility Boundaries)**：
-1. **不可及/非核心企业系统（退居模拟桩）**：
-   - 飞书开放平台、SAP ERP、泛微 e-cology、企业微信企业内审批网关等，由于个人开发者无企业组织认证、无内网专线、无百万级商业授权，**强制接入既不现实也无必要**。这部分保留清晰的**标准化 OpenAPI 协议模拟桩（Mock Stub）**即可，不再作为核心攻坚重点。
-2. **个人完全能及且必须真实化的核心资产（主攻真实闭环）**：
-   - **大模型推理引擎**：统一 OpenAI 兼容格式接口，真实支持商用模型（DeepSeek、通义千问 Qwen、OpenAI 等）以及本地自建推理引擎（vLLM、Ollama）。
-   - **开源自建工作流平台**：全面真实打通个人可在本地或云端一键拉起的 **Dify**（Workflow/Agent API）与 **N8N**（Webhook 编排与事件处理）。
-   - **真实向量数据库与知识库**：摒弃哈希正弦波伪向量，接入真实的轻量级 Embedding 模型（fastembed / BGE-M3 / OpenAI 兼容 Embedding），提供物理持久化的 Qdrant 存储、离线切片入库脚本与可视化健康探针。
-   - **端到端 RAG 真实闭环**：用户输入 -> 意图与 Query 解析 -> 密集+稀疏检索 -> 真实重排 -> 检索相关性自校验 -> 真实 LLM 流式生成与溯源。
-   - **数据库会话与工单持久化**：补充 `chat_sessions`、`chat_messages` 实体表，用真实数据库持久化替代易失的内存 `MemorySaver`。
+面向个人独立开发者与生产级高保真交付视角，已确立并落地如下**可及性边界 (Feasibility Boundaries)**：
+1. **不可及/非核心企业系统（保留标准化 Mock Stub）**：
+   - 飞书开放平台、SAP ERP、泛微 e-cology、企业微信企业内审批网关等，由于个人开发者无企业组织认证与商业授权，保留基于本地 MySQL 8.4 的**标准化 OpenAPI 协议模拟桩（Mock Stub）**，并通过 `USE_MOCK_SYSTEMS` 与 `Production*Adapter` 解耦隔离。
+2. **核心主链路已真实化闭环的核心资产（`[COMPLETED]`）**：
+   - **大模型推理引擎与缓存**：统一 `backend/core/llm.py` (`ResilientChatModel` + `SemanticPromptCache`)，接入 OpenAI 兼容格式接口（DeepSeek、通义千问 Qwen、SiliconFlow、OpenAI）及本地推理引擎（vLLM、Ollama），离线时降级为确定性 `LocalEnterpriseChatModel`。
+   - **真实向量数据库与知识库**：已淘汰哈希正弦波伪向量，接入 `FastEmbedEngine`（本地 `BAAI/bge-small-zh-v1.5`）与 `OpenAIEmbeddingEngine`（如 `siliconflow:BAAI/bge-m3`），采用 `parent_child_v1` 分层切片（256-token Child / 1024-token Parent）、Qdrant 物理持久化（`QDRANT_STORAGE_PATH`）、离线入库脚本 `backend/scripts/ingest_knowledge.py` 与可视化健康探针。
+   - **端到端 RAG 真实闭环**：认知意图与多轮 Query 解析（`QueryRewriter` / 可选 `HyDEGenerator`） -> Dense + BM25 混合检索 -> 双模 `BAAI/bge-reranker-v2-m3`（SiliconFlow API / 本地模型）重排 -> 严格分值置信度门禁与硬拒答 -> 真实 LLM 流式生成与 `{source_file}::{section_path}::{chunk_id}` 真引用溯源（`Issue-0076` 已物理清理静态 `graph_rag.py` 兼容旁路）。
+   - **MySQL 8.4 会话、审批工单与状态机持久化**：已落地 Alembic 迁移（`alembic upgrade head`）与 MySQL 8.4 核心表（`chat_sessions`、`chat_messages`、`tickets`、`approvals`、`purchases`、`inventories`、`users`、`lg_checkpoints` 等），并以 `SQLAlchemyCheckpointSaver`（可选 Redis L1 缓存）替换易失 `MemorySaver`。
+3. **外部扩展暂缓联动资产（`[DEFERRED — DF-02]`）**：
+   - **Dify / n8n / 企微外部工作流编排**：依据 [docs/DEFERRED_MODULES.md](file:///g:/LLM_Learning/product/docs/DEFERRED_MODULES.md) (`DF-02`)，外部工作流平台深度事件联动在 `Sprint P-01 ~ P-03` 暂缓接入；`backend/api/v1/workflow.py`（双模队列与可选 HTTP POST）及 `DIFY_API_BASE`、`N8N_WEBHOOK_URL`、`WECOM_WEBHOOK_URL` 配置项保持完整可用，内部工单与审批闭环优先在 MySQL 8.4 与 `/tickets`、`/approvals` 内真实落库完成。
 
 ---
 
 ## 2. 全景资产状态与割接规划矩阵 (Master Realization Matrix)
 
 ```text
-┌────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│                              面向个人可运行交付的 5 大维度资产真实化分级图                               │
-├──────────────────┬──────────────────┬──────────────────┬──────────────────┬────────────────────────────┤
-│ 1. 核心大模型与生成 │ 2. 知识库与向量库  │ 3. 数据库与会话  │ 4. 开源工作流平台 │ 5. 企业业务系统 (模拟桩)   │
-│    (LLM / vLLM)  │    (Vector & RAG)│    (MySQL/SQLite)│    (Dify / N8N)  │    (HR / ERP / OA)         │
-├──────────────────┼──────────────────┼──────────────────┼──────────────────┼────────────────────────────┤
-│ 🔴 现状: 假字符串 │ 🔴 现状: 伪哈希  │ 🔴 现状: 缺表    │ 🟡 现状: 内存队列 │ 🟢 定位: 标准化轻量模拟桩  │
-│ 🎯 目标: 真实API/│ 🎯 目标: 真实Embed│ 🎯 目标: Session/│ 🎯 目标: 真实API/ │ 🎯 目标: 保持标准 REST API │
-│    vLLM 流式生成  │    一键构建与探针│    Message持久化 │    Webhook 双向流│    个人无需购买真实企业软件 │
-└──────────────────┴──────────────────┴──────────────────┴──────────────────┴────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                         面向个人可运行交付的 5 大维度资产真实化分级图 (V2.12 收敛基线)                  │
+├────────────────────┬────────────────────┬────────────────────┬────────────────────┬──────────────────────┤
+│ 1. 核心大模型与生成│ 2. 知识库与向量库  │ 3. MySQL 8.4 持久化│ 4. 外部工作流联动  │ 5. 企业业务系统      │
+│    (LLM / Ollama)  │    (Vector & RAG)  │    (ORM & Checkpt) │    (Dify/n8n/WeCom)│    (HR / ERP / OA)   │
+├────────────────────┼────────────────────┼────────────────────┼────────────────────┼──────────────────────┤
+│ [COMPLETED] 现状:  │ [COMPLETED] 现状:  │ [COMPLETED] 现状:  │ [DEFERRED] 现状:   │ [MOCK STUB] 定位:    │
+│   ResilientChat    │   FastEmbed/OpenAI │   Alembic + MySQL  │   DF-02 暂缓联调;  │   标准化轻量模拟桩   │
+│   + SemanticCache  │   + bge-reranker   │   + SQLAlchemyCkpt │   保留 workflow.py │   (local MySQL 8.4)  │
+│   + 离线确定性降级 │   + parent_child_v1│   + 工单审批真闭环 │   与环境变量配置项 │   (USE_MOCK_SYSTEMS) │
+└────────────────────┴────────────────────┴────────────────────┴────────────────────┴──────────────────────┘
 ```
 
 | 序号 | 资产模块 | 当前现状排查 (Current State) | 纠偏后的真实化方案 (Realization Plan) | 可行性等级与配置项 |
 | :---: | :--- | :--- | :--- | :--- |
-| **01** | **LLM 网关与降级 (大模型生成引擎)** | `[已完成真实化]` `backend/core/llm.py` (`ResilientChatModel` + `SemanticPromptCache`) 统一接入 OpenAI/DeepSeek/Ollama 与离线 `LocalEnterpriseChatModel` 降级；冗余 `llm_gateway.py` 与 `llm_infra.py` 已在 `Issue-0074` 收敛移除 | 接入通用 OpenAI 兼容客户端（`EnterpriseChatOpenAI` / `NativeOllamaChatModel` / `ResilientChatModel`），支持真实 API（DeepSeek / Qwen / OpenAI）与本地自建 **vLLM / Ollama** | **P0 (已完成真实化)**<br/>`LLM_PROVIDER=openai/deepseek/vllm/ollama`<br/>`OPENAI_API_BASE=...`<br/>`OPENAI_API_KEY=...`<br/>`LLM_MODEL=...` |
-| **02** | **冷启动知识库文档 (Embedding 与向量底座)** | `vector_store.py` 使用 `hashlib.sha256 + sin` 计算伪向量；连不上远程则降级为内存易失库 | 引入真实的轻量级 Embedding 引擎（默认支持 `fastembed` 本地免配置运行 / BGE-M3 / OpenAI Embedding API）；提供 Qdrant 物理持久化目录与健康探测 | **P0 (必须真实化)**<br/>`EMBEDDING_PROVIDER=fastembed/bge/openai`<br/>`QDRANT_HOST=localhost`<br/>`QDRANT_PORT=6333` |
-| **03** | **端到端 RAG 闭环与自校验** | 无语义 Rerank，无相关性校验，无幻觉反思，直接输出拼接假文本 | 实现真实 Top-K 检索 -> 真实重排得分计算 -> 检索相关性阈值过滤与自校验（低相关性时反思并引导提问） -> LLM 结合上下文生成并附带标注引用 | **P0 (必须真实化)**<br/>`RAG_RERANK_ENABLED=True`<br/>`RAG_SCORE_THRESHOLD=0.3` |
-| **04** | **对话会话与历史消息存储 (E2E 演示数据库与持久化)** | `[已落地]` `chat_sessions`/`chat_messages` 已入 MySQL 8.4；`Issue-0073` 已以 `SQLAlchemyCheckpointSaver`（`lg_checkpoints`/`lg_checkpoint_blobs`/`lg_checkpoint_writes` + 可选 Redis L1 缓存）替换内存 `MemorySaver` | 新建 SQLAlchemy ORM 模型，支持多会话隔离、历史消息分页查询与前端回显；持久化 Checkpointer 支持跨重启恢复 HITL 状态 | **P0 (已完成真实化)**<br/>`CHECKPOINTER_BACKEND=mysql`<br/>`SQLALCHEMY_DATABASE_URI=...` |
-| **05** | **知识库批量构建与探针** | 每次检索时临时读本地文件临时 upsert；开发者无法得知库内现状 | 编写一键离线切片入库脚本 `scripts/ingest_knowledge.py`；新增 `GET /api/v1/knowledge/status` 实时查看集合点数、向量维度与分段详情 | **P1 (必须真实化)**<br/>支持一键构建与控制台可视化查询 |
-| **06** | **n8n / Dify 事件联动 (开源工作流平台接入)** | `workflow.py` 内部使用 `EVENT_HISTORY` 内存列表 | 真实对接个人部署的 **Dify**（通过 REST API 触发 Agent/Chatflow）与 **N8N**（通过 Webhook 接收审批事件并执行后续自动化） | **P1 (个人完全可及)**<br/>`DIFY_API_BASE=http://localhost:8001/v1`<br/>`DIFY_API_KEY=...`<br/>`N8N_WEBHOOK_URL=http://localhost:5678/webhook/...` |
-| **07** | **工单流转与人机协同审批** | ORM 表已有，但缺乏统一查询接口与前端会话上下文强绑定 | 完善工单与审批列表 REST API，支持根据会话 ID 联动查看、通过/驳回审批，与真实会话流互通 | **P1 (必须真实化)**<br/>`POST /api/v1/approval/action` 真实写库并唤醒状态机 |
-| **08** | **HR 员工信息查询** | `backend/api/v1/mock/hr_mock.py` 查本地 MySQL `users` 表 | **保留本地标准化模拟桩**（个人无需购买飞书/北森账号，本地数据库即可完美支撑员工信息查询与演示） | **P3 (维持优质模拟桩)**<br/>`USE_MOCK_SYSTEMS=True` |
-| **09** | **ERP 物料库存查询** | `backend/api/v1/mock/erp_mock.py` 读取本地 `inventories` 表 | **保留本地标准化模拟桩**（个人无需对接 SAP/用友/金蝶，本地模拟桩具备完整的物料查询能力） | **P3 (维持优质模拟桩)**<br/>`USE_MOCK_SYSTEMS=True` |
-| **10** | **ERP 采购订单创建** | `backend/api/v1/mock/erp_mock.py` 向本地 `purchases` 表插入记录 | **保留本地标准化模拟桩**（本地模拟桩具备完整的单据生成与采购流程流转） | **P3 (维持优质模拟桩)**<br/>`USE_MOCK_SYSTEMS=True` |
-| **11** | **OA 故障工单流转** | `backend/api/v1/mock/oa_mock.py` 读写本地 `tickets` 表 | **保留本地标准化模拟桩**（个人无需对接 Jira/泛微，本地模拟桩具备完整的 SLA 与状态流转逻辑） | **P3 (维持优质模拟桩)**<br/>`USE_MOCK_SYSTEMS=True` |
-| **12** | **企业微信 Bot 通知** | `workflow.py` 内存收集卡片消息 | **双模支持**：未配 Webhook 时在管理界面回显卡片数据；配置真实 Webhook 时一键向真实群发送 Markdown 卡片 | **P2 (可选配置)**<br/>`WECOM_WEBHOOK_URL=...` |
+| **01** | **LLM 网关与降级 (大模型生成引擎)** | `[COMPLETED]` `backend/core/llm.py` (`ResilientChatModel` + `SemanticPromptCache`) 统一接入 OpenAI/DeepSeek/SiliconFlow/vLLM/Ollama 与离线 `LocalEnterpriseChatModel` 降级；冗余 `llm_gateway.py` 与 `llm_infra.py` 已在 `Issue-0074` 收敛移除 | 统一通过 `get_chat_llm()` / `get_agent_llm()` / 非思考轻量内部模型工厂返回 LangChain `BaseChatModel`，支持商业 API 与本地自建引擎及主备 Failover | **P0 (`[COMPLETED]`)**<br/>`LLM_PROVIDER=auto/openai/deepseek/vllm/ollama/local_fallback`<br/>`LLM_API_BASE=...`<br/>`LLM_API_KEY=...`<br/>`LLM_MODEL=...` |
+| **02** | **冷启动知识库文档 (Embedding 与向量底座)** | `[COMPLETED]` `backend/rag/embeddings.py` 默认使用 `FastEmbedEngine` (`BAAI/bge-small-zh-v1.5`, 512-d ONNX) 或 `OpenAIEmbeddingEngine` (如 `siliconflow:BAAI/bge-m3`, 1024-d)，配合 `backend/rag/vector_store.py` (`ensure_collection_aligned()`) 物理持久化至 Qdrant；非测试模式下已彻底移除静默 SHA-256 哈希伪向量与 `_adapt_dimension()` 假填充 | 采用 `parent_child_v1` 分层切片（`backend/rag/splitter.py`，256-token Child / 1024-token Parent）+ 真实 Embedding 向量写入 Qdrant 物理持久化目录并支持集合维度自动对齐重建 | **P0 (`[COMPLETED]`)**<br/>`EMBEDDING_PROVIDER=auto/fastembed/openai/openai_compatible/siliconflow/local_semantic`<br/>`QDRANT_HOST=localhost`<br/>`QDRANT_PORT=6333`<br/>`QDRANT_STORAGE_PATH=backend/data/qdrant_storage` |
+| **03** | **端到端 RAG 闭环与自校验** | `[COMPLETED]` `HybridRetriever` (`backend/rag/retriever.py`) 实现 Dense + BM25 + RRF + 可选 `HyDEGenerator` 混合召回，默认采用双模 `BAAI/bge-reranker-v2-m3`（SiliconFlow API / 本地模型互为 Failover）重排与 `coalesce_parent_chunks()` 回填；`generate_node.py` 严格执行分值门禁硬拒答，`chat_ws.py` 输出真引用；`Issue-0076` 已物理删除静态 21 三元组 `backend/core/graph_rag.py` (`DF-05`) | 认知路由与多轮改写 (`QueryRewriter`) -> 双路混合召回 + Parent 回填 -> 双模 Rerank 得分过滤 -> 严控阈值的硬拒答与 `{source_file}::{section_path}::{chunk_id}` 溯源标注（零静态图谱旁路） | **P0 (`[COMPLETED]`)**<br/>`RERANK_PROVIDER=auto/siliconflow/local/lexical_fallback`<br/>`RERANK_MODEL=BAAI/bge-reranker-v2-m3`<br/>`RERANK_MIN_SCORE=0.16`<br/>`RERANK_TOP_K=5` |
+| **04** | **对话会话与历史消息存储 (E2E 演示数据库与持久化)** | `[COMPLETED]` `chat_sessions`/`chat_messages` 已入 MySQL 8.4（Alembic `alembic upgrade head`）；`Issue-0073` 已以 `SQLAlchemyCheckpointSaver`（`lg_checkpoints`/`lg_checkpoint_blobs`/`lg_checkpoint_writes` + 可选 Redis L1 缓存）替换内存 `MemorySaver` | 通过 `backend/models/chat.py`、`backend/models/checkpoint.py` 与 MySQL 8.4 持久化会话历史与 LangGraph 检查点，支持多会话隔离、分页回显与跨重启 HITL 状态恢复 | **P0 (`[COMPLETED]`)**<br/>`CHECKPOINTER_BACKEND=auto/sqlalchemy/memory`<br/>`MYSQL_SERVER=localhost` / `MYSQL_DB=enterprise_ai` |
+| **05** | **知识库批量构建与探针** | `[COMPLETED]` 已落地离线入库脚本 `backend/scripts/ingest_knowledge.py`（支持 `parent_child_v1` 全量重建与语义自检），并上线 `GET /api/v1/knowledge/status`、`GET /api/v1/knowledge/documents`、`POST /api/v1/knowledge/sync` 与 `POST /api/v1/knowledge/upload`（支持 Celery 队列与 `async_fallback` 后台任务 + `backend/core/knowledge_ledger.py` 台账 + `backend/rag/kb_catalog.py` 动态目录热更新） | 维持离线一键入库脚本、PDF/DOCX/XLSX/MD/TXT 结构化解析、管理员知识库状态探针与异步任务台账全链路闭环 | **P1 (`[COMPLETED]`)**<br/>`GET /api/v1/knowledge/status`<br/>`POST /api/v1/knowledge/upload`<br/>`python -m backend.scripts.ingest_knowledge` |
+| **06** | **n8n / Dify 事件联动 (开源工作流平台接入)** | `[DEFERRED - DF-02]` `backend/api/v1/workflow.py`（`POST /api/v1/webhook/event`、`GET /api/v1/webhook/history`）保留接口桩、内存队列 `EVENT_HISTORY` 与可选真实 HTTP POST 转发，`backend/core/config.py` 保留 `DIFY_API_BASE`、`DIFY_API_KEY`、`N8N_WEBHOOK_URL` 配置项；依据 `DF-02`，外部编排深度联调在 `Sprint P-01 ~ P-03` 暂缓，优先保障 MySQL 8.4 内部工单审批闭环 | `Sprint P-01 ~ P-03` 完成后作为独立增量 Issue，按真实 n8n Webhook 与 Dify Workflow REST API 接入外部自动化编排（当前接口桩与配置项完整保留） | **P1 (`[DEFERRED]` 见 `DF-02`)**<br/>`DIFY_API_BASE=...`<br/>`DIFY_API_KEY=...`<br/>`N8N_WEBHOOK_URL=...` |
+| **07** | **工单流转与人机协同审批** | `[COMPLETED]` `Issue-0072`~`Issue-0075` 已全面打通 MySQL 8.4 `tickets`/`approvals`/`purchases`/`inventories` 持久化与 `ToolRegistry` 真实域工具（`submit_reimbursement`、`grant_system_permission`、采购 Saga `execute_procurement_saga()`/`compensate_rejected_approval()`），支持 HITL `interrupt()` 与跨重启恢复；`Issue-0075` 已移除硬编码 `swarm_router.py` 与 `subgraphs/*` (`DF-06`) | 维持 `/api/v1/tickets`、`/api/v1/approvals` 与 `POST /api/v1/approval/action` 真库落库、状态机唤醒与 LIFO 逆序补偿闭环 | **P1 (`[COMPLETED]`)**<br/>`POST /api/v1/approval/action`<br/>`GET/POST /api/v1/tickets`<br/>`GET /api/v1/approvals` |
+| **08** | **HR 员工信息查询** | `backend/api/v1/mock/hr_mock.py` 与 `MockHRAdapter` 查本地 MySQL `users` 表 | **保留本地标准化模拟桩**（与 `ProductionHRAdapter` 由 `backend/adapters/factory.py` 按 `USE_MOCK_SYSTEMS` 切换） | **P3 (`[MOCK STUB]`)**<br/>`USE_MOCK_SYSTEMS=True` |
+| **09** | **ERP 物料库存查询** | `backend/api/v1/mock/erp_mock.py` 与 `MockERPAdapter` 读取本地 MySQL `inventories` 表 | **保留本地标准化模拟桩**（与 `ProductionERPAdapter` 由 `USE_MOCK_SYSTEMS` 切换，支撑库存查询与演示） | **P3 (`[MOCK STUB]`)**<br/>`USE_MOCK_SYSTEMS=True` |
+| **10** | **ERP 采购订单创建** | `backend/api/v1/mock/erp_mock.py` 与 `MockERPAdapter` 向本地 MySQL `purchases` 表插入记录 | **保留本地标准化模拟桩**（具备完整的单据生成、库存联动与 Saga 采购流程流转） | **P3 (`[MOCK STUB]`)**<br/>`USE_MOCK_SYSTEMS=True` |
+| **11** | **OA 故障工单流转** | `backend/api/v1/mock/oa_mock.py` 与 `MockOAAdapter` 读写本地 MySQL `tickets` 表 | **保留本地标准化模拟桩**（支持六大规范部门、8 类工单 SLA 与状态流转逻辑） | **P3 (`[MOCK STUB]`)**<br/>`USE_MOCK_SYSTEMS=True` |
+| **12** | **企业微信 Bot 通知** | `[DEFERRED - DF-02 / 双模保留]` `backend/api/v1/workflow.py` (`build_wecom_markdown_card`、`GET /api/v1/webhook/wecom/messages`) 维护内存卡片队列 `MOCK_WECOM_MESSAGES`，配置 `WECOM_WEBHOOK_URL` 时执行真实 HTTP POST；外部群机器人深度联动纳入 `DF-02` 暂缓排期 | **双模保留**：未配 Webhook 时用于本地回显与测试核验；配置 `WECOM_WEBHOOK_URL` 后支持真实群 Markdown 卡片推送 | **P2 (`[DEFERRED / DUAL-MODE]` 见 `DF-02`)**<br/>`WECOM_WEBHOOK_URL=...` |
 
 ---
 
-## 3. 核心真实化改造技术方案详述
+## 3. 核心真实化改造与收敛架构详述
 
-### 3.1 改造一：统一 LLM 调用层与 vLLM/Ollama 适配
-- **痛点**：目前 `generate_node` 仅仅是字符串截取拼接，没有流式输出，更没有大模型推理。
-- **真实化方案**：
-  1. 在 `backend/core/llm.py` 中封装统一的 `get_chat_llm()` 工厂函数，返回标准 LangChain `BaseChatModel` 或 `AsyncOpenAI` 实例。
-  2. 支持标准环境变量切换：
+### 3.1 统一 LLM 调用层、`ResilientChatModel` 与 `SemanticPromptCache` (`[COMPLETED]`)
+- **现行实现 (`backend/core/llm.py`)**：
+  1. 封装 `ResilientChatModel`（集成 `EnterpriseChatOpenAI`、`NativeOllamaChatModel`、主备模型 Failover 与信号量并发控制）及 `SemanticPromptCache`（基于 Redis + 归一化相似度匹配缓存响应），离线或未配置外部密钥时确定性降级至 `LocalEnterpriseChatModel`（支持 `bind_tools()` 与 ReAct 工具调用模拟）。
+  2. 提供主生成工厂 `get_chat_llm()`、`get_agent_llm()` 及轻量非思考（`thinking=False`、`streaming=False`、`callbacks=[]`）内部节点工厂 `get_router_llm()`、`get_rewriter_llm()`、`get_slot_extractor_llm()`、`get_hyde_llm()`、`get_summarizer_llm()`。
+  3. 统一由环境变量驱动：
      ```bash
-     # 方案 A: 商业大模型 (以 DeepSeek / 通义千问 / OpenAI 为例)
-     OPENAI_API_BASE=https://api.deepseek.com/v1
-     OPENAI_API_KEY=sk-your-deepseek-key
+     # 方案 A: 商业兼容 API (DeepSeek / 通义千问 / SiliconFlow / OpenAI)
+     LLM_PROVIDER=deepseek
+     LLM_API_BASE=https://api.deepseek.com/v1
+     LLM_API_KEY=<your-llm-api-key>
      LLM_MODEL=deepseek-chat
-     
-     # 方案 B: 本地推理引擎 (vLLM 或 Ollama)
-     OPENAI_API_BASE=http://localhost:8000/v1
-     OPENAI_API_KEY=EMPTY
-     LLM_MODEL=qwen2.5-7b-instruct
-     ```
-  3. 重构 `generate_node`，利用 Prompt 模板注入 System Prompt、历史对话与检索到的 Context，调用真实模型完成生成并流式输出。
+     LLM_THINKING=false
 
-### 3.2 改造二：真实 Embedding 与 Qdrant 离线切片管理
-- **痛点**：当前使用 sha256 + sin 生成无意义伪向量，无法进行任何语义召回；且每次运行实时遍历文件，Qdrant 状态黑盒不可见。
-- **真实化方案**：
-  1. 引入免网络、轻量级的本地向量计算（如 `fastembed`，内置 `bge-small-zh-v1.5`，CPU 秒级加载），或配置远程 Embedding API。
-  2. 编写 `backend/scripts/ingest_knowledge.py` 命令行工具：
+     # 方案 B: 本地推理引擎 (Ollama 或 vLLM)
+     LLM_PROVIDER=ollama
+     LLM_API_BASE=http://localhost:11434/v1
+     LLM_API_KEY=EMPTY
+     LLM_MODEL=qwen2.5:7b
+     ```
+
+### 3.2 真实 Embedding、`parent_child_v1` 分层切片与 Qdrant 离线/在线管理 (`[COMPLETED]`)
+- **现行实现 (`backend/rag/embeddings.py`, `backend/rag/splitter.py`, `backend/rag/vector_store.py`)**：
+  1. 向量引擎默认支持本地 `FastEmbedEngine`（`BAAI/bge-small-zh-v1.5`, 512-d ONNX）与远程 `OpenAIEmbeddingEngine`（支持 `siliconflow` / `openai_compatible` 如 1024-d `BAAI/bge-m3`），并联动 `ensure_collection_aligned()` 动态检测与对齐 Qdrant 集合维度；非测试环境下已彻底废除静默 SHA-256 伪向量降级（`LocalSemanticEngine` 仅限 `TESTING=1` 或显式 `EMBEDDING_PROVIDER=local_semantic`）。
+  2. 分层切片采用 `CHUNKING_VERSION = "parent_child_v1"`（~256-token Child 建索引 / ~1024-token Parent 绑定 payload 上下文），支持 `backend/scripts/ingest_knowledge.py` 命令行全库重建与语义自检：
      ```bash
-     python -m backend.scripts.ingest_knowledge --kb-dir docs/sample_kb --recreate
+     PYTHONUTF8=1 backend/.venv/Scripts/python.exe -m backend.scripts.ingest_knowledge --recreate
      ```
-     输出明确的控制台日志：文档解析数、生成切片数、写入 Qdrant 点位数量、耗时，并执行一道语义自检测试题。
-  3. 提供 `GET /api/v1/knowledge/status` 接口，返回：
-     - Qdrant 运行模式（物理服务 / 本地嵌入）；
-     - 当前集合名称与点数（Points Count）；
-     - 向量维度与距离度量（1024/512, Cosine）；
-     - 已索引知识库文档列表与切片概览。
+  3. 管理接口 (`backend/api/v1/knowledge.py`) 已全面上线：`GET /api/v1/knowledge/status`、`GET /api/v1/knowledge/documents`、`POST /api/v1/knowledge/sync` 与 `POST /api/v1/knowledge/upload`（支持 Celery 队列与 `async_fallback` 后台任务及 `backend/rag/kb_catalog.py` 动态目录热更新）。
 
-### 3.3 改造三：端到端 RAG 闭环与自校验
-- **痛点**：检索结果无论相关与否均直接拼装，缺乏相关性过滤与自校验，存在严重幻觉隐患。
-- **真实化方案**：
-  1. **双路召回**：BM25 关键词匹配 + 真实密集向量检索。
-  2. **相关性过滤与 Rerank**：对候选文档计算相关性得分，低于阈值（如 < 0.25）的切片予以剔除。
-  3. **自校验与反思 (Self-Correction)**：若最终有效上下文为空，自动触发 `No-Context-Fallback` 机制，告知用户知识库中未检索到相关内容，并提供针对性的追问指引，而不是胡乱生成。
-  4. **溯源标注**：在最终生成的回复末尾自动附加引用源 `[参考来源: 采购审批管理制度.md (第 3 章)]`。
+### 3.3 端到端 RAG 闭环、双模重排与孤儿 GraphRAG 清理 (`[COMPLETED]`)
+- **现行实现 (`backend/rag/retriever.py`, `backend/graph/nodes/retrieve_node.py`, `generate_node.py`, `chat_ws.py`)**：
+  1. **认知前置与双路召回**：`QueryRewriter` + 可选 `HyDEGenerator` 解析多轮指代并生成独立查询后，经 `HybridRetriever.aretrieve()` 执行 Dense + BM25 + RRF 融合召回。
+  2. **双模 Rerank 与 Parent 回填**：默认采用 `BAAI/bge-reranker-v2-m3`（SiliconFlow `/v1/rerank` 与本地 CUDA FP16/ONNX 互为 Failover；`lexical_fallback` 仅限测试或显式指定）对 Child 切片重排，再由 `coalesce_parent_chunks()` 聚合并回填 Parent 上下文。
+  3. **置信度硬拒答与真引用溯源**：`generate_node.py` (`_is_low_confidence_context()`) 严格依据真实 `rerank_score` / `score` / 纯 BM25 阈值拦截低分上下文并触发拒答；`chat_ws.py` (`build_traceable_sources()`) 构造确定性引用 `{source_file}::{section_path}::{chunk_id}`。
+  4. **静态 GraphRAG 剥离 (`Issue-0076`)**：已物理删除内存写死 21 条静态三元组的 `backend/core/graph_rag.py` 与 `backend/tests/unit/test_graph_rag.py` (`DF-05`)，并彻底移除 `retrieve_node.py`、 `generate_node.py` 与 `chat_ws.py` 中的 `default_enterprise_kg` / `graph_rag_topological_reasoning` 特殊分支。
 
-### 3.4 改造四：数据库会话历史持久化
-- **痛点**：数据库只有用户和业务表，没有对话表；LangGraph 使用内存 MemorySaver，重启即丢失。
-- **真实化方案**：
-  1. 在 `backend/models/chat.py` 中新增：
-     - `ChatSession`: `id`, `session_id`, `user_id`, `title`, `created_at`, `updated_at`
-     - `ChatMessage`: `id`, `session_id`, `role` (user/assistant/system/tool), `content`, `sources`, `created_at`
-  2. 暴露标准 REST API：
-     - `GET /api/v1/chat/sessions`：获取当前用户历史会话列表（供前端侧边栏历史抽屉回显）；
-     - `GET /api/v1/chat/sessions/{session_id}/messages`：加载指定会话的历史聊天记录；
-     - `DELETE /api/v1/chat/sessions/{session_id}`：删除会话。
-  3. WebSocket 对话开始与结束时，自动将提问与回答真实存入数据库。
+### 3.4 MySQL 8.4 会话持久化与 `SQLAlchemyCheckpointSaver` (`[COMPLETED]`)
+- **现行实现 (`backend/models/chat.py`, `backend/models/checkpoint.py`, `backend/graph/checkpointer.py`, `backend/migrations/`)**：
+  1. 全库 DDL 由 Alembic 管理（`alembic upgrade head`）落库 MySQL 8.4（`utf8mb4`），包含 `chat_sessions`、`chat_messages`、`lg_checkpoints`、`lg_checkpoint_blobs`、`lg_checkpoint_writes`、`users`、`inventories`、`purchases`、`tickets`、`approvals` 等 11 张 ORM 核心表；已移除 `backend/core/database.py` 与非测试静默 SQLite 回退（pytest 通过 `TESTING=1` 显式隔离）。
+  2. `SQLAlchemyCheckpointSaver`（动态 `SessionLocal()` + 可选 Redis L1 缓存）全面替代易失 `MemorySaver`，保障服务重启后 HITL `interrupt()` 与多轮对话状态可完整恢复。
+  3. REST API (`backend/api/v1/chat.py`) 已打通：`GET /api/v1/chat/sessions`、`GET /api/v1/chat/sessions/{session_id}/messages`、`PUT /api/v1/chat/sessions/{session_id}/title`、`DELETE /api/v1/chat/sessions/{session_id}`。
 
-### 3.5 改造五：个人可及的开源工作流平台真实集成 (Dify & N8N)
-- **痛点**：过去代码中只在内存列表记录了假事件，没有真正和外部平台对话。
-- **真实化方案**：
-  1. **N8N 真实联动**：当发生大额采购或报修工单创建时，系统真正通过 HTTP POST 向用户配置的 N8N Webhook 发送 JSON 载荷，可触发 N8N 后续的邮件、自动化脚本或通知流。
-  2. **Dify 真实联动**：系统提供专用适配器，支持调用本地/云端部署的 Dify Workflow API，将复杂业务子流程委托给 Dify 执行并取回结果。
+### 3.5 外部工作流平台 (`DF-02`) 与运维模拟壳剥离 (`Issue-0076`)
+- **外部工作流暂缓 (`[DEFERRED - DF-02]`)**：`backend/api/v1/workflow.py`（`POST /api/v1/webhook/event`、`GET /api/v1/webhook/history`、`GET /api/v1/webhook/wecom/messages`）与配置项 `DIFY_API_BASE`、`DIFY_API_KEY`、`N8N_WEBHOOK_URL`、`WECOM_WEBHOOK_URL` 完整保留，传入 `target_url` 时执行真实 HTTP POST，未配置外部平台时回落至本地双模队列；Dify / n8n / 企微深度事件联动依据 `DF-02` 暂缓至 `Sprint P-01 ~ P-03` 之后接入。
+- **运维模拟器清理 (`[REMOVED in Issue-0076]`)**：已物理删除未对接真实 K8s / Velero / NGINX 的内存模拟包 `backend/ops/`（`__init__.py`、`canary_controller.py`、`disaster_recovery.py`）、耦合脚本 `benchmark/canary_rollout_inspector.py`、`benchmark/disaster_recovery_drill.py` 及孤儿单测 `test_canary_rollout.py`、`test_disaster_recovery_ops.py`（`DF-07`），并**完整保留 `deployments/helm/`** 标准 Kubernetes Helm 部署模板。
 
 ---
 
-## 4. 生产/个人开发一键配置模板 (`.env.example`)
+## 4. 生产/个人开发配置参考 (`.env` / `backend/core/config.py`)
 
-用户仅需在根目录配置 `.env` 即可完成全部真实能力的挂载：
+以下环境变量名称与默认值严格对齐 `backend/core/config.py` (`Settings`)：
 
 ```bash
 # ==============================================================================
-# Enterprise AI Digital Assistant - 个人可运行高保真配置模板 (.env)
+# Enterprise AI Digital Assistant - 核心运行环境配置参考 (.env)
 # ==============================================================================
 
 # 1. 核心运行模式
 ENVIRONMENT=development
-DEBUG=true
-USE_MOCK_SYSTEMS=true   # HR/ERP/OA 保留高质量本地标准化模拟桩
+USE_MOCK_SYSTEMS=true   # HR/ERP/OA 保留基于本地 MySQL 的标准化模拟桩
 
-# 2. 真实大模型配置 (支持 DeepSeek / 通义千问 / OpenAI / vLLM / Ollama)
-OPENAI_API_BASE=https://api.deepseek.com/v1
-OPENAI_API_KEY=sk-your-real-api-key
+# 2. MySQL 8.4 持久化关系数据库（Settings 自动派生 SQLALCHEMY_DATABASE_URI；严禁非测试默认回退 SQLite）
+MYSQL_SERVER=localhost
+MYSQL_PORT=3306
+MYSQL_USER=root
+MYSQL_PASSWORD=<your-mysql-password>
+MYSQL_DB=enterprise_ai
+# 可选显式覆盖连接串:
+# DATABASE_URL=mysql+pymysql://root:<password>@localhost:3306/enterprise_ai?charset=utf8mb4
+# 仅 pytest 隔离使用（生产/开发勿开启）:
+# TESTING=1
+# TEST_DATABASE_URL=sqlite:///./test_isolated.db
+
+# 3. Redis 与持久化 LangGraph Checkpointer
+REDIS_HOST=localhost
+REDIS_PORT=6379
+REDIS_DB=0
+CHECKPOINTER_BACKEND=auto   # 'auto', 'sqlalchemy', 'memory'
+CHECKPOINT_REDIS_CACHE_ENABLED=true
+
+# 4. 真实大模型与语义缓存 (OpenAI 兼容: DeepSeek / Qwen / SiliconFlow / vLLM / Ollama)
+LLM_PROVIDER=auto           # 'auto', 'openai', 'deepseek', 'vllm', 'ollama', 'local_fallback'
 LLM_MODEL=deepseek-chat
+LLM_API_BASE=https://api.deepseek.com/v1
+LLM_API_KEY=<your-llm-api-key>
+LLM_THINKING=false
+LLM_CACHE_ENABLED=true
 
-# 若使用本地 vLLM 或 Ollama:
-# OPENAI_API_BASE=http://localhost:8000/v1
-# OPENAI_API_KEY=EMPTY
-# LLM_MODEL=qwen2.5-7b-instruct
+# 若使用本地 Ollama 或 vLLM:
+# LLM_PROVIDER=ollama
+# LLM_API_BASE=http://localhost:11434/v1
+# LLM_API_KEY=EMPTY
+# LLM_MODEL=qwen2.5:7b
 
-# 3. 真实 Embedding 向量计算配置 (fastembed: 本地免GPU极速运行; openai: API模式)
-EMBEDDING_PROVIDER=fastembed
+# 5. 真实 Embedding 与双模 Reranker 配置
+EMBEDDING_PROVIDER=auto     # 'auto', 'fastembed', 'openai', 'openai_compatible', 'siliconflow', 'local_semantic'
 EMBEDDING_MODEL=BAAI/bge-small-zh-v1.5
+# EMBEDDING_API_BASE=https://api.siliconflow.cn/v1
+# EMBEDDING_API_KEY=<your-embedding-api-key>
 
-# 4. 向量数据库 Qdrant 配置 (支持本地 Docker 或内嵌存储)
+RERANK_PROVIDER=auto        # 'auto', 'siliconflow', 'local', 'lexical_fallback'
+RERANK_MODEL=BAAI/bge-reranker-v2-m3
+# RERANK_API_BASE=https://api.siliconflow.cn/v1
+# RERANK_API_KEY=<your-rerank-api-key>
+
+# 6. 向量数据库 Qdrant 配置 (本地服务或物理持久化目录)
 QDRANT_HOST=localhost
 QDRANT_PORT=6333
 QDRANT_COLLECTION=enterprise_knowledge
+QDRANT_STORAGE_PATH=backend/data/qdrant_storage
 
-# 5. 持久化关系数据库 (默认支持零配置 SQLite，亦可直连本地 MySQL)
-SQLALCHEMY_DATABASE_URI=sqlite:///./enterprise_ai.db
-# 或使用 MySQL: mysql+pymysql://root:password@localhost:3306/enterprise_ai
-
-# 6. 开源工作流平台对接 (选填，自建 Dify / N8N 时生效)
-DIFY_API_BASE=http://localhost:8001/v1
-DIFY_API_KEY=app-your-dify-api-key
-N8N_WEBHOOK_URL=http://localhost:5678/webhook/your-webhook-uuid
-
-# 7. 企业微信机器人通知 (选填，填写后审批消息将真实推送到群)
+# 7. 外部工作流平台与企微通知 ([DEFERRED - DF-02] 暂缓外部联调，保留配置项与 workflow.py 接口桩)
+DIFY_API_BASE=
+DIFY_API_KEY=
+N8N_WEBHOOK_URL=
 WECOM_WEBHOOK_URL=
 ```
 
@@ -168,16 +181,16 @@ WECOM_WEBHOOK_URL=
 
 ## 5. 总结
 
-通过本次纠偏：
-1. **去伪存真**：剔除了纸面宣传中的不可及假设，锁定了个人开发者完全掌控的五大核心能力；
-2. **彻底消灭 Fake Mock**：假 Embedding、假 LLM 生成、假会话记忆将被真实工业级实现全面替换；
-3. **交付高保真产品**：用户 demo 时将拥有真实的 AI 多轮对话、真实的知识库规章问答、真实的会话历史留存与真实的本地工作流自动化！
+通过 `Issue-0056` ~ `Issue-0076` 的持续收敛与去 Mock 核销：
+1. **核心主链路全面真实化**：MySQL 8.4 + Alembic、`SQLAlchemyCheckpointSaver`、`ResilientChatModel` + `SemanticPromptCache`、`FastEmbed`/`OpenAI` Embedding + `BAAI/bge-reranker-v2-m3` + `parent_child_v1` 分层 RAG 与工单/审批/Saga 补偿已全量闭环；
+2. **孤儿空壳资产零残留**：`llm_gateway.py`、`llm_infra.py`、`swarm_router.py`、`subgraphs/*`、`graph_rag.py`、`ops/{canary_controller,disaster_recovery}.py` 及配套钻探/单测文件均已物理清除并登记在案；
+3. **可及性边界清晰可控**：不可及外部企业系统保持本地 MySQL 标准化 Mock Stub，Dify/n8n/WeCom 按 `DF-02` 保留配置与接口桩待后续增量联调，`deployments/helm/` 基础设施模板完整保留。
 
 ---
 
 ## 6. Sprint R-05 / Issue-0056 全仓 Mock 与演示数据登记台账 (Complete Mock & Demo Registry)
 
-为确保项目内所有内存模拟数据、演示身份、离线降级桩及静态展示数据集**100% 登记在案、可审计、可按环境开关隔离**，特建立本全仓台账（最后审计基线：`2026-12-07` / `Issue-0075`）。
+为确保项目内所有内存模拟数据、演示身份、离线降级桩及静态展示数据集**100% 登记在案、可审计、可按环境开关隔离**，特建立本全仓台账（最后审计基线：`2026-12-07` / `Issue-0076`）。
 
 ### 6.1 认证与角色切换演示资产（Issue-0056 ~ Issue-0075）
 
@@ -203,8 +216,10 @@ WECOM_WEBHOOK_URL=
 | **费用报销能力 (已去 Mock 真实落库)** | `submit_reimbursement()` (原 `finance_subgraph.py` 已移除) | `backend/tools/impl/reimbursement_tools.py` (现行真实工具), `backend/graph/subgraphs/finance_subgraph.py` (已删除) | `[RESOLVED / DE-MOCKED in Issue-0075]` 清理 `finance_subgraph.py` 假预算/假发票桩；升级为 `ToolRegistry` 标准工具 `submit_reimbursement`，遵循策略 5.2A（禁止虚构金额）并在 MySQL 真实写入 `tickets` (`FINANCE` / `FINANCE_REQUEST`) 与关联 `approvals` (`PENDING`)。 | 真实写入 MySQL，受 `state_uid` 与审批流约束。 |
 | **系统权限申请能力 (已去 Mock 真实落库)** | `grant_system_permission()` (原 `it_subgraph.py` 已移除) | `backend/tools/impl/permission_tools.py` (现行真实工具), `backend/graph/subgraphs/it_subgraph.py` (已删除) | `[RESOLVED / DE-MOCKED in Issue-0075]` 清理 `it_subgraph.py` 内存 `PERM-2026-*` 假回执；升级为 `ToolRegistry` 标准工具 `grant_system_permission`，按权限等级（`read`/`write`/`admin`）分流至 `IT`/`SECURITY` 真实写入 `tickets` 与关联 `approvals`。 | 真实写入 MySQL，受 `state_uid` 与审批流约束。 |
 | **合规风控 Subgraph (已移除)** | `compliance_subgraph.py` (`MOCK_SUPPLIERS`, `check_compliance_whitelist`) | `backend/graph/subgraphs/compliance_subgraph.py` (已删除) | `[REMOVED in Issue-0075]` 静态供应商字典模拟子图已随 `backend/graph/subgraphs/` 整体物理删除。 | 孤儿模块清理完成（0 残留引用）。 |
-| **企微 & Webhook 队列** | `EVENT_HISTORY`, `MOCK_WECOM_MESSAGES` | `backend/api/v1/workflow.py` | 内存存储 Webhook 事件与企微 Markdown 审批通知卡片（`GET /api/v1/webhook/wecom/messages`）；配置 `target_url` 时执行真实 HTTP POST。 | 双模支持：未配外部群机器人时用于本地回显与测试核验。 |
+| **企微 & Webhook 队列** | `EVENT_HISTORY`, `MOCK_WECOM_MESSAGES` | `backend/api/v1/workflow.py` | `[DEFERRED - DF-02 / 双模保留]` 内存存储 Webhook 事件与企微 Markdown 审批通知卡片（`GET /api/v1/webhook/wecom/messages`）；配置 `target_url` 时执行真实 HTTP POST，外部编排深度联调按 `DF-02` 暂缓。 | 双模支持：未配外部群机器人时用于本地回显与测试核验。 |
 | **Saga 补偿状态机 (已去 Mock 真实写库)** | `EnterpriseSystemState` (`mock_enterprise_systems`) 已移除；现为 `execute_procurement_saga()` / `compensate_rejected_approval()` | `backend/core/saga_orchestrator.py` | `[RESOLVED / REMOVED in Issue-0075]` 彻底移除内存状态字典 `EnterpriseSystemState`、`mock_enterprise_systems` 及 6 个内存模拟函数；改为真实在 MySQL 8.4 上执行库存原子扣减（`inventories`）、工单/采购单/审批外键联动写库与 LIFO 逆序补偿回滚。 | 真实 MySQL 事务与 LIFO 补偿已全量生效。 |
+| **K8s 金丝雀发布控制器 (已移除)** | `CanaryController`, `PodTrack`, `CanaryConfig`, `CanaryResponse`, `run_canary_inspection` | `backend/ops/canary_controller.py` (已删除), `backend/ops/__init__.py` (已删除), `benchmark/canary_rollout_inspector.py` (已删除), `backend/tests/unit/test_canary_rollout.py` (已删除) | `[REMOVED in Issue-0076]` 未对接真实 K8s API / Argo Rollouts / NGINX 的纯内存金丝雀模拟器、配套 CLI 检查脚本与孤儿单测已物理删除；标准 Kubernetes Helm 模板目录 `deployments/helm/` 完整保留。 | 已纳入 `DF-07` 远期演进台账（0 残留引用）。 |
+| **灾备混沌演练模拟器 (已移除)** | `ChaosFaultType`, `ExternalSystemChaosSimulator`, `CircuitBreakerAuditor`, `SagaDisasterDrill`, `SimulatedRedisSentinelCluster`, `run_disaster_recovery_drill` | `backend/ops/disaster_recovery.py` (已删除), `backend/ops/__init__.py` (空包目录已移除), `benchmark/disaster_recovery_drill.py` (已删除), `backend/tests/unit/test_disaster_recovery_ops.py` (已删除) | `[REMOVED in Issue-0076]` 未对接真实基础设施的纯内存混沌/哨兵模拟器、配套演练脚本与孤儿单测已物理删除；其中 `CircuitBreaker` `OPEN -> HALF_OPEN -> CLOSED` 恢复断言已迁移至 `backend/tests/unit/test_production_hardening.py`。 | 已纳入 `DF-07` 远期演进台账（0 残留引用）。 |
 
 ### 6.3 离线推理/向量降级引擎与前端静态知识数据集
 
@@ -218,5 +233,6 @@ WECOM_WEBHOOK_URL=
 | **已核销假引用/假拒答历史 Mock** | `SOP-2026-0{idx}` 伪引用、`len > 20` 拒答绕过、SHA-256 默认伪向量 | `backend/api/v1/chat_ws.py`, `backend/graph/nodes/generate_node.py`, `backend/rag/embeddings.py` | `[RESOLVED in Issue-0069]` ① `chat_ws.py` 已移除 `SOP-2026-0{idx}` 伪造编号，改用 `build_traceable_sources()` 构造 `{source_file}::{section_path}::{chunk_id}` 真引用并受置信度门禁控制；② `generate_node.py` 已移除 `len > 20` 绕过与 `bm25_score > 0` 覆盖低 `rerank_score` 漏洞，落实工程层硬拒答；③ `embeddings.py` 已消除默认静默 SHA-256 伪向量降级并联动 `ensure_collection_aligned()` 动态对齐重建 Qdrant 集合。 |
 | **已核销内存状态机检查点** | `MemorySaver()` 易失内存检查点 | `backend/graph/workflow.py`, `backend/graph/checkpointer.py`, `backend/models/checkpoint.py` | `[RESOLVED in Issue-0073]` 已由 `SQLAlchemyCheckpointSaver`（动态 `SessionLocal()` + `lg_checkpoints`/`lg_checkpoint_blobs`/`lg_checkpoint_writes` + 可选 Redis L1 缓存）替换 `MemorySaver()`，支持进程重启与图重建后按 `thread_id` 恢复 HITL `interrupt()` 与多轮状态。 |
 | **认知超时与融合单次调用离线兜底** | `QueryRewriter` (`arewrite`), `HyDEGenerator` (`generate_fallback`), `router_node` Tier 3, `KBCatalogManager` | `backend/rag/query_rewriter.py`, `backend/rag/hyde.py`, `backend/graph/nodes/router_node.py`, `backend/rag/kb_catalog.py` | `5.0s` 默认认知超时或本地 Ollama/远程 LLM 离线时，自动无缝回退至确定性改写与 6 域离线 HyDE 合成（`unified_pass=False`、0 次额外 LLM 调用）；`KBCatalogManager` 仅动态读取已入库文档标题与章节摘要，不内置任何静态业务 Q&A 模拟映射。 |
+| **已核销静态 GraphRAG 知识图谱外壳** | `EnterpriseKnowledgeGraph`, `GraphTriple`, `build_default_enterprise_graph`, `default_enterprise_kg`, `_attach_graph_rag_context` | `backend/core/graph_rag.py` (已删除), `backend/tests/unit/test_graph_rag.py` (已删除); 已解耦 `retrieve_node.py`, `generate_node.py`, `chat_ws.py` 与耦合单测 | `[REMOVED in Issue-0076]` 内存写死 21 条静态三元组且无图库持久化的 `graph_rag.py` 与孤儿单测已物理删除；同步移除 `retrieve_node.py` 图谱注入、`generate_node.py` `graph_rag_topological_reasoning` 置信度旁路与 `chat_ws.py` 伪来源分支，并重塑关联单测验证 `retriever.aretrieve` 多轮改写与硬拒答门禁（已纳入 `DF-05` 台账，全仓 0 残留引用）。 |
 | **前端静态制度展示集** | `enterpriseKnowledgeDocs` | `frontend/src/data/knowledgeBase.js` | 同步自 `docs/sample_kb/` 的 6 份企业规章制度静态副本，供 `KnowledgeView.vue` 前端快速浏览与检索预览（其中文本内的 `confidentiality` 元数据仅作制度归档属性展示，**Issue-0056 不含 4 级安全密级切换功能**）。 |
 

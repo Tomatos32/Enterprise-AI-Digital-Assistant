@@ -214,7 +214,7 @@ class AgentState(TypedDict, total=False):
 
 #### 4.2.2 流程控制节点与防死循环熔断引擎
 - **`router_node` (意图路由与快速通道守卫)**：支持 `retrieve`、`tool`、`approval`、`agent`、`chat` 五类主意图。高频单步请求（如闲聊、单次规章检索、单工具调用与缺参多轮补槽）继续走零额外开销的快速通道；复合多工具诉求或显式 `react_mode` 任务路由至 `agent` 节点。
-- **`retrieve_node` (混合检索与限次重检环 `retrieve -> retrieve`)**：Pass 1 执行 `arewrite` + `HyDE` + `HybridRetriever.retrieve` + Graph RAG。当 `route_after_retrieve` 检测到上下文仍低于 `resolve_effective_min_score()` 且 `retrieval_retry_count < RETRIEVAL_MAX_RETRIES`（默认 `1`）时，仅允许回环执行 1 次扩写重检（Pass 2 使用 `callbacks=[]`、`tags=["internal_rewriter"]` 的非思考改写或确定性关键词放宽，严禁 HyDE 泄露）；若 Pass 2 仍低置信，立即转入 `generate_node` 触发 `Issue-0069` 工程层硬拒答。
+- **`retrieve_node` (混合检索与限次重检环 `retrieve -> retrieve`)**：Pass 1 执行 `arewrite` + `HyDE` + `HybridRetriever.aretrieve()`。当 `route_after_retrieve` 检测到上下文仍低于 `resolve_effective_min_score()` 且 `retrieval_retry_count < RETRIEVAL_MAX_RETRIES`（默认 `1`）时，仅允许回环执行 1 次扩写重检（Pass 2 使用 `callbacks=[]`、`tags=["internal_rewriter"]` 的非思考改写或确定性关键词放宽，严禁 HyDE 泄露）；若 Pass 2 仍低置信，立即转入 `generate_node` 触发 `Issue-0069` 工程层硬拒答。
 - **`agent_node` (ReAct 规划节点 · `llm.bind_tools`)**：通过 `get_agent_llm()`（强制 `thinking=False`、`streaming=False`、`callbacks=[]`、`tags=["internal_agent"]`、超时控制与 `LocalEnterpriseChatModel` 离线回退）结合 `NativeOllamaChatModel` / `ResilientChatModel` 原生 `bind_tools(registry.get_openai_tools())` 生成结构化 `tool_calls`。每次调用前校验硬上限 `AGENT_MAX_STEPS=6` 与 `AGENT_MAX_TOKEN_BUDGET=12000`，超限即置 `react_halted=True` 并收敛输出。
 - **`tool_node` (并发工具执行、自愈校验与 MD5 熔断)**：
   1. **并发执行**：对同一轮批量 `tool_calls` 使用 `asyncio.gather(..., return_exceptions=True)` 并发调用并按序回传 `ToolMessage`。

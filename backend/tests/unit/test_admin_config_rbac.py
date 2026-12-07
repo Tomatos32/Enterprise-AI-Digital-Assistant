@@ -432,11 +432,6 @@ async def test_retrieve_node_and_knowledge_tool_read_runtime_config(client, monk
 
     monkeypatch.setattr(retrieve_node_module, "get_hybrid_retriever", lambda **kwargs: FakeRetriever())
     monkeypatch.setattr(knowledge_tools_module, "get_hybrid_retriever", lambda **kwargs: FakeRetriever())
-    monkeypatch.setattr(
-        retrieve_node_module.default_enterprise_kg,
-        "query_graph_rag",
-        lambda **kwargs: {"triples_count": 0},
-    )
 
     state: AgentState = {
         "messages": [HumanMessage(content="出差报销时限要求")],

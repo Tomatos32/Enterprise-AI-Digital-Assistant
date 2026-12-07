@@ -66,7 +66,7 @@ graph TD
     START(("开始")) --> RouterNode["router_node (意图路由与状态清零)"]
 
     RouterNode -- "chat" --> GenerateNode["generate_node (合成输出 / 硬拒答)"]
-    RouterNode -- "retrieve" --> RetrieveNode["retrieve_node (混合检索与 Graph RAG)"]
+    RouterNode -- "retrieve" --> RetrieveNode["retrieve_node (混合检索与限次重检)"]
     RouterNode -- "tool (快速通道)" --> ToolNode["tool_node (并发执行 / 自愈校验 / MD5熔断)"]
     RouterNode -- "approval" --> ApprovalNode["approval_node (HITL interrupt)"]
     RouterNode -- "agent (复合多工具)" --> AgentNode["agent_node (bind_tools ReAct 规划)"]
@@ -96,7 +96,7 @@ graph TD
 - **动作**：每轮开始先清零 `agent_steps`、`token_budget_used`、`tool_call_hashes`、`tool_retry_count`、`retrieval_retry_count`（同时跨轮显式保留 `conversation_summary`）；通过三层混合认知路由判断意图：高频单意图直达 `retrieve` / `tool` / `approval` / `generate` 快速通道，复合多工具诉求或显式 `react_mode` 路由至 `agent`。
 
 #### 2. 检索节点 (`retrieve_node` + `route_after_retrieve`)
-- **Pass 1**：`retrieve_node.py` 调用 `QueryRewriter.arewrite(..., skip_llm_on_clear_short=True)`。对于单轮、无指代/条件句、长度 `4..18` 字符且高置信命中单一内置制度域（`score >= 2.0`）的清晰短查询，安全旁路改写 LLM 以降低 TTFT；其余复杂查询及多轮指代仍执行混合改写，并经 `HyDEGenerator.agenerate()`（详见 [docs/HYDE_DESIGN.md](file:///g:/LLM_Learning/product/docs/HYDE_DESIGN.md)）生成瞬态假设文档（非思考路径 + `tags=["internal_hyde"]` 流隔离 + 6 域离线兜底）。随后 `HybridRetriever.aretrieve()` 通过 `asyncio.gather` **三路并行召回** `Dense (AsyncQdrantClient) || BM25 (asyncio.to_thread) || HyDE`，经 RRF 融合、`Reranker.arerank()` 重排与 `coalesce_parent_chunks()` 回填，并与 `asyncio.to_thread(_attach_graph_rag_context, ...)` 协同。仅将真实知识库 Top-K 文本块写入 `context`，`hyde_document` 严禁进入生成上下文。
+- **Pass 1**：`retrieve_node.py` 调用 `QueryRewriter.arewrite(..., skip_llm_on_clear_short=True)`。对于单轮、无指代/条件句、长度 `4..18` 字符且高置信命中单一内置制度域（`score >= 2.0`）的清晰短查询，安全旁路改写 LLM 以降低 TTFT；其余复杂查询及多轮指代仍执行混合改写，并经 `HyDEGenerator.agenerate()`（详见 [docs/HYDE_DESIGN.md](file:///g:/LLM_Learning/product/docs/HYDE_DESIGN.md)）生成瞬态假设文档（非思考路径 + `tags=["internal_hyde"]` 流隔离 + 6 域离线兜底）。随后 `HybridRetriever.aretrieve()` 通过 `asyncio.gather` **三路并行召回** `Dense (AsyncQdrantClient) || BM25 (asyncio.to_thread) || HyDE`，经 RRF 融合、`Reranker.arerank()` 重排与 `coalesce_parent_chunks()` 回填。仅将真实知识库 Top-K 文本块写入 `context`，`hyde_document` 严禁进入生成上下文。
 - **Pass 2（限次重检环）**：当最高有效重排分低于 `resolve_effective_min_score()` 且 `retrieval_retry_count < RETRIEVAL_MAX_RETRIES`（默认 `1`）时，允许执行最多 1 次 `retrieve -> retrieve` 扩写重检；若仍低于门限，立即退出重检并交由 `generate_node` 执行 `Issue-0069` 工程层硬拒答。
 
 #### 3. ReAct 规划节点 (`agent_node` + `route_after_agent`)

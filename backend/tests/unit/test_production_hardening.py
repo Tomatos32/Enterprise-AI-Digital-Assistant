@@ -7,6 +7,7 @@ Validates:
 """
 
 from pathlib import Path
+import time
 import pytest
 
 from backend.adapters.factory import (
@@ -145,8 +146,8 @@ class TestDisasterRecoveryAndHAConfig:
         assert max_conns >= 50
 
     def test_circuit_breaker_resilience_contracts(self):
-        """Verifies circuit breaker state transitions under simulated error rates."""
-        cb = CircuitBreaker(name="ha_test_erp", failure_threshold=2, failure_rate_threshold=0.5, recovery_timeout=0.2)
+        """Verifies circuit breaker OPEN -> HALF_OPEN -> CLOSED state transitions."""
+        cb = CircuitBreaker(name="ha_test_erp", failure_threshold=2, failure_rate_threshold=0.5, recovery_timeout=0.05)
         assert cb.state == CircuitState.CLOSED
         assert cb.can_execute() is True
 
@@ -154,6 +155,13 @@ class TestDisasterRecoveryAndHAConfig:
         cb.record_failure()
         assert cb.state == CircuitState.OPEN
         assert cb.can_execute() is False
+
+        time.sleep(0.06)
+        assert cb.state == CircuitState.HALF_OPEN
+        assert cb.can_execute() is True
+        cb.record_success()
+        assert cb.state == CircuitState.CLOSED
+        assert cb.can_execute() is True
 
     @pytest.mark.asyncio
     async def test_health_integrations_matrix_contract(self):

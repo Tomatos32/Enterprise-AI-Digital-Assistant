@@ -277,6 +277,13 @@
   - [x] CP-4 [Track B]: 真实 `grant_system_permission`/`submit_reimbursement` 工具 + `registry`/`slot_extractor`（541 行 `<= 550`）/`tool_node`/`router_node`/`context_window` 集成（6 -> 8 工具）
   - [x] CP-5 [Track B]: 删除 `swarm_router.py`/`subgraphs/*`/`test_swarm_collaboration.py`，替换 `test_subgraphs.py`，更新 `test_tools.py` 及 Fix Loop 1 修复 `benchmark/production_load_test.py`；通过 `ruff` (`0` errors)、`mypy` (`68` 修改/新增 `.py` 文件 `0` errors)、定向 `pytest` (20 套件 `246 passed`)、全仓 `pytest` (`537 passed, 0 failed`)、`vite build` (`7,925` modules, `0` errors, `8.49s`)、`verify_frontend_dejargon.py` (`52` files, `0` violations)、Alembic `20261206_0003 (head)` / `init_db.py --verify` (`11` ORM 表 / `10` users)、OpenAPI `43` paths、Qdrant (`82` pts, `1024`-d `parent_child_v1`) 与 Reviewer 11 维审查 (`100/100 APPROVED`)
 
+- [x] **Sprint P-03 / Issue-0076: 非闭环空壳孤儿模块清理与文档台账收敛 - [100% COMPLETED · APPROVED (100/100)]**
+  - [x] CP-1 [Track A]: 物理移除空壳孤儿模块、内存运维模拟器与耦合脚本/单测（`backend/core/graph_rag.py`、`backend/ops/{__init__,canary_controller,disaster_recovery}.py`、`benchmark/{canary_rollout_inspector,disaster_recovery_drill}.py`、`backend/tests/unit/test_{graph_rag,canary_rollout,disaster_recovery_ops}.py` 共 9 个文件及 `backend/ops/` 目录），完整保留 `deployments/helm/`
+  - [x] CP-2 [Track A]: 运行时解耦 `retrieve_node.py`（移除 `default_enterprise_kg`、`graph_rag` 文档注释与 `_attach_graph_rag_context` Pass 1/Pass 2 调用）、`generate_node.py`（移除 `_is_low_confidence_context` 中 `graph_rag_topological_reasoning` 特判）与 `chat_ws.py`（移除 `build_traceable_sources` 中 `enterprise_knowledge_graph` / `graph_rag_topological_reasoning` 特判）
+  - [x] CP-3 [Track A]: 适配并加固关联单元测试（`test_admin_config_rbac.py`、`test_graph_topology.py` 新增孤儿移除断言、`test_contextual_query_rewriter.py` 改写为验证 `standalone_query` 传入 `retriever.aretrieve`、`test_hard_refusal_and_citations.py` 验证未评分图谱载荷拦截与 Prefix Cache 接地、`test_production_hardening.py` 补充 `CircuitBreaker` `HALF_OPEN -> CLOSED` 恢复验证），全仓残留引用清零；通过 `ruff` (`0` errors)、`mypy` (`8` 修改文件 `0` errors / `154` 全仓基线 `0` 新增)、定向 `pytest` (6 套件 `59 passed`)、全仓 `pytest` (`512 passed, 0 failed`)、`verify_frontend_dejargon.py` (`52` files, `0` violations)、OpenAPI `43` paths (`IN_SYNC=True`)、Qdrant (`82` pts, `1024`-d `parent_child_v1`) 与 Reviewer 11 维审查 (`100/100 APPROVED`)
+  - [x] CP-4 [Track B]: 收敛 `docs/DEFERRED_MODULES.md`（更新 `最后更新` 为 `2026-12-07`，将 `DF-05`、`DF-06`、`DF-07` 标记为已物理移除并明确包含 `benchmark/` 脚本清单与保留 `deployments/helm/`）
+  - [x] CP-5 [Track B]: 收敛 `docs/MOCK_INVENTORY.md` 至 `V2.12` 基线（对齐 Section 1/2/3/4 真实 MySQL 8.4 / RAG / LLM / `DF-02` 现状，并在 Section 6 核销 `Issue-0076` 移除条目，保持 `docs/PRODUCTION_SIGNOFF.md` 基线断言无损）
+
 ---
 
 ## Historical Achievements (已交付稳态资产):

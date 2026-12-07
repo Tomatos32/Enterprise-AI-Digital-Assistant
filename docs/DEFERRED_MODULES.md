@@ -3,7 +3,7 @@
 
 > **文档性质**：记录项目从 Demo 向生产级落地深度改造过程中，经明确评审后**暂缓搁置（Deferred）**或**永久剔除（Excluded）**的模块清单、当前代码残留锚点、搁置原因及未来重启条件。  
 > **关联路线图**：[docs/PROJECT_PROGRESS.md](file:///g:/LLM_Learning/product/docs/PROJECT_PROGRESS.md) · [docs/MOCK_INVENTORY.md](file:///g:/LLM_Learning/product/docs/MOCK_INVENTORY.md)  
-> **最后更新**：2026-12-03
+> **最后更新**：2026-12-07
 
 ---
 
@@ -19,15 +19,15 @@
 
 ---
 
-## 2. P2 清理剥离的远期演进模块（从当前代码库移除假实现，归档待真实重建）
+## 2. P2 清理剥离的远期演进模块（假实现已从代码库物理移除，归档待真实重建）
 
-> **处理原则**：原仓库中存在部分“名词响亮但未接入主链路、内部为静态硬编码或内存模拟”的孤儿文件。为避免代码膨胀与架构误导，在 `Issue-0075` / `Issue-0076` 中清理假实现，并将真实架构目标登记于此。
+> **处理原则与执行状态**：原仓库中存在部分“名词响亮但未接入主链路、内部为静态硬编码或内存模拟”的孤儿文件。为避免代码膨胀与架构误导，相关假实现、耦合脚本及孤儿单测已于 `Issue-0075` 与 `Issue-0076` **全部完成物理清理与主链路解耦**，仅将远期真实演进架构目标归档登记于此。
 
-| 编号 | 原孤儿模块 | 清理前现状（假实现） | 清理方式 | 未来真实化前提 |
+| 编号 | 原孤儿模块 | 清理前现状（假实现） | 清理方式与执行状态 | 未来真实化前提 |
 | :---: | :--- | :--- | :--- | :--- |
-| **DF-05** | **GraphRAG 知识图谱检索** | `backend/core/graph_rag.py`（内存写死 21 条静态三元组、无实体抽取、无图库持久化） | `Issue-0076` 从运行仓移除假实现 | 业务出现明确跨文档多跳推理/全局主题摘要刚需，并部署真实 Neo4j + 离线三元组抽取 + Leiden 社区摘要管线时重建 |
-| **DF-06** | **Multi-Agent Swarm 跨部门自主交接** | `backend/graph/swarm_router.py` 及 `backend/graph/subgraphs/{hr,finance,it,compliance}_subgraph.py`（未接入 `workflow.py`、零 LLM 调用、硬编码员工/资产/合同假数据） | `Issue-0075` 抽离其中与工单闭环相关的域工具改为真实写 MySQL 8.4；其余硬编码子图与 `swarm_router.py` 清理下线 | 单图 ReAct + 域工具无法承载多角色并发长流程时，基于真实 LLM Handoff 协议与共享持久化状态重建 |
-| **DF-07** | **K8s 金丝雀发布与灾备演练控制器** | `backend/ops/canary_controller.py`、`backend/ops/disaster_recovery.py`（纯内存模拟器，未对接 K8s API/NGINX/真实备份工具） | `Issue-0076` 移除内存模拟器（保留 `deployments/helm/` 标准 K8s 模板） | 真正进入多节点 K8s 生产集群部署阶段时，直接采用 Argo Rollouts / Velero 等工业级方案而非手写 Python 模拟器 |
+| **DF-05** | **GraphRAG 知识图谱检索** | `backend/core/graph_rag.py`（内存写死 21 条静态三元组、无实体抽取、无图库持久化，并在 `retrieve_node.py` / `generate_node.py` / `chat_ws.py` 挂有兼容旁路）与 `backend/tests/unit/test_graph_rag.py` | `[REMOVED in Issue-0076]` 已物理删除 `backend/core/graph_rag.py` 与 `backend/tests/unit/test_graph_rag.py`；同步移除 `retrieve_node.py` / `generate_node.py` / `chat_ws.py` 图谱注入与置信度绕过分支，并完成相关耦合单测解耦（全仓零残留引用） | 业务出现明确跨文档多跳推理/全局主题摘要刚需，并部署真实 Neo4j + 离线三元组抽取 + Leiden 社区摘要管线时重建 |
+| **DF-06** | **Multi-Agent Swarm 跨部门自主交接** | `backend/graph/swarm_router.py`、`backend/graph/subgraphs/{hr,finance,it,compliance}_subgraph.py`（未接入 `workflow.py`、零 LLM 调用、硬编码员工/资产/合同假数据）与 `backend/tests/unit/test_swarm_collaboration.py` | `[REMOVED in Issue-0075]` 已抽离其中费用报销与权限申请能力升级为 `ToolRegistry` 真实写 MySQL 8.4 工具（`reimbursement_tools.py`、`permission_tools.py`）；其余硬编码子图、`swarm_router.py` 及 `test_swarm_collaboration.py` 已物理删除 | 单图 ReAct + 域工具无法承载多角色并发长流程时，基于真实 LLM Handoff 协议与共享持久化状态重建 |
+| **DF-07** | **K8s 金丝雀发布与灾备演练控制器** | `backend/ops/canary_controller.py`、`backend/ops/disaster_recovery.py`、`backend/ops/__init__.py`（纯内存模拟器，未对接 K8s API/NGINX/真实备份工具），以及 `benchmark/canary_rollout_inspector.py`、`benchmark/disaster_recovery_drill.py` 与孤儿单测 `test_canary_rollout.py`、`test_disaster_recovery_ops.py` | `[REMOVED in Issue-0076]` 已物理删除 `backend/ops/` 全目录（`__init__.py`、`canary_controller.py`、`disaster_recovery.py`）、`benchmark/canary_rollout_inspector.py`、`benchmark/disaster_recovery_drill.py` 及 `backend/tests/unit/test_canary_rollout.py`、`backend/tests/unit/test_disaster_recovery_ops.py`（完整保留 `deployments/helm/` 标准 K8s Helm 模板） | 真正进入多节点 K8s 生产集群部署阶段时，直接采用 Argo Rollouts / Velero 等工业级方案而非手写 Python 模拟器 |
 
 ---
 

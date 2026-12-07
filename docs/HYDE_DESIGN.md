@@ -48,7 +48,7 @@ flowchart TD
     DENSE --> RRF["Weighted Reciprocal Rank Fusion (k=60)"]
     BM25 --> RRF
     RRF --> RRK["Reranker.rerank(hyde_text=hyde_document)"]
-    RRK --> CTX["state['context'] = Real KB Chunks & KG ONLY"]
+    RRK --> CTX["state['context'] = Real KB Chunks ONLY"]
     CTX --> GEN["generate_node (Zero HyDE Leakage)"]
     LLM -.->|"chat_ws.py drops 'internal_hyde' stream tokens"| WS["WebSocket Client Stream"]
 ```
@@ -100,7 +100,7 @@ $$
 
 1. **Retrieval-Only Invariant（严禁注入生成上下文）**：
    - `hyde_document` 在 `retrieve_node` 内**仅作为临时内存变量**传给 `HybridRetriever.retrieve(...)`。
-   - `retrieve_node` 返回的 `state["context"]` **只允许包含**来自 Qdrant/BM25 的真实知识库切片与企业知识图谱事实，**绝不允许**把 `hyde_document` 写入 `state["context"]` 或 `generate_node` 提示词。
+   - `retrieve_node` 返回的 `state["context"]` **只允许包含**来自 Qdrant/BM25 的真实知识库切片，**绝不允许**把 `hyde_document` 写入 `state["context"]` 或 `generate_node` 提示词。
    - `updated_metadata` 仅记录脱敏后的诊断摘要标志：`hyde_method`、`hyde_cache_hit`、`hyde_latency_ms`、`hyde_domain`、`hyde_enabled`。
 2. **Non-Thinking Internal LLM & Tag Isolation**：
    - `backend/core/llm.py::get_hyde_llm()` 复用 `_build_lightweight_non_thinking_llm(..., purpose="hyde")`，强制 `think=False`、`streaming=False`、`temperature=0.0`、`max_tokens=220`、`max_retries=0`。

@@ -1,9 +1,8 @@
 """Knowledge Retrieval Node Implementation for LangGraph State Machine.
 
-Integrates dual-path retrieval with hybrid multi-turn query rewriting and dynamic RBAC isolation:
+Integrates hybrid retrieval with context-aware multi-turn query rewriting and dynamic RBAC isolation:
 1. Context-Aware Hybrid Query Rewriting (pronoun + implicit ellipsis + multi-domain soft weights).
 2. Vector / Hybrid document chunk retrieval (Qdrant & BM25 via HybridRetriever with RBAC security filter).
-3. Enterprise Knowledge Graph (Graph RAG) topological multi-hop reasoning consuming standalone rewritten query.
 """
 
 import asyncio
@@ -17,7 +16,6 @@ from typing import Any, Dict, List, Optional, Tuple
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 
 from backend.core.config import settings
-from backend.core.graph_rag import default_enterprise_kg
 from backend.core.http_pool import close_if_not_pooled
 from backend.core.llm import get_rewriter_llm
 from backend.core.resilience import async_retry_with_backoff
@@ -94,45 +92,6 @@ async def _broaden_query_pass2(
     return det_query, det_subs, "pass2_broaden_deterministic"
 
 
-def _attach_graph_rag_context(
-    formatted_context: List[Dict[str, Any]],
-    graph_query: str,
-    fallback_query: str,
-    tenant_id: str,
-    user_department: Optional[str],
-    clearance_level: Any,
-) -> None:
-    try:
-        graph_result = default_enterprise_kg.query_graph_rag(query=graph_query, max_hops=2)
-        if graph_result.get("triples_count", 0) == 0 and graph_query != fallback_query:
-            graph_result = default_enterprise_kg.query_graph_rag(query=fallback_query, max_hops=2)
-        if graph_result.get("triples_count", 0) > 0:
-            graph_doc = {
-                "content": graph_result.get("formatted_graph_context", ""),
-                "metadata": {
-                    "source": "enterprise_knowledge_graph",
-                    "type": "graph_rag_topological_reasoning",
-                    "detected_entities": graph_result.get("detected_entities", []),
-                    "triples_count": graph_result.get("triples_count", 0),
-                    "multi_hop_chains": graph_result.get("multi_hop_chains", []),
-                    "graph_query": graph_result.get("query", graph_query),
-                },
-            }
-            formatted_context.insert(0, graph_doc)
-            logger.info(
-                "[RetrieveNode] Injected Graph RAG context with %d triples and %d multi-hop paths "
-                "(Query='%s', Tenant=%s, Dept=%s, Clearance=%s).",
-                graph_result["triples_count"],
-                len(graph_result["multi_hop_chains"]),
-                graph_result.get("query", graph_query),
-                tenant_id,
-                user_department,
-                clearance_level,
-            )
-    except Exception as exc:
-        logger.warning("[RetrieveNode] Graph RAG reasoning query failed: %s", exc)
-
-
 async def _execute_hybrid_retrieval(
     retriever: Any,
     retrieve_kwargs: Dict[str, Any],
@@ -207,15 +166,6 @@ async def retrieve_node(state: AgentState) -> Dict[str, Any]:
             {"content": doc.page_content, "metadata": doc.metadata}
             for doc in docs
         ]
-        await asyncio.to_thread(
-            _attach_graph_rag_context,
-            formatted_context,
-            graph_query=broadened_q or query,
-            fallback_query=query,
-            tenant_id=tenant_id,
-            user_department=user_department,
-            clearance_level=clearance_level,
-        )
         updated_metadata = {
             **metadata,
             "rewritten_query": broadened_q,
@@ -349,17 +299,6 @@ async def retrieve_node(state: AgentState) -> Dict[str, Any]:
         }
         for doc in docs
     ]
-
-    # 2. Graph RAG Topological Knowledge Graph Multi-hop Reasoning using rewritten standalone_query
-    await asyncio.to_thread(
-        _attach_graph_rag_context,
-        formatted_context,
-        graph_query=rewritten.standalone_query or query,
-        fallback_query=query,
-        tenant_id=tenant_id,
-        user_department=user_department,
-        clearance_level=clearance_level,
-    )
 
     # Record server-side rewrite and sanitized HyDE diagnostics without clobbering existing metadata keys
     updated_metadata = {
