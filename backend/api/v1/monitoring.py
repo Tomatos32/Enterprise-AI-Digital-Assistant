@@ -16,10 +16,15 @@ from backend.core.departments import get_department_name, normalize_department_c
 from backend.core.exceptions import StandardResponse
 from backend.core.knowledge_ledger import list_task_records
 from backend.core.llm import get_llm_info
-from backend.core.metrics import get_cognitive_telemetry_snapshot, get_recent_tool_audits
+from backend.core.metrics import (
+    get_cognitive_telemetry_snapshot,
+    get_faithfulness_telemetry_snapshot,
+    get_recent_tool_audits,
+)
 from backend.core.rbac import RoleEnum, UserPayload, require_role
 from backend.core.redis import check_redis_health
 from backend.core.runtime_config import get_sanitized_admin_config
+from backend.core.telemetry import get_tracing_telemetry_snapshot
 from backend.db.session import check_mysql_health, get_db
 from backend.models.approval import Approval
 from backend.models.chat import ChatMessage, ChatSession
@@ -259,6 +264,8 @@ def _collect_prometheus_snapshot(audit_limit: int) -> Dict[str, Any]:
         },
         # Includes routing, rewriting/HyDE unified-pass rates, slot extraction, and live KB catalog summary
         "cognitive": get_cognitive_telemetry_snapshot(limit=audit_limit),
+        "tracing": get_tracing_telemetry_snapshot(limit=audit_limit),
+        "faithfulness": get_faithfulness_telemetry_snapshot(limit=audit_limit),
     }
 
 

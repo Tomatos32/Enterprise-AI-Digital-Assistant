@@ -20,6 +20,10 @@ class Settings(BaseSettings):
     MYSQL_USER: str = "root"
     MYSQL_PASSWORD: str = "rootpassword"
     MYSQL_DB: str = "enterprise_ai"
+    MYSQL_POOL_SIZE: int = 10
+    MYSQL_MAX_OVERFLOW: int = 20
+    MYSQL_POOL_TIMEOUT: int = 30
+    HEALTH_PROBE_TIMEOUT: float = 2.0
 
     # Explicit Testing Isolation Config (set TESTING=1 in pytest; never silent fallback)
     TESTING: bool = False
@@ -123,6 +127,22 @@ class Settings(BaseSettings):
     LLM_CACHE_ENABLED: bool = True
     LLM_CACHE_TTL_SECONDS: int = 3600
     LLM_CACHE_SEMANTIC_THRESHOLD: float = 0.88
+
+    # Observability, Distributed Tracing (OTel + Langfuse) & Online Faithfulness Governance
+    OTEL_ENABLED: bool = True
+    OTEL_SERVICE_NAME: str = "enterprise-ai-assistant"
+    OTEL_EXPORTER_OTLP_ENDPOINT: Optional[str] = None
+    OTEL_EXPORTER_OTLP_HEADERS: Optional[str] = None
+
+    LANGFUSE_ENABLED: bool = True
+    LANGFUSE_PUBLIC_KEY: Optional[str] = None
+    LANGFUSE_SECRET_KEY: Optional[str] = None
+    LANGFUSE_HOST: str = "http://localhost:3000"
+
+    FAITHFULNESS_SAMPLING_ENABLED: bool = True
+    FAITHFULNESS_SAMPLING_RATE: float = 0.25
+    FAITHFULNESS_ALERT_THRESHOLD: float = 0.7
+    FAITHFULNESS_JUDGE_TIMEOUT: float = 5.0
 
     # JWT Security Config
     SECRET_KEY: str = "super_secret_jwt_key_enterprise_ai_2026_harness"

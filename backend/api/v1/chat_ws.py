@@ -6,7 +6,9 @@ import hashlib
 import json
 import logging
 import re
+import time
 from typing import Any, Dict, List, Optional
+import uuid
 from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
 from starlette.websockets import WebSocketState
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
@@ -19,13 +21,20 @@ from backend.core.metrics import record_ttft, set_active_ws_connections
 from backend.core.rbac import UserPayload, resolve_user_from_token
 from backend.core.runtime_config import get_runtime_config
 from backend.core.task_manager import task_manager
+from backend.core.telemetry import (
+    EnterpriseTraceCallbackHandler,
+    clear_trace_context,
+    schedule_post_stream_faithfulness,
+    set_trace_context,
+    update_turn_trace_message_id,
+)
 from backend.db.session import SessionLocal, session_scope
 from backend.graph.nodes.generate_node import (
     _is_low_confidence_context,
     _safe_float,
     resolve_effective_min_score,
 )
-from backend.graph.workflow import graph
+from backend.graph.workflow import build_trace_run_config, graph
 from backend.models.chat import ChatMessage, ChatSession
 
 logger = logging.getLogger(__name__)
@@ -131,10 +140,10 @@ def _record_assistant_message(
     thought: Optional[str] = None,
     duration_seconds: Optional[float] = None,
     thought_steps: Optional[str] = None,
-) -> None:
+) -> Optional[int]:
     """Persists assistant completion message, full thought trace, and duration to database."""
     if not assistant_message:
-        return
+        return None
     try:
         with session_scope(SessionLocal) as db:
             assistant_record = ChatMessage(
@@ -153,8 +162,11 @@ def _record_assistant_message(
                 session.updated_at = datetime.utcnow()
 
             db.commit()
+            db.refresh(assistant_record)
+            return int(assistant_record.id)
     except Exception as e:
         logger.warning(f"[ChatWS] Failed to persist assistant response to DB: {e}")
+        return None
 
 
 def strip_internal_answer_tags(text: str) -> str:
@@ -284,390 +296,444 @@ async def process_ws_chat_stream(
     thread_id = data.get("thread_id", f"ws_thread_{client_id}")
     user_id = authenticated_user.username if authenticated_user else data.get("user_id", "u_ws_default")
     session_id = data.get("session_id", f"s_ws_{client_id}")
+    trace_id = str(data.get("trace_id") or "").strip() or uuid.uuid4().hex
+    set_trace_context(trace_id=trace_id)
+
     metadata = (data.get("metadata") or {}).copy()
     metadata["thread_id"] = thread_id
     metadata["session_id"] = session_id
+    metadata["trace_id"] = trace_id
     if authenticated_user is not None:
         metadata["user_role"] = authenticated_user.role.value
         metadata["department"] = authenticated_user.department
         metadata["display_name"] = authenticated_user.display_name
 
-    # 0. Input Security & Guardrail Check (OWASP LLM01 Prompt Injection / Jailbreak)
-    if not is_resume_request:
-        guard_result = validate_input(user_message)
-        if not guard_result.is_valid:
-            await safe_send_json(
-                websocket,
-                {
-                    "type": "error",
-                    "status": 400,
-                    "thread_id": thread_id,
-                    "session_id": session_id,
-                    "message": f"400 Bad Request: Policy Violation - {guard_result.reason} ({guard_result.category})",
-                    "category": guard_result.category,
-                },
-            )
-            return
-
-    config = {"configurable": {"thread_id": thread_id}}
-    graph_input: Any
-    if is_resume_request:
-        resume_payload = data.get("resume")
-        if resume_payload is None:
-            resume_payload = {"action": str(data.get("action") or "approve")}
-        graph_input = Command(resume=resume_payload)
-    else:
-        # 1. Database Persistence: Ensure session & persist user message off event loop
-        try:
-            full_conversation_messages = await asyncio.to_thread(
-                _ensure_session_and_record_user_message,
-                session_id=session_id,
-                user_id=user_id,
-                user_message=user_message,
-                enforce_owner=authenticated_user is not None,
-            )
-        except PermissionError as perm_err:
-            await safe_send_json(
-                websocket,
-                {
-                    "type": "error",
-                    "status": 403,
-                    "thread_id": thread_id,
-                    "session_id": session_id,
-                    "message": str(perm_err),
-                },
-            )
-            return
-
-        has_persisted_messages = False
-        try:
-            existing_snapshot = await _get_graph_state(config)
-            if (
-                existing_snapshot
-                and getattr(existing_snapshot, "values", None)
-                and existing_snapshot.values.get("messages")
-                and not getattr(existing_snapshot, "next", None)
-            ):
-                has_persisted_messages = True
-        except Exception:
-            has_persisted_messages = False
-
-        turn_messages = (
-            [HumanMessage(content=user_message)]
-            if has_persisted_messages
-            else full_conversation_messages
-        )
-        graph_input = {
-            "messages": turn_messages,
-            "user_id": user_id,
-            "session_id": session_id,
-            "current_step": "init",
-            "intent": "",
-            "secondary_intent": "",
-            "context": [],
-            "metadata": metadata,
-        }
-
-    # Initialize streaming PII sanitizer & timing telemetry
-    sanitizer = StreamingSanitizer()
-    import time
-    stream_start_time = time.time()
-    first_token_time: Optional[float] = None
-    ttft_recorded = False
-    streamed_thought_chunks: List[str] = []
-    thought_steps_history: List[str] = []
-
-    # Send Initial Handshake Response
-    await safe_send_json(
-        websocket,
-        {
-            "type": "start",
-            "thread_id": thread_id,
-            "session_id": session_id,
-            "status": "PROCESSING",
-        },
-    )
-
     try:
-        async for event in graph.astream_events(graph_input, config=config, version="v2"):
-            kind = event.get("event")
-            name = event.get("name", "")
-
-            # 1. Node Execution Transition Events
-            if kind == "on_chain_start" and name in ["router", "retrieve", "agent", "tool", "approval", "generate"]:
-                step_mapping = {
-                    "router": "意图理解与业务范畴分析",
-                    "retrieve": "调取企业规章与制度知识库",
-                    "agent": "规划多步协同与工具调度",
-                    "tool": "核验业务系统实时数据",
-                    "approval": "生成人机协同审批确认单据",
-                    "generate": "依据核验条款组织回复建议",
-                }
-                title = step_mapping.get(name, f"正在执行 {name} 节点...")
-                if title not in thought_steps_history:
-                    thought_steps_history.append(title)
-                if not await safe_send_json(
+        # 0. Input Security & Guardrail Check (OWASP LLM01 Prompt Injection / Jailbreak)
+        if not is_resume_request:
+            guard_result = validate_input(user_message)
+            if not guard_result.is_valid:
+                await safe_send_json(
                     websocket,
                     {
-                        "type": "node_start",
-                        "node": name,
-                        "title": title,
+                        "type": "error",
+                        "status": 400,
                         "thread_id": thread_id,
                         "session_id": session_id,
+                        "message": f"400 Bad Request: Policy Violation - {guard_result.reason} ({guard_result.category})",
+                        "category": guard_result.category,
                     },
-                ):
-                    break
+                )
+                return
 
-            # 1.1 Retrieval and Rerank Completion Trace
-            elif kind == "on_chain_end" and name == "retrieve":
-                output = event.get("data", {}).get("output", {})
-                context = output.get("context", []) if isinstance(output, dict) else []
-                effective_min_score = resolve_effective_min_score(get_runtime_config())
-                output_meta = output.get("metadata", {}) if isinstance(output, dict) else {}
-                if context and not _is_low_confidence_context(context, min_score=effective_min_score):
-                    if isinstance(output_meta, dict) and output_meta.get("retrieval_retried"):
-                        retry_title = "扩展检索关键词并再次核验制度条款"
-                        if retry_title not in thought_steps_history:
-                            thought_steps_history.append(retry_title)
+        config = build_trace_run_config(
+            thread_id=thread_id,
+            trace_id=trace_id,
+            session_id=session_id,
+            user_id=user_id,
+            user_query=user_message,
+        )
+        trace_handler: Optional[EnterpriseTraceCallbackHandler] = next(
+            (cb for cb in (config.get("callbacks") or []) if isinstance(cb, EnterpriseTraceCallbackHandler)),
+            None,
+        )
+        graph_input: Any
+        if is_resume_request:
+            resume_payload = data.get("resume")
+            if resume_payload is None:
+                resume_payload = {"action": str(data.get("action") or "approve")}
+            graph_input = Command(resume=resume_payload)
+        else:
+            # 1. Database Persistence: Ensure session & persist user message off event loop
+            try:
+                full_conversation_messages = await asyncio.to_thread(
+                    _ensure_session_and_record_user_message,
+                    session_id=session_id,
+                    user_id=user_id,
+                    user_message=user_message,
+                    enforce_owner=authenticated_user is not None,
+                )
+            except PermissionError as perm_err:
+                await safe_send_json(
+                    websocket,
+                    {
+                        "type": "error",
+                        "status": 403,
+                        "thread_id": thread_id,
+                        "session_id": session_id,
+                        "message": str(perm_err),
+                    },
+                )
+                return
+
+            has_persisted_messages = False
+            try:
+                existing_snapshot = await _get_graph_state(config)
+                if (
+                    existing_snapshot
+                    and getattr(existing_snapshot, "values", None)
+                    and existing_snapshot.values.get("messages")
+                    and not getattr(existing_snapshot, "next", None)
+                ):
+                    has_persisted_messages = True
+            except Exception:
+                has_persisted_messages = False
+
+            turn_messages = (
+                [HumanMessage(content=user_message)]
+                if has_persisted_messages
+                else full_conversation_messages
+            )
+            graph_input = {
+                "messages": turn_messages,
+                "user_id": user_id,
+                "session_id": session_id,
+                "current_step": "init",
+                "intent": "",
+                "secondary_intent": "",
+                "context": [],
+                "metadata": metadata,
+            }
+
+        # Initialize streaming PII sanitizer & timing telemetry
+        sanitizer = StreamingSanitizer()
+        stream_start_time = time.time()
+        first_token_time: Optional[float] = None
+        ttft_recorded = False
+        streamed_thought_chunks: List[str] = []
+        thought_steps_history: List[str] = []
+
+        # Send Initial Handshake Response
+        await safe_send_json(
+            websocket,
+            {
+                "type": "start",
+                "thread_id": thread_id,
+                "session_id": session_id,
+                "status": "PROCESSING",
+            },
+        )
+
+        try:
+            async for event in graph.astream_events(graph_input, config=config, version="v2"):
+                kind = event.get("event")
+                name = event.get("name", "")
+
+                # 1. Node Execution Transition Events
+                if kind == "on_chain_start" and name in ["router", "retrieve", "agent", "tool", "approval", "generate"]:
+                    step_mapping = {
+                        "router": "意图理解与业务范畴分析",
+                        "retrieve": "调取企业规章与制度知识库",
+                        "agent": "规划多步协同与工具调度",
+                        "tool": "核验业务系统实时数据",
+                        "approval": "生成人机协同审批确认单据",
+                        "generate": "依据核验条款组织回复建议",
+                    }
+                    title = step_mapping.get(name, f"正在执行 {name} 节点...")
+                    if title not in thought_steps_history:
+                        thought_steps_history.append(title)
+                    if not await safe_send_json(
+                        websocket,
+                        {
+                            "type": "node_start",
+                            "node": name,
+                            "title": title,
+                            "thread_id": thread_id,
+                            "session_id": session_id,
+                        },
+                    ):
+                        break
+
+                # 1.1 Retrieval and Rerank Completion Trace
+                elif kind == "on_chain_end" and name == "retrieve":
+                    output = event.get("data", {}).get("output", {})
+                    context = output.get("context", []) if isinstance(output, dict) else []
+                    effective_min_score = resolve_effective_min_score(get_runtime_config())
+                    output_meta = output.get("metadata", {}) if isinstance(output, dict) else {}
+                    if context and not _is_low_confidence_context(context, min_score=effective_min_score):
+                        if isinstance(output_meta, dict) and output_meta.get("retrieval_retried"):
+                            retry_title = "扩展检索关键词并再次核验制度条款"
+                            if retry_title not in thought_steps_history:
+                                thought_steps_history.append(retry_title)
+                                await safe_send_json(
+                                    websocket,
+                                    {
+                                        "type": "thought_step",
+                                        "step": "rerank_retry",
+                                        "title": retry_title,
+                                        "thread_id": thread_id,
+                                        "session_id": session_id,
+                                    },
+                                )
+                        top_doc = context[0] if isinstance(context[0], dict) else {}
+                        raw_meta = top_doc.get("metadata")
+                        meta: Dict[str, Any] = raw_meta if isinstance(raw_meta, dict) else {}
+                        doc_name = (
+                            meta.get("source_file")
+                            or meta.get("filename")
+                            or meta.get("source")
+                            or meta.get("title")
+                            or "企业制度指南"
+                        )
+                        doc_name = str(doc_name).replace("\\", "/").split("/")[-1]
+                        rerank_s = meta.get("rerank_score")
+                        dense_s = meta.get("score")
+                        score = rerank_s if rerank_s is not None else dense_s
+                        score_text = f" (置信度: {score})" if score is not None else ""
+                        rerank_step_title = f"语义重排并匹配核心条款 (匹配《{doc_name}》{score_text})"
+                        if rerank_step_title not in thought_steps_history:
+                            thought_steps_history.append(rerank_step_title)
+                        await safe_send_json(
+                            websocket,
+                            {
+                                "type": "thought_step",
+                                "step": "rerank",
+                                "title": rerank_step_title,
+                                "thread_id": thread_id,
+                                "session_id": session_id,
+                            },
+                        )
+                        # Push confirmed traceable knowledge sources to frontend
+                        sources_list = build_traceable_sources(context, limit=5)
+                        if sources_list:
                             await safe_send_json(
                                 websocket,
                                 {
-                                    "type": "thought_step",
-                                    "step": "rerank_retry",
-                                    "title": retry_title,
+                                    "type": "sources",
+                                    "sources": sources_list,
                                     "thread_id": thread_id,
                                     "session_id": session_id,
                                 },
                             )
-                    top_doc = context[0] if isinstance(context[0], dict) else {}
-                    raw_meta = top_doc.get("metadata")
-                    meta: Dict[str, Any] = raw_meta if isinstance(raw_meta, dict) else {}
-                    doc_name = (
-                        meta.get("source_file")
-                        or meta.get("filename")
-                        or meta.get("source")
-                        or meta.get("title")
-                        or "企业制度指南"
-                    )
-                    doc_name = str(doc_name).replace("\\", "/").split("/")[-1]
-                    rerank_s = meta.get("rerank_score")
-                    dense_s = meta.get("score")
-                    score = rerank_s if rerank_s is not None else dense_s
-                    score_text = f" (置信度: {score})" if score is not None else ""
-                    rerank_step_title = f"语义重排并匹配核心条款 (匹配《{doc_name}》{score_text})"
-                    if rerank_step_title not in thought_steps_history:
-                        thought_steps_history.append(rerank_step_title)
+
+                # 2. LLM Streaming Tokens
+                elif kind == "on_chat_model_stream":
+                    # Isolate internal router, query-rewriter, slot-extractor, and judge LLM calls so
+                    # internal JSON never leaks into WS stream or skews TTFT metrics.
+                    event_meta = event.get("metadata") or {}
+                    event_tags = event.get("tags") or []
+                    if (
+                        event_meta.get("langgraph_node") in ("router", "retrieve", "tool", "approval")
+                        or event_meta.get("langgraph_node") == "agent"
+                        or "internal_router" in event_tags
+                        or "internal_rewriter" in event_tags
+                        or "internal_slot_extractor" in event_tags
+                        or "internal_hyde" in event_tags
+                        or "internal_agent" in event_tags
+                        or "internal_summarizer" in event_tags
+                        or "internal_faithfulness_judge" in event_tags
+                    ):
+                        continue
+                    # Deduplicate nested ChatOpenAI / EnterpriseChatOpenAI / NativeOllamaChatModel stream events when wrapped in ResilientChatModel
+                    if event.get("name") in ["ChatOpenAI", "EnterpriseChatOpenAI", "NativeOllamaChatModel"]:
+                        continue
+                    chunk = event.get("data", {}).get("chunk")
+
+                    # Transmit reasoning/thought token if generated by thinking models (Ollama/DeepSeek)
+                    if chunk and hasattr(chunk, "additional_kwargs"):
+                        reasoning_token = chunk.additional_kwargs.get("reasoning_content") or chunk.additional_kwargs.get("reasoning")
+                        if reasoning_token:
+                            streamed_thought_chunks.append(reasoning_token)
+                            await safe_send_json(
+                                websocket,
+                                {
+                                    "type": "thought",
+                                    "content": reasoning_token,
+                                    "thread_id": thread_id,
+                                    "session_id": session_id,
+                                },
+                            )
+
+                    if chunk and hasattr(chunk, "content") and chunk.content:
+                        if first_token_time is None:
+                            first_token_time = time.time()
+                        if not ttft_recorded:
+                            record_ttft(max(0.0, first_token_time - stream_start_time))
+                            ttft_recorded = True
+                        safe_token = sanitizer.process_chunk(chunk.content)
+                        if safe_token:
+                            if not await safe_send_json(
+                                websocket,
+                                {
+                                    "type": "token",
+                                    "content": safe_token,
+                                    "thread_id": thread_id,
+                                    "session_id": session_id,
+                                },
+                            ):
+                                break
+
+                # 3. Tool Execution Logs
+                elif kind == "on_tool_start":
+                    tool_name = event.get("name")
+                    tool_input = event.get("data", {}).get("input")
                     await safe_send_json(
                         websocket,
                         {
-                            "type": "thought_step",
-                            "step": "rerank",
-                            "title": rerank_step_title,
+                            "type": "tool_log",
+                            "status": "started",
+                            "tool": tool_name,
+                            "input": tool_input,
                             "thread_id": thread_id,
                             "session_id": session_id,
                         },
                     )
-                    # Push confirmed traceable knowledge sources to frontend
-                    sources_list = build_traceable_sources(context, limit=5)
-                    if sources_list:
-                        await safe_send_json(
-                            websocket,
-                            {
-                                "type": "sources",
-                                "sources": sources_list,
-                                "thread_id": thread_id,
-                                "session_id": session_id,
-                            },
-                        )
 
-            # 2. LLM Streaming Tokens
-            elif kind == "on_chat_model_stream":
-                # Isolate internal router, query-rewriter, and slot-extractor LLM calls so
-                # internal JSON never leaks into WS stream or skews TTFT metrics.
-                event_meta = event.get("metadata") or {}
-                event_tags = event.get("tags") or []
-                if (
-                    event_meta.get("langgraph_node") in ("router", "retrieve", "tool", "approval")
-                    or event_meta.get("langgraph_node") == "agent"
-                    or "internal_router" in event_tags
-                    or "internal_rewriter" in event_tags
-                    or "internal_slot_extractor" in event_tags
-                    or "internal_hyde" in event_tags
-                    or "internal_agent" in event_tags
-                    or "internal_summarizer" in event_tags
-                ):
-                    continue
-                # Deduplicate nested ChatOpenAI / EnterpriseChatOpenAI / NativeOllamaChatModel stream events when wrapped in ResilientChatModel
-                if event.get("name") in ["ChatOpenAI", "EnterpriseChatOpenAI", "NativeOllamaChatModel"]:
-                    continue
-                chunk = event.get("data", {}).get("chunk")
+                elif kind == "on_tool_end":
+                    tool_name = event.get("name")
+                    tool_output = event.get("data", {}).get("output")
+                    await safe_send_json(
+                        websocket,
+                        {
+                            "type": "tool_log",
+                            "status": "completed",
+                            "tool": tool_name,
+                            "output": sanitize_text(str(tool_output)),
+                            "thread_id": thread_id,
+                            "session_id": session_id,
+                        },
+                    )
 
-                # Transmit reasoning/thought token if generated by thinking models (Ollama/DeepSeek)
-                if chunk and hasattr(chunk, "additional_kwargs"):
-                    reasoning_token = chunk.additional_kwargs.get("reasoning_content") or chunk.additional_kwargs.get("reasoning")
-                    if reasoning_token:
-                        streamed_thought_chunks.append(reasoning_token)
-                        await safe_send_json(
-                            websocket,
-                            {
-                                "type": "thought",
-                                "content": reasoning_token,
-                                "thread_id": thread_id,
-                                "session_id": session_id,
-                            },
-                        )
-
-                if chunk and hasattr(chunk, "content") and chunk.content:
-                    if first_token_time is None:
-                        first_token_time = time.time()
-                    if not ttft_recorded:
-                        record_ttft(max(0.0, first_token_time - stream_start_time))
-                        ttft_recorded = True
-                    safe_token = sanitizer.process_chunk(chunk.content)
-                    if safe_token:
-                        if not await safe_send_json(
-                            websocket,
-                            {
-                                "type": "token",
-                                "content": safe_token,
-                                "thread_id": thread_id,
-                                "session_id": session_id,
-                            },
-                        ):
-                            break
-
-            # 3. Tool Execution Logs
-            elif kind == "on_tool_start":
-                tool_name = event.get("name")
-                tool_input = event.get("data", {}).get("input")
+            # Flush any remaining tokens from streaming sanitizer buffer
+            flush_token = sanitizer.flush()
+            if flush_token:
                 await safe_send_json(
                     websocket,
                     {
-                        "type": "tool_log",
-                        "status": "started",
-                        "tool": tool_name,
-                        "input": tool_input,
+                        "type": "token",
+                        "content": flush_token,
                         "thread_id": thread_id,
                         "session_id": session_id,
                     },
                 )
 
-            elif kind == "on_tool_end":
-                tool_name = event.get("name")
-                tool_output = event.get("data", {}).get("output")
-                await safe_send_json(
-                    websocket,
-                    {
-                        "type": "tool_log",
-                        "status": "completed",
-                        "tool": tool_name,
-                        "output": sanitize_text(str(tool_output)),
-                        "thread_id": thread_id,
-                        "session_id": session_id,
-                    },
-                )
-
-        # Flush any remaining tokens from streaming sanitizer buffer
-        flush_token = sanitizer.flush()
-        if flush_token:
+        except GraphInterrupt:
+            # LangGraph Interrupt Caught (e.g. High-value Purchase Approval required)
+            pass
+        except asyncio.CancelledError:
+            if trace_handler is not None:
+                trace_handler.finalize(prompt=user_message, status="CANCELLED")
             await safe_send_json(
                 websocket,
                 {
-                    "type": "token",
-                    "content": flush_token,
+                    "type": "cancelled",
                     "thread_id": thread_id,
                     "session_id": session_id,
+                    "message": "Chat generation cancelled by user",
+                },
+            )
+            return
+        except Exception as e:
+            if trace_handler is not None:
+                trace_handler.finalize(prompt=user_message, status="ERROR", error=str(e))
+            await safe_send_json(
+                websocket,
+                {
+                    "type": "error",
+                    "thread_id": thread_id,
+                    "session_id": session_id,
+                    "message": str(e),
+                },
+            )
+            return
+
+        # Check Graph State Post-Stream for Interrupt or Final Result
+        state_snapshot = await _get_graph_state(config)
+        if state_snapshot and state_snapshot.next == ("approval",):
+            # State paused at approval_node interrupt()
+            interrupt_val = {}
+            if state_snapshot.tasks and state_snapshot.tasks[0].interrupts:
+                interrupt_val = state_snapshot.tasks[0].interrupts[0].value
+
+            if trace_handler is not None:
+                trace_handler.finalize(prompt=user_message, intent="approval", status="OK")
+
+            await safe_send_json(
+                websocket,
+                {
+                    "type": "interrupt",
+                    "thread_id": thread_id,
+                    "session_id": session_id,
+                    "approval_data": interrupt_val,
+                },
+            )
+        else:
+            # State completed
+            final_values = state_snapshot.values if state_snapshot else {}
+            messages = final_values.get("messages", [])
+            last_text = messages[-1].content if messages else ""
+            sanitized_answer = strip_internal_answer_tags(sanitize_text(last_text))
+
+            # Extract traceable sources from context only when confidence gate passes
+            context_docs = final_values.get("context", [])
+            sources_str = None
+            traceable_sources: List[Dict[str, Any]] = []
+            effective_min_score = resolve_effective_min_score(get_runtime_config())
+            if context_docs and not _is_low_confidence_context(context_docs, min_score=effective_min_score):
+                traceable_sources = build_traceable_sources(context_docs, limit=5)
+                if traceable_sources:
+                    sources_str = json.dumps(traceable_sources, ensure_ascii=False)
+
+            # Calculate actual thinking duration & assemble thought trace for persistence
+            elapsed_sec = round(first_token_time - stream_start_time, 1) if first_token_time else round(time.time() - stream_start_time, 1)
+            if not ttft_recorded:
+                record_ttft(max(0.0, (first_token_time or time.time()) - stream_start_time))
+                ttft_recorded = True
+            persisted_thought = "".join(streamed_thought_chunks).strip() if streamed_thought_chunks else None
+            persisted_steps = json.dumps(thought_steps_history, ensure_ascii=False) if thought_steps_history else None
+
+            # Persist assistant answer to database off the async event loop
+            saved_db_id = await asyncio.to_thread(
+                _record_assistant_message,
+                session_id=session_id,
+                assistant_message=sanitized_answer,
+                sources=sources_str,
+                thought=persisted_thought,
+                duration_seconds=elapsed_sec,
+                thought_steps=persisted_steps,
+            )
+            ws_message_id = f"db_msg_{saved_db_id}" if saved_db_id is not None else None
+            final_intent = str(final_values.get("intent") or "")
+
+            if trace_handler is not None:
+                trace_handler.finalize(
+                    final_answer=sanitized_answer,
+                    contexts=context_docs if isinstance(context_docs, list) else [],
+                    sources=traceable_sources,
+                    prompt=user_message,
+                    intent=final_intent,
+                    message_id=ws_message_id,
+                )
+            update_turn_trace_message_id(trace_id, ws_message_id)
+
+            await safe_send_json(
+                websocket,
+                {
+                    "type": "complete",
+                    "thread_id": thread_id,
+                    "session_id": session_id,
+                    "final_answer": sanitized_answer,
+                    "current_step": final_values.get("current_step", "completed"),
+                    "message_id": ws_message_id,
                 },
             )
 
-    except GraphInterrupt:
-        # LangGraph Interrupt Caught (e.g. High-value Purchase Approval required)
-        pass
-    except asyncio.CancelledError:
-        await safe_send_json(
-            websocket,
-            {
-                "type": "cancelled",
-                "thread_id": thread_id,
-                "session_id": session_id,
-                "message": "Chat generation cancelled by user",
-            },
-        )
-        return
-    except Exception as e:
-        await safe_send_json(
-            websocket,
-            {
-                "type": "error",
-                "thread_id": thread_id,
-                "session_id": session_id,
-                "message": str(e),
-            },
-        )
-        return
-
-    # Check Graph State Post-Stream for Interrupt or Final Result
-    state_snapshot = await _get_graph_state(config)
-    if state_snapshot and state_snapshot.next == ("approval",):
-        # State paused at approval_node interrupt()
-        interrupt_val = {}
-        if state_snapshot.tasks and state_snapshot.tasks[0].interrupts:
-            interrupt_val = state_snapshot.tasks[0].interrupts[0].value
-
-        await safe_send_json(
-            websocket,
-            {
-                "type": "interrupt",
-                "thread_id": thread_id,
-                "session_id": session_id,
-                "approval_data": interrupt_val,
-            },
-        )
-    else:
-        # State completed
-        final_values = state_snapshot.values if state_snapshot else {}
-        messages = final_values.get("messages", [])
-        last_text = messages[-1].content if messages else ""
-        sanitized_answer = strip_internal_answer_tags(sanitize_text(last_text))
-
-        # Extract traceable sources from context only when confidence gate passes
-        context_docs = final_values.get("context", [])
-        sources_str = None
-        effective_min_score = resolve_effective_min_score(get_runtime_config())
-        if context_docs and not _is_low_confidence_context(context_docs, min_score=effective_min_score):
-            traceable_sources = build_traceable_sources(context_docs, limit=5)
-            if traceable_sources:
-                sources_str = json.dumps(traceable_sources, ensure_ascii=False)
-
-        # Calculate actual thinking duration & assemble thought trace for persistence
-        elapsed_sec = round(first_token_time - stream_start_time, 1) if first_token_time else round(time.time() - stream_start_time, 1)
-        if not ttft_recorded:
-            record_ttft(max(0.0, (first_token_time or time.time()) - stream_start_time))
-            ttft_recorded = True
-        persisted_thought = "".join(streamed_thought_chunks).strip() if streamed_thought_chunks else None
-        persisted_steps = json.dumps(thought_steps_history, ensure_ascii=False) if thought_steps_history else None
-
-        # Persist assistant answer to database off the async event loop
-        await asyncio.to_thread(
-            _record_assistant_message,
-            session_id=session_id,
-            assistant_message=sanitized_answer,
-            sources=sources_str,
-            thought=persisted_thought,
-            duration_seconds=elapsed_sec,
-            thought_steps=persisted_steps,
-        )
-
-        await safe_send_json(
-            websocket,
-            {
-                "type": "complete",
-                "thread_id": thread_id,
-                "session_id": session_id,
-                "final_answer": sanitized_answer,
-                "current_step": final_values.get("current_step", "completed"),
-            },
-        )
+            # Post-stream async reference-free faithfulness evaluation (zero TTFT impact)
+            ctx_texts = [
+                str(doc.get("content") or "")
+                for doc in (context_docs if isinstance(context_docs, list) else [])
+                if isinstance(doc, dict) and str(doc.get("content") or "").strip()
+            ]
+            schedule_post_stream_faithfulness(
+                trace_id=trace_id,
+                session_id=session_id,
+                question=user_message,
+                answer=sanitized_answer,
+                contexts=ctx_texts,
+                intent=final_intent,
+            )
+    finally:
+        clear_trace_context()
 
 
 def _resolve_ws_authenticated_user(websocket: WebSocket, token: Optional[str]) -> Optional[UserPayload]:

@@ -1,0 +1,400 @@
+{
+  "issue_id": "Issue-0078",
+  "generated_at": "2026-12-07T21:13:00+08:00",
+  "environment": {
+    "host": "http://127.0.0.1:18078",
+    "server": "uvicorn backend.main:app (1 worker)",
+    "database": "MySQL 8.4 (localhost:3306/enterprise_ai, pool_size=30, max_overflow=40)",
+    "redis": "OFFLINE (localhost:6379 closed; CHECKPOINT_REDIS_CACHE_ENABLED=false, LLM_CACHE_ENABLED=false for benchmark after isolating 17.9s offline TCP retry storm)",
+    "qdrant": "Local persistent disk storage fallback (backend/data/qdrant_storage)",
+    "llm_mode": "local_fallback (with separate live ollama qwen3.5:2b single-turn baseline)",
+    "health_probe_timeout_sec": 0.5
+  },
+  "locust_20vu": {
+    "total_requests": 462,
+    "total_failures": 0,
+    "failure_rate": 0.0,
+    "total_rps": 23.3,
+    "avg_response_time_ms": 435.96,
+    "median_response_time_ms": 210,
+    "p95_response_time_ms": 1800,
+    "p99_response_time_ms": 2600,
+    "max_response_time_ms": 4278.4,
+    "endpoints": {
+      "POST /api/v1/auth/login": {
+        "method": "POST",
+        "name": "/api/v1/auth/login",
+        "num_requests": 20,
+        "num_failures": 0,
+        "avg_response_time_ms": 349.6,
+        "min_response_time_ms": 257.98,
+        "max_response_time_ms": 538.58,
+        "median_response_time_ms": 350,
+        "p95_response_time_ms": 538.58,
+        "p99_response_time_ms": 538.58,
+        "rps": 1.01
+      },
+      "POST /api/v1/chat/sessions [POST]": {
+        "method": "POST",
+        "name": "/api/v1/chat/sessions [POST]",
+        "num_requests": 20,
+        "num_failures": 0,
+        "avg_response_time_ms": 36.63,
+        "min_response_time_ms": 9.3,
+        "max_response_time_ms": 61.23,
+        "median_response_time_ms": 42,
+        "p95_response_time_ms": 61,
+        "p99_response_time_ms": 61,
+        "rps": 1.01
+      },
+      "GET /api/v1/chat/sessions [GET]": {
+        "method": "GET",
+        "name": "/api/v1/chat/sessions [GET]",
+        "num_requests": 85,
+        "num_failures": 0,
+        "avg_response_time_ms": 38.16,
+        "min_response_time_ms": 4.62,
+        "max_response_time_ms": 295.71,
+        "median_response_time_ms": 11,
+        "p95_response_time_ms": 190,
+        "p99_response_time_ms": 295.71,
+        "rps": 4.29
+      },
+      "GET /api/v1/health": {
+        "method": "GET",
+        "name": "/api/v1/health",
+        "num_requests": 92,
+        "num_failures": 0,
+        "avg_response_time_ms": 538.88,
+        "min_response_time_ms": 476.93,
+        "max_response_time_ms": 1057.77,
+        "median_response_time_ms": 510,
+        "p95_response_time_ms": 680,
+        "p99_response_time_ms": 1057.77,
+        "rps": 4.64
+      },
+      "GET /api/v1/tickets": {
+        "method": "GET",
+        "name": "/api/v1/tickets",
+        "num_requests": 62,
+        "num_failures": 0,
+        "avg_response_time_ms": 47.03,
+        "min_response_time_ms": 4.84,
+        "max_response_time_ms": 237.95,
+        "median_response_time_ms": 21,
+        "p95_response_time_ms": 150,
+        "p99_response_time_ms": 237.95,
+        "rps": 3.13
+      },
+      "GET /api/v1/knowledge/status": {
+        "method": "GET",
+        "name": "/api/v1/knowledge/status",
+        "num_requests": 52,
+        "num_failures": 0,
+        "avg_response_time_ms": 92.18,
+        "min_response_time_ms": 5.92,
+        "max_response_time_ms": 1098.59,
+        "median_response_time_ms": 18,
+        "p95_response_time_ms": 1000,
+        "p99_response_time_ms": 1098.59,
+        "rps": 2.62
+      },
+      "WS WS /api/v1/ws/chat [TTFT]": {
+        "method": "WS",
+        "name": "WS /api/v1/ws/chat [TTFT]",
+        "num_requests": 55,
+        "num_failures": 0,
+        "avg_response_time_ms": 398.86,
+        "min_response_time_ms": 83.22,
+        "max_response_time_ms": 1984.79,
+        "median_response_time_ms": 250,
+        "p95_response_time_ms": 1700,
+        "p99_response_time_ms": 1984.79,
+        "rps": 2.77
+      },
+      "WS WS /api/v1/ws/chat [Complete]": {
+        "method": "WS",
+        "name": "WS /api/v1/ws/chat [Complete]",
+        "num_requests": 55,
+        "num_failures": 0,
+        "avg_response_time_ms": 1616.54,
+        "min_response_time_ms": 223.13,
+        "max_response_time_ms": 4278.4,
+        "median_response_time_ms": 1500,
+        "p95_response_time_ms": 3600,
+        "p99_response_time_ms": 4278.4,
+        "rps": 2.77
+      },
+      "GET /api/v1/health/integrations": {
+        "method": "GET",
+        "name": "/api/v1/health/integrations",
+        "num_requests": 21,
+        "num_failures": 0,
+        "avg_response_time_ms": 1062.57,
+        "min_response_time_ms": 987.51,
+        "max_response_time_ms": 1248.89,
+        "median_response_time_ms": 1000,
+        "p95_response_time_ms": 1200,
+        "p99_response_time_ms": 1200,
+        "rps": 1.06
+      }
+    }
+  },
+  "locust_50vu": {
+    "total_requests": 890,
+    "total_failures": 0,
+    "failure_rate": 0.0,
+    "total_rps": 35.84,
+    "avg_response_time_ms": 872.53,
+    "median_response_time_ms": 270,
+    "p95_response_time_ms": 5700,
+    "p99_response_time_ms": 8600,
+    "max_response_time_ms": 12467.44,
+    "endpoints": {
+      "POST /api/v1/auth/login": {
+        "method": "POST",
+        "name": "/api/v1/auth/login",
+        "num_requests": 50,
+        "num_failures": 0,
+        "avg_response_time_ms": 395.39,
+        "min_response_time_ms": 223.72,
+        "max_response_time_ms": 1069.16,
+        "median_response_time_ms": 260,
+        "p95_response_time_ms": 1000,
+        "p99_response_time_ms": 1069.16,
+        "rps": 2.01
+      },
+      "POST /api/v1/chat/sessions [POST]": {
+        "method": "POST",
+        "name": "/api/v1/chat/sessions [POST]",
+        "num_requests": 50,
+        "num_failures": 0,
+        "avg_response_time_ms": 132.12,
+        "min_response_time_ms": 13.57,
+        "max_response_time_ms": 334.34,
+        "median_response_time_ms": 70,
+        "p95_response_time_ms": 330,
+        "p99_response_time_ms": 330,
+        "rps": 2.01
+      },
+      "GET /api/v1/knowledge/status": {
+        "method": "GET",
+        "name": "/api/v1/knowledge/status",
+        "num_requests": 123,
+        "num_failures": 0,
+        "avg_response_time_ms": 117.83,
+        "min_response_time_ms": 6.97,
+        "max_response_time_ms": 483.53,
+        "median_response_time_ms": 73,
+        "p95_response_time_ms": 320,
+        "p99_response_time_ms": 390,
+        "rps": 4.95
+      },
+      "GET /api/v1/chat/sessions [GET]": {
+        "method": "GET",
+        "name": "/api/v1/chat/sessions [GET]",
+        "num_requests": 182,
+        "num_failures": 0,
+        "avg_response_time_ms": 82.45,
+        "min_response_time_ms": 5.94,
+        "max_response_time_ms": 347.85,
+        "median_response_time_ms": 53,
+        "p95_response_time_ms": 270,
+        "p99_response_time_ms": 300,
+        "rps": 7.33
+      },
+      "GET /api/v1/tickets": {
+        "method": "GET",
+        "name": "/api/v1/tickets",
+        "num_requests": 113,
+        "num_failures": 0,
+        "avg_response_time_ms": 169.97,
+        "min_response_time_ms": 9.94,
+        "max_response_time_ms": 594.87,
+        "median_response_time_ms": 120,
+        "p95_response_time_ms": 510,
+        "p99_response_time_ms": 570,
+        "rps": 4.55
+      },
+      "GET /api/v1/health": {
+        "method": "GET",
+        "name": "/api/v1/health",
+        "num_requests": 185,
+        "num_failures": 0,
+        "avg_response_time_ms": 618.39,
+        "min_response_time_ms": 488.38,
+        "max_response_time_ms": 1007.9,
+        "median_response_time_ms": 580,
+        "p95_response_time_ms": 860,
+        "p99_response_time_ms": 980,
+        "rps": 7.45
+      },
+      "GET /api/v1/health/integrations": {
+        "method": "GET",
+        "name": "/api/v1/health/integrations",
+        "num_requests": 53,
+        "num_failures": 0,
+        "avg_response_time_ms": 1173.65,
+        "min_response_time_ms": 1012.13,
+        "max_response_time_ms": 1538.61,
+        "median_response_time_ms": 1100,
+        "p95_response_time_ms": 1500,
+        "p99_response_time_ms": 1500,
+        "rps": 2.13
+      },
+      "WS WS /api/v1/ws/chat [TTFT]": {
+        "method": "WS",
+        "name": "WS /api/v1/ws/chat [TTFT]",
+        "num_requests": 67,
+        "num_failures": 0,
+        "avg_response_time_ms": 1495.41,
+        "min_response_time_ms": 202.36,
+        "max_response_time_ms": 3123.1,
+        "median_response_time_ms": 1100,
+        "p95_response_time_ms": 3000,
+        "p99_response_time_ms": 3100,
+        "rps": 2.7
+      },
+      "WS WS /api/v1/ws/chat [Complete]": {
+        "method": "WS",
+        "name": "WS /api/v1/ws/chat [Complete]",
+        "num_requests": 67,
+        "num_failures": 0,
+        "avg_response_time_ms": 6338.47,
+        "min_response_time_ms": 654.05,
+        "max_response_time_ms": 12467.44,
+        "median_response_time_ms": 6800,
+        "p95_response_time_ms": 10000,
+        "p99_response_time_ms": 12000,
+        "rps": 2.7
+      }
+    }
+  },
+  "production_load_test_20vu_live_http": {
+    "concurrency": 20,
+    "total_requests": 60,
+    "success_count": 60,
+    "failure_count": 0,
+    "success_rate": 1.0,
+    "total_duration_sec": 12.525,
+    "throughput_qps": 4.79,
+    "latency_metrics": {
+      "p50_ms": 3955.54,
+      "p90_ms": 3983.18,
+      "p95_ms": 4019.4,
+      "p99_ms": 4430.77,
+      "avg_ms": 3532.39
+    },
+    "ttft_metrics": {
+      "avg_ms": 3498.17,
+      "p95_ms": 3986.6
+    },
+    "memory_metrics": {
+      "start_mb": 0.0,
+      "end_mb": 1.04,
+      "delta_mb": 1.04,
+      "leak_detected": false
+    },
+    "redis_metrics": {
+      "max_connections": 100,
+      "in_use_connections": 20,
+      "pool_steady": true
+    },
+    "step_breakdown": {
+      "CHAT_GUARD": {
+        "avg_ms": 3498.17,
+        "p95_ms": 3986.6
+      },
+      "RAG_RETRIEVE": {
+        "avg_ms": 7.85,
+        "p95_ms": 8.48
+      },
+      "INTENT_ROUTING": {
+        "avg_ms": 11.54,
+        "p95_ms": 10.34
+      },
+      "APPROVAL_GATE": {
+        "avg_ms": 6.46,
+        "p95_ms": 7.1
+      },
+      "SAGA_ROLLBACK": {
+        "avg_ms": 8.33,
+        "p95_ms": 9.13
+      }
+    }
+  },
+  "stress_test_50vu_live_http": {
+    "concurrency": 50,
+    "total_requests": 200,
+    "success_count": 200,
+    "failure_count": 0,
+    "success_rate": 1.0,
+    "total_duration_sec": 1.2726,
+    "qps": 157.16,
+    "read_requests": 160,
+    "write_requests": 40,
+    "p50_latency_ms": 268.01,
+    "p95_latency_ms": 541.0,
+    "p99_latency_ms": 555.86
+  },
+  "optimization_ab_measurements": {
+    "auth_login_ab": {
+      "pre_optimization": {
+        "n_reqs": 24,
+        "workers": 12,
+        "wall_ms": 1387.21,
+        "qps": 17.3,
+        "avg_ms": 620.59,
+        "p95_ms": 1151.13
+      },
+      "post_optimization": {
+        "n_reqs": 24,
+        "workers": 12,
+        "wall_ms": 484.97,
+        "qps": 49.49,
+        "avg_ms": 229.28,
+        "p95_ms": 264.22
+      }
+    },
+    "checkpointer_mysql_ab": {
+      "pre_optimization": {
+        "n_ops": 32,
+        "workers": 16,
+        "wall_ms": 230.53,
+        "ops_per_sec": 138.81,
+        "avg_ms": 87.27,
+        "p95_ms": 114.04
+      },
+      "post_optimization": {
+        "n_ops": 32,
+        "workers": 16,
+        "wall_ms": 302.71,
+        "ops_per_sec": 105.71,
+        "avg_ms": 128.84,
+        "p95_ms": 221.55
+      }
+    }
+  },
+  "single_turn_ws_observations": {
+    "live_ollama_qwen3_5_2b_cold_ms": {
+      "ttft_ms": 24735.9,
+      "complete_ms": 40991.5,
+      "frames": 222
+    },
+    "offline_redis_retry_storm_ms": {
+      "ttft_ms": 17940.8,
+      "complete_ms": 41022.9,
+      "frames": 311
+    },
+    "local_fallback_redis_bypass_cold_ms": {
+      "ttft_ms": 2972.6,
+      "complete_ms": 7679.2,
+      "frames": 311
+    },
+    "local_fallback_redis_bypass_warm_ms": {
+      "ttft_ms": 185.8,
+      "complete_ms": 4897.3,
+      "frames": 311
+    }
+  }
+}

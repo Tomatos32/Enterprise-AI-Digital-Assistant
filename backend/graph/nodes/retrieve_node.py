@@ -20,6 +20,7 @@ from backend.core.http_pool import close_if_not_pooled
 from backend.core.llm import get_rewriter_llm
 from backend.core.resilience import async_retry_with_backoff
 from backend.core.runtime_config import get_runtime_config
+from backend.core.telemetry import record_retrieval_observation
 from backend.graph.state import AgentState
 from backend.rag.hyde import get_hyde_generator
 from backend.rag.query_rewriter import get_query_rewriter
@@ -166,6 +167,15 @@ async def retrieve_node(state: AgentState) -> Dict[str, Any]:
             {"content": doc.page_content, "metadata": doc.metadata}
             for doc in docs
         ]
+        record_retrieval_observation(
+            query=broadened_q,
+            docs=formatted_context,
+            pass_num=2,
+            rewrite_method=method,
+            hyde_method=str(metadata.get("hyde_method") or ""),
+            trace_id=str(metadata.get("trace_id") or "") or None,
+            session_id=str(state.get("session_id") or "") or None,
+        )
         updated_metadata = {
             **metadata,
             "rewritten_query": broadened_q,
@@ -299,6 +309,16 @@ async def retrieve_node(state: AgentState) -> Dict[str, Any]:
         }
         for doc in docs
     ]
+
+    record_retrieval_observation(
+        query=rewritten.standalone_query or query,
+        docs=formatted_context,
+        pass_num=1,
+        rewrite_method=rewritten.rewrite_method,
+        hyde_method=hyde_res.method,
+        trace_id=str(metadata.get("trace_id") or "") or None,
+        session_id=str(state.get("session_id") or "") or None,
+    )
 
     # Record server-side rewrite and sanitized HyDE diagnostics without clobbering existing metadata keys
     updated_metadata = {

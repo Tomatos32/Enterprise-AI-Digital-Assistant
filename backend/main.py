@@ -12,6 +12,11 @@ from fastapi import FastAPI, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
 from backend.core.config import settings
 from backend.core.metrics import get_metrics_payload, CONTENT_TYPE_LATEST
+from backend.core.telemetry import (
+    TracingMiddleware,
+    aclose_faithfulness_tasks,
+    shutdown_telemetry,
+)
 from backend.core.exceptions import (
     AppException,
     app_exception_handler,
@@ -52,12 +57,14 @@ async def lifespan(app: FastAPI):
                 await warmup_task
             except BaseException:
                 pass
+        await aclose_faithfulness_tasks()
         await aclose_background_summaries()
         await aclose_all_http_clients()
         await aclose_redis_pool()
         aclose_qdrant = getattr(vector_store_module, "aclose_qdrant_client", None)
         if callable(aclose_qdrant):
             await aclose_qdrant()
+        await asyncio.to_thread(shutdown_telemetry)
 
 
 app = FastAPI(
@@ -80,6 +87,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+# Distributed Tracing Middleware (X-Trace-ID & OTel Root Span)
+app.add_middleware(TracingMiddleware)
 
 # Include Routers
 app.include_router(health_router, prefix=settings.API_V1_STR, tags=["Health"])

@@ -2,7 +2,7 @@
 # Global Asset Inventory & Feasible Realization Specification
 
 > **文档性质**：面向用户视角的真实化落地、可及性边界与 Mock 割接规范  
-> **版本定义**：V2.12 (V2.0 真实化割接规范 + Sprint R-05 ~ P-03 / Issue-0056~0076 全仓 Mock、多部门演示数据、MySQL 8.4/Alembic、持久化 Checkpointer、真 Embedding/Reranker、全链路异步韧性、Context Engineering、工单/认证/Saga 去 Mock 与非闭环孤儿模块核销台账)  
+> **版本定义**：V2.14 (V2.0 真实化割接规范 + Sprint R-05 ~ P-03 / Issue-0056~0078 全仓 Mock、多部门演示数据、MySQL 8.4/Alembic、持久化 Checkpointer、真 Embedding/Reranker、全链路异步韧性、Context Engineering、工单/认证/Saga 去 Mock、非闭环孤儿模块核销、OTel/Langfuse 白盒 Trace 及真实健康探针与 Locust 并发压测台账)  
 > **最后维护**：2026-12-07  
 
 ---
@@ -28,7 +28,7 @@
 
 ```text
 ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│                         面向个人可运行交付的 5 大维度资产真实化分级图 (V2.12 收敛基线)                  │
+│                         面向个人可运行交付的 5 大维度资产真实化分级图 (V2.13 收敛基线)                  │
 ├────────────────────┬────────────────────┬────────────────────┬────────────────────┬──────────────────────┤
 │ 1. 核心大模型与生成│ 2. 知识库与向量库  │ 3. MySQL 8.4 持久化│ 4. 外部工作流联动  │ 5. 企业业务系统      │
 │    (LLM / Ollama)  │    (Vector & RAG)  │    (ORM & Checkpt) │    (Dify/n8n/WeCom)│    (HR / ERP / OA)   │
@@ -126,6 +126,10 @@ MYSQL_PORT=3306
 MYSQL_USER=root
 MYSQL_PASSWORD=<your-mysql-password>
 MYSQL_DB=enterprise_ai
+MYSQL_POOL_SIZE=10
+MYSQL_MAX_OVERFLOW=20
+MYSQL_POOL_TIMEOUT=30
+HEALTH_PROBE_TIMEOUT=2.0
 # 可选显式覆盖连接串:
 # DATABASE_URL=mysql+pymysql://root:<password>@localhost:3306/enterprise_ai?charset=utf8mb4
 # 仅 pytest 隔离使用（生产/开发勿开启）:
@@ -181,16 +185,16 @@ WECOM_WEBHOOK_URL=
 
 ## 5. 总结
 
-通过 `Issue-0056` ~ `Issue-0076` 的持续收敛与去 Mock 核销：
-1. **核心主链路全面真实化**：MySQL 8.4 + Alembic、`SQLAlchemyCheckpointSaver`、`ResilientChatModel` + `SemanticPromptCache`、`FastEmbed`/`OpenAI` Embedding + `BAAI/bge-reranker-v2-m3` + `parent_child_v1` 分层 RAG 与工单/审批/Saga 补偿已全量闭环；
-2. **孤儿空壳资产零残留**：`llm_gateway.py`、`llm_infra.py`、`swarm_router.py`、`subgraphs/*`、`graph_rag.py`、`ops/{canary_controller,disaster_recovery}.py` 及配套钻探/单测文件均已物理清除并登记在案；
-3. **可及性边界清晰可控**：不可及外部企业系统保持本地 MySQL 标准化 Mock Stub，Dify/n8n/WeCom 按 `DF-02` 保留配置与接口桩待后续增量联调，`deployments/helm/` 基础设施模板完整保留。
+通过 `Issue-0056` ~ `Issue-0078` 的持续收敛与去 Mock 核销：
+1. **核心主链路全面真实化**：MySQL 8.4 + Alembic、`SQLAlchemyCheckpointSaver`、`ResilientChatModel` + `SemanticPromptCache`、`FastEmbed`/`OpenAI` Embedding + `BAAI/bge-reranker-v2-m3` + `parent_child_v1` 分层 RAG、工单/审批/Saga 补偿、OTel/Langfuse 白盒 Trace 与流后无参考 Faithfulness 抽样/点踩回归，以及真实健康探针与 Locust 并发压测基准已全量闭环；
+2. **孤儿空壳与假模拟零残留**：`llm_gateway.py`、`llm_infra.py`、`swarm_router.py`、`subgraphs/*`、`graph_rag.py`、`ops/{canary_controller,disaster_recovery}.py` 及配套钻探/单测文件均已物理清除；`health.py` / `factory.py` / `mock_impl.py` 硬编码假探针及 `benchmark/` `asyncio.sleep` 假压测已全面淘汰；
+3. **可及性边界清晰可控**：不可及外部企业系统保持本地 MySQL 标准化 Mock Stub（真实 `SELECT 1` 探活），Dify/n8n/WeCom 按 `DF-02` 保留配置与接口桩（未配时如实返回 `NOT_CONFIGURED`）待后续增量联调，前后端 `Dockerfile`、`docker-compose.yml` 8 服务编排与 `deployments/helm/` 基础设施模板完整就绪。
 
 ---
 
 ## 6. Sprint R-05 / Issue-0056 全仓 Mock 与演示数据登记台账 (Complete Mock & Demo Registry)
 
-为确保项目内所有内存模拟数据、演示身份、离线降级桩及静态展示数据集**100% 登记在案、可审计、可按环境开关隔离**，特建立本全仓台账（最后审计基线：`2026-12-07` / `Issue-0076`）。
+为确保项目内所有内存模拟数据、演示身份、离线降级桩及静态展示数据集**100% 登记在案、可审计、可按环境开关隔离**，特建立本全仓台账（最后审计基线：`2026-12-07` / `Issue-0078`）。
 
 ### 6.1 认证与角色切换演示资产（Issue-0056 ~ Issue-0075）
 
@@ -202,14 +206,14 @@ WECOM_WEBHOOK_URL=
 | **`AdminSlotPlaceholderView` (已退役卸除)** | `frontend/src/views/AdminSlotPlaceholderView.vue` | 原 `Issue-0056` 预留的管理员静态插槽占位组件；`/admin/settings`（`Issue-0057` `AdminSettingsView.vue`）、`/admin/tasks`（`Issue-0058` `AdminTasksView.vue`）与 `/admin/monitoring`（`Issue-0059` `AdminMonitoringView.vue`）三大管理路由现已全部接通真实后端控制面，`router/index.js` 中不再挂载该占位视图。 | 全部 `/admin/*` 路由受 `router.beforeEach` (`meta.roles: ['admin']`) 拦截保护。 |
 | **`get_available_providers()` & `FALLBACK_READY` 探针** | `backend/core/runtime_config.py`, `backend/api/v1/admin_config.py` | 为管理员配置台提供 6 大引擎推荐模型与默认端口预设，并在本地 Ollama / 远程网关未启动时于 `/admin/config/probe` 返回诚实的 `FALLBACK_READY` 状态（不伪造在线连通）。 | 强制 `Depends(require_role([RoleEnum.ADMIN]))` 拦截；`runtime_config.json` 仅持久化非密钥白名单参数，严禁落盘或回传 `LLM_API_KEY` / `SECRET_KEY`。 |
 | **`knowledge_tasks_ledger` & `async_fallback`** | `backend/core/knowledge_ledger.py`, `backend/api/v1/knowledge.py`, `backend/api/v1/tasks.py` | 持久化真实文档上传与入库任务台账至 `logs/knowledge_tasks_ledger.json`；当 Redis/Celery Worker 未在线时，异步上传自动降级至 FastAPI `BackgroundTasks` 真实执行解析切片与向量入库并如实标注 `execution_mode="async_fallback"`（绝不伪造虚构进度）。 | 所有上传、同步、文档台账与任务接口强制 `Depends(require_role([RoleEnum.ADMIN]))` 鉴权；单文件严格限制白名单后缀与 <= 20 MB。 |
-| **`GET /admin/monitoring/overview` 实时遥测与 SLA 聚合** | `backend/api/v1/monitoring.py`, `backend/core/metrics.py` | 从 `prometheus_client.REGISTRY`（非累积 TTFT 分桶、Token、Prompt Cache、WS、Celery 队列、Tool 计数）、线程安全工具审计环形缓冲、SQLAlchemy ORM（`ChatSession`、`ChatMessage`、`Approval`、`Ticket`）及 `knowledge_tasks_ledger` 实时聚合；`CLOSED_TICKET_STATUSES` 纳入 `REJECTED`/`CANCELLED`，`recent_tickets` 返回 `ticket_type`、`requires_approval`、`applicant_name`、`assignee_name`、`department_name`；P0~P4 基准响应/解决时效沿用 `TICKET_SLA_METRICS` 协议定义，Redis 离线时如实标记 `redis: DOWN` 与 `overall_status: DEGRADED`。 | 强制 `Depends(require_role([RoleEnum.ADMIN]))` 拦截（401/403）；严禁回传明文 `LLM_API_KEY` / `SECRET_KEY`，并自动将工具审计摘要中的 `sk-*` / `Bearer *` 凭据脱敏为 `[REDACTED]`。 |
+| **`GET /admin/monitoring/overview` 实时遥测与 SLA 聚合** | `backend/api/v1/monitoring.py`, `backend/core/metrics.py`, `backend/core/telemetry.py` | 从 `prometheus_client.REGISTRY`（非累积 TTFT 分桶、Token、Prompt Cache、WS、Celery 队列、Tool 计数、在线 Faithfulness 抽样/告警计数）、线程安全工具审计环形缓冲、脱敏轮次追踪快照（`telemetry.tracing` 与 `telemetry.faithfulness`）、SQLAlchemy ORM（`ChatSession`、`ChatMessage`、`Approval`、`Ticket`）及 `knowledge_tasks_ledger` 实时聚合；`CLOSED_TICKET_STATUSES` 纳入 `REJECTED`/`CANCELLED`，`recent_tickets` 返回 `ticket_type`、`requires_approval`、`applicant_name`、`assignee_name`、`department_name`；P0~P4 基准响应/解决时效沿用 `TICKET_SLA_METRICS` 协议定义，Redis 离线时如实标记 `redis: DOWN` 与 `overall_status: DEGRADED`。 | 强制 `Depends(require_role([RoleEnum.ADMIN]))` 拦截（401/403）；严禁回传明文 `LLM_API_KEY` / `SECRET_KEY` / `LANGFUSE_SECRET_KEY`，并自动将工具审计与追踪样本中的 `sk-*` / `sk-lf-*` / `Bearer *` 凭据脱敏为 `[REDACTED]`。 |
 
 ### 6.2 业务系统模拟桩、种子数据与工作流/工具 Stub
 
 | 模块分类 | 资产 / 函数名 | 代码物理位置 | 模拟行为说明 | 控制开关 / 真实化状态 |
 | :--- | :--- | :--- | :--- | :--- |
 | **数据库种子与迁移基座** | `DEFAULT_USERS`, `DEFAULT_INVENTORY`, `init_db.py` | `backend/db/seed.py`, `backend/db/session.py`, `backend/scripts/init_db.py`, `alembic.ini`, `backend/migrations/` | 10 名预设员工（`EMP-1001`~`EMP-1010` 与 9 账号体系对齐）与 5 类 IT 资产库存（`DEV-001`~`DEV-005`）；DDL 升级已由 `ensure_schema_columns()` 迁移至标准 Alembic（`alembic upgrade head`），并移除 `backend/core/database.py` 与非测试静默回退 `enterprise_ai_demo.db`。 | 由 `backend/scripts/init_db.py` 与 `seed_initial_data(db)` 在 MySQL 8.4 (`utf8mb4`) 中幂等初始化；pytest 通过 `TESTING=1` (`backend/tests/conftest.py`) 隔离。 |
-| **系统适配器模拟桩** | `MockHRAdapter`, `MockERPAdapter`, `MockOAAdapter`, `MOCK_EMPLOYEES_DATA`, `MOCK_INVENTORY_DATA`, `SLA_METRICS` | `backend/adapters/mock_impl.py`, `backend/adapters/production_impl.py`, `backend/core/departments.py` | 读写本地数据库（经 `session_scope` 保护 SQLite 测试线程安全，异常时回退内存样例）；`Issue-0073` 补齐异步接口 (`aget_*`/`acreate_*`/`asend_email`)，`Production*Adapter` 使用 `http_pool` + `ADAPTER_MAX_CONCURRENCY` + 抖动退避异步执行（无 `time.sleep`）；`MockOAAdapter.create_ticket()` 支持六大规范部门、8 类 `ticket_type`、自动审批判定、申请人绑定与 `workflow_logs` 落库。 | 由 `backend/adapters/factory.py` 根据 `settings.USE_MOCK_SYSTEMS` 切换 Mock / `Production*Adapter`，与 `/api/v1/tickets` 闭环工作台持久化打通。 |
+| **系统适配器模拟桩** | `MockHRAdapter`, `MockERPAdapter`, `MockOAAdapter`, `MOCK_EMPLOYEES_DATA`, `MOCK_INVENTORY_DATA`, `SLA_METRICS` | `backend/adapters/mock_impl.py`, `backend/adapters/production_impl.py`, `backend/adapters/factory.py`, `backend/core/departments.py` | 读写本地数据库（经 `session_scope` 保护 SQLite 测试线程安全，异常时回退内存样例）；`Issue-0078` 将 `MockHR/ERP/OAAdapter` `ping()`/`ping_sync()` 改造为真实 MySQL `SELECT 1` 探活（经 `asyncio.to_thread` 非阻塞执行并实测 `latency_ms`，库不可达时返回 `"DOWN"`），同时消除 `factory.py` 对 `wecom`/`dify` 硬编码 `0.1ms` `"UP"` 假探针（未配置返回 `"NOT_CONFIGURED"` `0.0ms`，已配置发起真实 HTTP 探针并动态聚合 `overall_status`）；`Issue-0073` 补齐异步接口 (`aget_*`/`acreate_*`/`asend_email`)，`Production*Adapter` 使用 `http_pool` + `ADAPTER_MAX_CONCURRENCY` + 抖动退避异步执行（无 `time.sleep`）；`MockOAAdapter.create_ticket()` 支持六大规范部门、8 类 `ticket_type`、自动审批判定、申请人绑定与 `workflow_logs` 落库。 | 由 `backend/adapters/factory.py` 根据 `settings.USE_MOCK_SYSTEMS` 切换 Mock / `Production*Adapter`，与 `/api/v1/tickets` 闭环工作台持久化打通。 |
 | **Mock REST 路由** | `hr_mock`, `erp_mock`, `oa_mock` | `backend/api/v1/mock/{hr,erp,oa}_mock.py` | 暴露 `/api/v1/mock/{hr,erp,oa}/*` 供本地测试与独立演示调用；`POST /api/v1/mock/oa/tickets` 对齐六大部门、8 类工单、`requires_approval`、`applicant_*` 与 `workflow_logs` 落库（与真实 `/api/v1/tickets` 共用 `resolve_ticket_creation_fields`）。 | 个人/本地演练保留标准化模拟桩（对应表 2 #08~#11）。 |
 | **邮件发送工具** | `send_email()` | `backend/tools/impl/email_tools.py` | 校验邮箱格式后本地模拟生成 `MSG-EML-*` 发送回执，不连接外部 SMTP 服务器。 | 仅用于工具链调用演示与单测。 |
 | **HR 领域 Subgraph (已移除)** | `hr_subgraph.py` (`query_attendance`, `query_salary_slip`) | `backend/graph/subgraphs/hr_subgraph.py` (已删除), `backend/graph/swarm_router.py` (已删除) | `[REMOVED in Issue-0075]` 未接入主流程的硬编码考勤/薪资模拟子图与 `swarm_router.py` 已物理删除。 | 孤儿模块清理完成（0 残留引用）。 |
@@ -234,5 +238,7 @@ WECOM_WEBHOOK_URL=
 | **已核销内存状态机检查点** | `MemorySaver()` 易失内存检查点 | `backend/graph/workflow.py`, `backend/graph/checkpointer.py`, `backend/models/checkpoint.py` | `[RESOLVED in Issue-0073]` 已由 `SQLAlchemyCheckpointSaver`（动态 `SessionLocal()` + `lg_checkpoints`/`lg_checkpoint_blobs`/`lg_checkpoint_writes` + 可选 Redis L1 缓存）替换 `MemorySaver()`，支持进程重启与图重建后按 `thread_id` 恢复 HITL `interrupt()` 与多轮状态。 |
 | **认知超时与融合单次调用离线兜底** | `QueryRewriter` (`arewrite`), `HyDEGenerator` (`generate_fallback`), `router_node` Tier 3, `KBCatalogManager` | `backend/rag/query_rewriter.py`, `backend/rag/hyde.py`, `backend/graph/nodes/router_node.py`, `backend/rag/kb_catalog.py` | `5.0s` 默认认知超时或本地 Ollama/远程 LLM 离线时，自动无缝回退至确定性改写与 6 域离线 HyDE 合成（`unified_pass=False`、0 次额外 LLM 调用）；`KBCatalogManager` 仅动态读取已入库文档标题与章节摘要，不内置任何静态业务 Q&A 模拟映射。 |
 | **已核销静态 GraphRAG 知识图谱外壳** | `EnterpriseKnowledgeGraph`, `GraphTriple`, `build_default_enterprise_graph`, `default_enterprise_kg`, `_attach_graph_rag_context` | `backend/core/graph_rag.py` (已删除), `backend/tests/unit/test_graph_rag.py` (已删除); 已解耦 `retrieve_node.py`, `generate_node.py`, `chat_ws.py` 与耦合单测 | `[REMOVED in Issue-0076]` 内存写死 21 条静态三元组且无图库持久化的 `graph_rag.py` 与孤儿单测已物理删除；同步移除 `retrieve_node.py` 图谱注入、`generate_node.py` `graph_rag_topological_reasoning` 置信度旁路与 `chat_ws.py` 伪来源分支，并重塑关联单测验证 `retriever.aretrieve` 多轮改写与硬拒答门禁（已纳入 `DF-05` 台账，全仓 0 残留引用）。 |
+| **已核销孤儿内存 SpanRecord 假链路 & 在线质检/点踩离线降级** | `TelemetryTracer`, `EnterpriseTraceCallbackHandler`, `evaluate_reference_free_faithfulness`, `submit_feedback`, `MessageItem.vue` | `backend/core/telemetry.py`, `backend/api/v1/feedback.py`, `frontend/src/components/chat/MessageItem.vue`, `benchmark/export_badcases.py` | `[RESOLVED in Issue-0077]` 废除孤立未接入的内存 `SpanRecord` 列表，升级为真实 OpenTelemetry + 自托管 Langfuse 双栈 `EnterpriseTraceCallbackHandler`（`deque(maxlen=500)`/`deque(maxlen=300)` 有界缓冲 + PII/密钥递归脱敏）；流后异步无参考 Faithfulness 抽样在外部 Judge LLM 离线/超时时确定性回退至 `_score_reference_free_lexical()`（显式标注 `lexical_entailment_fallback`）；`MessageItem.vue` 已接通 `POST /api/v1/chat/feedback` 真实落库与 `export_badcases.py` 回归闭环（`DF-04` `/eval`/`/feedback` DPO 前端标注台仍维持搁置）。 | `OTEL_ENABLED` / `LANGFUSE_ENABLED` / `FAITHFULNESS_SAMPLING_ENABLED` 控制；未配置外部 Langfuse/OTLP 或 `TESTING=1` 时零网络阻塞离线降级。 |
+| **已核销假压测延迟与硬编码健康探针** | `ProductionLoadTestRunner`, `run_stress_test`, `EnterpriseEmployeeUser`, `check_all_adapters_health`, `health_check` | `benchmark/production_load_test.py`, `benchmark/stress_test.py`, `benchmark/locustfile.py`, `backend/adapters/mock_impl.py`, `backend/adapters/factory.py`, `backend/api/v1/health.py` | `[RESOLVED in Issue-0078]` 彻底移除 `production_load_test.py` 与 `stress_test.py` 中的 `asyncio.sleep` 假延迟、`simulate_network_delay`、`mock_system_state` 及硬编码 `PASS`，全面改由 `httpx.AsyncClient`（`base_url` / `ASGITransport(app)`）执行真实并发压测，并新增 `benchmark/locustfile.py` 对 `/api/v1/auth/login`、REST 业务端点及 `/api/v1/ws/chat` 开展真实 20/50 VU 并发基准测试；同步消除 `mock_impl.py`（`0.5ms`/`0.6ms`/`0.4ms`）与 `factory.py`（`wecom`/`dify` `0.1ms` 假 `"UP"`）硬编码延迟，改为真实 MySQL `SELECT 1` 与真实 HTTP 探针及 `"NOT_CONFIGURED"` 语义，并在 `/api/v1/health` 与 `/api/v1/health/integrations` 补充 `celery_worker` 与 `langfuse` 实测状态。 | 由 `backend/tests/unit/test_health_probes.py` 与 `test_production_hardening.py`（含 AST 零 `asyncio.sleep` 断言）持续守卫。 |
 | **前端静态制度展示集** | `enterpriseKnowledgeDocs` | `frontend/src/data/knowledgeBase.js` | 同步自 `docs/sample_kb/` 的 6 份企业规章制度静态副本，供 `KnowledgeView.vue` 前端快速浏览与检索预览（其中文本内的 `confidentiality` 元数据仅作制度归档属性展示，**Issue-0056 不含 4 级安全密级切换功能**）。 |
 

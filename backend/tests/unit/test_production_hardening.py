@@ -6,10 +6,12 @@ Validates:
   3. Production Sign-Off whitepaper structure, SLA benchmarks, and 12-item Mock cutover matrix.
 """
 
+import ast
 from pathlib import Path
 import time
 import pytest
 
+import backend.api.v1.health as health_api_module
 from backend.adapters.factory import (
     check_all_adapters_health,
     get_hr_adapter,
@@ -25,6 +27,7 @@ from benchmark.production_load_test import (
     ProductionLoadTestRunner,
     UserScenarioResult,
 )
+from benchmark.stress_test import run_stress_test
 
 
 class TestProductionLoadTestRunner:
@@ -47,12 +50,21 @@ class TestProductionLoadTestRunner:
         assert ProductionLoadTestRunner._percentile([], 95) == 0.0
 
     @pytest.mark.asyncio
-    async def test_single_user_scenario_execution(self):
-        """Executes a single user journey and asserts all 5 pipeline stages succeed."""
-        runner = ProductionLoadTestRunner(concurrency=1, total_requests=1, simulate_network_delay=False)
+    async def test_single_user_scenario_execution(self, monkeypatch: pytest.MonkeyPatch):
+        """Executes a single real ASGI user journey and asserts all 5 pipeline stages succeed."""
+        async def _fast_redis() -> bool:
+            return True
+
+        monkeypatch.setattr(health_api_module, "check_redis_health", _fast_redis)
+        monkeypatch.setattr(health_api_module, "check_qdrant_health", lambda: True)
+        monkeypatch.setattr(health_api_module, "_inspect_celery_workers_sync", lambda timeout: {
+            "status": "UP", "latency_ms": 1.0, "workers": 1, "message": "ok"
+        })
+
+        runner = ProductionLoadTestRunner(concurrency=1, total_requests=1)
         result: UserScenarioResult = await runner.execute_user_scenario(user_id=42)
 
-        assert result.success is True
+        assert result.success is True, f"Scenario failed: {result.error}"
         assert result.user_id == 42
         assert result.total_latency_ms > 0
         assert result.ttft_ms > 0
@@ -66,14 +78,23 @@ class TestProductionLoadTestRunner:
         assert LoadTestStep.SAGA_ROLLBACK.value in result.step_latencies
 
     @pytest.mark.asyncio
-    async def test_load_test_runner_batch_execution(self):
-        """Executes a mini concurrent batch and verifies report compilation."""
-        runner = ProductionLoadTestRunner(concurrency=10, total_requests=25, simulate_network_delay=False)
+    async def test_load_test_runner_batch_execution(self, monkeypatch: pytest.MonkeyPatch):
+        """Executes a concurrent ASGI batch and verifies real report compilation."""
+        async def _fast_redis() -> bool:
+            return True
+
+        monkeypatch.setattr(health_api_module, "check_redis_health", _fast_redis)
+        monkeypatch.setattr(health_api_module, "check_qdrant_health", lambda: True)
+        monkeypatch.setattr(health_api_module, "_inspect_celery_workers_sync", lambda timeout: {
+            "status": "UP", "latency_ms": 1.0, "workers": 1, "message": "ok"
+        })
+
+        runner = ProductionLoadTestRunner(concurrency=6, total_requests=12)
         report: LoadTestReport = await runner.run()
 
-        assert report.concurrency == 10
-        assert report.total_requests == 25
-        assert report.success_count == 25
+        assert report.concurrency == 6
+        assert report.total_requests == 12
+        assert report.success_count == 12
         assert report.failure_count == 0
         assert report.success_rate == 1.0
         assert report.throughput_qps > 0
@@ -86,7 +107,7 @@ class TestProductionLoadTestRunner:
         assert len(report.step_breakdown) == 5
 
     def test_report_serialization_and_markdown(self):
-        """Tests conversion to dictionary and Markdown representation."""
+        """Tests conversion to dictionary and non-emoji Markdown representation."""
         report = LoadTestReport(
             concurrency=1000,
             total_requests=1000,
@@ -119,10 +140,38 @@ class TestProductionLoadTestRunner:
         assert rep_dict["memory_metrics"]["leak_detected"] is False
 
         rep_md = report.to_markdown()
-        assert "Production Load Test & Soak Benchmark Report" in rep_md
+        assert "Production Load Test & Soak Benchmark Report [PASS]" in rep_md
         assert "1000" in rep_md
         assert "692.04 ms" in rep_md
         assert "CLEAN (No Leak)" in rep_md
+        assert "| **P50 (Median)** | `666.25 ms` | `< 500 ms` | FAIL |" in rep_md
+        assert "| **P99** | `692.04 ms` | `< 1500 ms` | PASS |" in rep_md
+
+    @pytest.mark.asyncio
+    async def test_zero_fake_asyncio_sleep_in_load_benchmarks(self):
+        """Verifies production_load_test.py and stress_test.py contain zero asyncio.sleep fake delays."""
+        repo_root = Path(__file__).resolve().parent.parent.parent.parent
+        for rel_path in ("benchmark/production_load_test.py", "benchmark/stress_test.py"):
+            source = (repo_root / rel_path).read_text(encoding="utf-8")
+            assert "mock_system_state" not in source, f"Found mock_system_state in {rel_path}"
+            assert "simulate_network_delay" not in source, f"Found simulate_network_delay in {rel_path}"
+            for emoji in ("\u2705", "\u26a0", "\u274c"):
+                assert emoji not in source, f"Found disallowed emoji {emoji!r} in {rel_path}"
+            tree = ast.parse(source)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                    if (
+                        isinstance(node.func.value, ast.Name)
+                        and node.func.value.id == "asyncio"
+                        and node.func.attr == "sleep"
+                    ):
+                        raise AssertionError(f"Fake asyncio.sleep delay detected in {rel_path}")
+
+        stress_report = await run_stress_test(concurrency=4, total_requests=8)
+        assert stress_report["success_rate"] == 1.0
+        assert stress_report["total_requests"] == 8
+        assert stress_report["read_requests"] + stress_report["write_requests"] == 8
+        assert stress_report["qps"] > 0
 
 
 class TestDisasterRecoveryAndHAConfig:

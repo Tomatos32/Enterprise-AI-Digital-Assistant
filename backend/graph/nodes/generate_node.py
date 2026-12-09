@@ -19,6 +19,7 @@ from backend.core.context_window import (
 from backend.core.llm import extract_token_usage, get_chat_llm
 from backend.core.metrics import estimate_token_count, record_llm_cached_tokens, record_llm_tokens
 from backend.core.runtime_config import get_runtime_config, resolve_active_engine_name
+from backend.core.telemetry import record_generation_observation
 import backend.db.session as db_session
 from backend.graph.state import AgentState
 from backend.models.approval import Approval
@@ -471,6 +472,21 @@ async def generate_node(state: AgentState) -> Dict[str, Any]:
     record_llm_tokens(metric_model, "input", input_tokens)
     record_llm_tokens(metric_model, "output", output_tokens)
     record_llm_cached_tokens(metric_model, cached_tokens)
+
+    resp_meta = getattr(response_obj, "response_metadata", None) if response_obj is not None else None
+    prompt_cache_hit = bool(isinstance(resp_meta, dict) and resp_meta.get("cached"))
+    cache_hit = prompt_cache_hit or (cached_tokens > 0)
+    record_generation_observation(
+        model=metric_model,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        cached_tokens=cached_tokens,
+        cache_hit=cache_hit,
+        used_fallback=bool(used_fallback or used_local_deterministic),
+        intent=intent,
+        trace_id=str(metadata.get("trace_id") or "") or None,
+        session_id=str(state.get("session_id") or "") or None,
+    )
 
     out_state: Dict[str, Any] = {
         "messages": [AIMessage(content=answer_text)],

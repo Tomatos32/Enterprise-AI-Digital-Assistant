@@ -77,15 +77,21 @@ def _issue_token_response(user: User) -> TokenResponse:
 @router.post("/login", response_model=StandardResponse)
 def login(body: LoginRequest, db: Session = Depends(get_db)):
     """Authenticates user against MySQL users table and issues JWT access token."""
-    seed_demo_users(db)
     clean_username = body.username.strip()
-    user = (
-        db.query(User)
-        .filter(User.username.isnot(None), User.username == clean_username)
-        .first()
-        if clean_username
-        else None
-    )
+    user: Optional[User] = None
+    if clean_username:
+        user = (
+            db.query(User)
+            .filter(User.username.isnot(None), User.username == clean_username)
+            .first()
+        )
+        if user is None or not user.hashed_password:
+            seed_demo_users(db)
+            user = (
+                db.query(User)
+                .filter(User.username.isnot(None), User.username == clean_username)
+                .first()
+            )
     if not user or not user.hashed_password or not verify_password(body.password, user.hashed_password):
         raise AuthenticationError("Invalid username or password")
 
@@ -104,32 +110,37 @@ def list_demo_identities(db: Session = Depends(get_db)):
 def switch_demo_role(body: RoleSwitchRequest, db: Session = Depends(get_db)):
     """Issues a valid JWT token for a target demo identity in dev/demo mode."""
     _ensure_demo_switching_enabled()
-    seed_demo_users(db)
 
-    target_user: Optional[User] = None
-    if body.username:
-        clean_username = body.username.strip()
-        if clean_username:
-            target_user = (
+    def _find_target_user() -> Optional[User]:
+        if body.username:
+            clean_username = body.username.strip()
+            if clean_username:
+                return (
+                    db.query(User)
+                    .filter(User.username.isnot(None), User.username == clean_username)
+                    .first()
+                )
+            return None
+        if body.role:
+            canonical = (
                 db.query(User)
-                .filter(User.username.isnot(None), User.username == clean_username)
+                .filter(User.username == body.role.value, User.role == body.role.value)
                 .first()
             )
-    elif body.role:
-        canonical = (
-            db.query(User)
-            .filter(User.username == body.role.value, User.role == body.role.value)
-            .first()
-        )
-        if canonical is not None:
-            target_user = canonical
-        else:
-            target_user = (
+            if canonical is not None:
+                return canonical
+            return (
                 db.query(User)
                 .filter(User.username.isnot(None), User.role == body.role.value)
                 .order_by(User.id.asc())
                 .first()
             )
+        return None
+
+    target_user = _find_target_user()
+    if target_user is None:
+        seed_demo_users(db)
+        target_user = _find_target_user()
 
     if not target_user:
         raise AppException("Requested demo identity not found", code=404)

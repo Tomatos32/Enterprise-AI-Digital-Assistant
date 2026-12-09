@@ -75,8 +75,9 @@ def create_db_engine(database_url: Optional[str] = None) -> Engine:
     return create_engine(
         uri,
         pool_pre_ping=True,
-        pool_size=10,
-        max_overflow=20,
+        pool_size=max(1, int(getattr(settings, "MYSQL_POOL_SIZE", 10))),
+        max_overflow=max(0, int(getattr(settings, "MYSQL_MAX_OVERFLOW", 20))),
+        pool_timeout=max(1, int(getattr(settings, "MYSQL_POOL_TIMEOUT", 30))),
         pool_recycle=3600,
     )
 

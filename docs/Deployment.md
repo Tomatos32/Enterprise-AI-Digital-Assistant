@@ -10,94 +10,65 @@
 
 ---
 
-## 2. 基于 Docker Compose 的单机快速部署
+## 2. 基于 Docker Compose 的单机一键容器交付
 
-适用于开发、测试环境或中小型企业私有化部署场景。通过单台搭载 NVIDIA GPU（如单张 A800/H20 或 RTX 4090）的服务器即可拉起整套服务。
+适用于开发、测试环境或中小型企业私有化一键部署场景。`Issue-0078` 已落地前后端生产级 `Dockerfile`、容器初始化入口脚本、Nginx 反向代理及 8 服务全量 `docker-compose.yml` 编排（含 `backend`、`frontend`、`celery-worker`、`mysql:8.4`、`redis`、`qdrant`、`langfuse-postgres`、`langfuse`）。
 
-### 2.1 项目 `docker-compose.yml` 完整配置
+### 2.1 容器镜像与入口设计
+
+1. **后端镜像 (`Dockerfile` + `.dockerignore` + `backend/scripts/docker_entrypoint.sh`)**：
+   - 基于 `python:3.11-slim` 构建，自动读取 `backend/pyproject.toml` `[project].dependencies` 安装运行依赖（含 `celery`、`langchain-openai`、`prometheus-client`、`rank-bm25`、`openpyxl`、`PyJWT`、`bcrypt`、`python-multipart`、`websockets` 等），复制 `alembic.ini`、`backend/` 与 `docs/sample_kb/`，并在构建期对 `backend/scripts/docker_entrypoint.sh` 执行 LF 换行符标准化。
+   - **入口脚本 (`backend/scripts/docker_entrypoint.sh`)**：容器启动时默认执行幂等建库迁移与演示用户初始化 `python -m backend.scripts.init_db`（`celery-worker` 通过 `SKIP_DB_INIT=true` 跳过重复初始化）；当 `AUTO_INGEST_ON_START=true` 时自动执行 `python -m backend.scripts.ingest_knowledge`，随后 `exec "$@"` 拉起 `uvicorn backend.main:app --host 0.0.0.0 --port 8000` 或 Celery Worker。
+   - **健康探针**：`HEALTHCHECK` 每 `15s` 请求 `http://127.0.0.1:8000/api/v1/health`。
+   - **构建隔离 (`.dockerignore`)**：排除 `.git/`、`backend/.venv/`、`frontend/node_modules/`、`frontend/dist/`、`.harness/`、`logs/`、本地 `*.db` 与 `qdrant_storage/`。
+2. **前端镜像与 Nginx 反向代理 (`frontend/Dockerfile` + `frontend/nginx.conf`)**：
+   - 采用多阶段构建：Stage 1 (`node:20-alpine`) 执行 `npm ci --no-audit --no-fund` 与 `npm run build`（注入 `VITE_API_BASE=/api/v1`、`VITE_UI_MODE=custom`）；Stage 2 (`nginx:1.27-alpine`) 托管 `dist/` 静态产物并挂载 `frontend/nginx.conf`。
+   - **`frontend/nginx.conf` 路由与代理契约**：
+     - `/healthz`：轻量 `200 ok` 存活探针；
+     - `/api/v1/ws/`：反向代理至 `http://backend:8000`，显式透传 `proxy_http_version 1.1`、`Upgrade $http_upgrade`、`Connection "upgrade"` 与 `3600s` 读写超时保障 WebSocket 长连接；
+     - `/api/`：反向代理至 `http://backend:8000`（`120s` 读取超时，支持 `50m` 文件上传）；
+     - `/`：`try_files $uri $uri/ /index.html` 支持 Vue Router History SPA 路由。
+
+### 2.2 项目 `docker-compose.yml` 8 服务编排配置
 
 ```yaml
-version: '3.8'
-
 services:
-  # 1. 业务数据库 (MySQL)
-  mysql:
-    image: mysql:8.0.32
-    container_name: ea-mysql
-    restart: always
-    environment:
-      MYSQL_DATABASE: enterprise_ai
-      MYSQL_ROOT_PASSWORD: RootSecurePassword2026
-    ports:
-      - "3306:3306"
-    volumes:
-      - mysql_data:/var/lib/mysql
-    healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-pRootSecurePassword2026"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-
-  # 2. 高并发缓存与队列 (Redis)
-  redis:
-    image: redis:7.0-alpine
-    container_name: ea-redis
-    restart: always
-    command: redis-server --appendonly yes --requirepass RedisSecurePassword2026
-    ports:
-      - "6379:6379"
-    volumes:
-      - redis_data:/data
-    healthcheck:
-      test: ["CMD", "redis-cli", "-a", "RedisSecurePassword2026", "ping"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-
-  # 3. 向量数据库 (Qdrant)
-  qdrant:
-    image: qdrant/qdrant:v1.7.4
-    container_name: ea-qdrant
-    restart: always
-    ports:
-      - "6333:6333"
-      - "6334:6334"
-    volumes:
-      - qdrant_data:/qdrant/storage
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:6333/health"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-
-  # 4. 对象存储 (MinIO - S3 兼容)
-  minio:
-    image: minio/minio:RELEASE.2023-10-16T04-13-43Z
-    container_name: ea-minio
-    restart: always
-    ports:
-      - "9000:9000"
-      - "9001:9001"
-    environment:
-      MINIO_ROOT_USER: minio_admin
-      MINIO_ROOT_PASSWORD: MinioSecurePassword2026
-    command: server /data --console-address ":9001"
-    volumes:
-      - minio_data:/data
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-
-  # 5. FastAPI 后端网关与 API 服务
-  gateway:
-    image: enterprise-ai-gateway:latest
+  # 1. Python FastAPI 后端服务
+  backend:
     build:
-      context: ../backend
+      context: .
       dockerfile: Dockerfile
-    container_name: ea-gateway
-    restart: always
+    container_name: ea-backend
+    ports:
+      - "8000:8000"
+    volumes:
+      - backend_data:/app/backend/data
+    environment:
+      - ENVIRONMENT=${ENVIRONMENT:-production}
+      - USE_MOCK_SYSTEMS=${USE_MOCK_SYSTEMS:-true}
+      - SECRET_KEY=${SECRET_KEY:-super_secret_jwt_key_enterprise_ai_2026_harness}
+      - MYSQL_SERVER=mysql
+      - MYSQL_PORT=3306
+      - MYSQL_USER=${MYSQL_USER:-root}
+      - MYSQL_PASSWORD=${MYSQL_PASSWORD:-rootpassword}
+      - MYSQL_DB=${MYSQL_DB:-enterprise_ai}
+      - MYSQL_POOL_SIZE=${MYSQL_POOL_SIZE:-20}
+      - MYSQL_MAX_OVERFLOW=${MYSQL_MAX_OVERFLOW:-30}
+      - MYSQL_POOL_TIMEOUT=${MYSQL_POOL_TIMEOUT:-30}
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - REDIS_DB=${REDIS_DB:-0}
+      - CELERY_BROKER_URL=redis://redis:6379/0
+      - CELERY_RESULT_BACKEND=redis://redis:6379/0
+      - QDRANT_HOST=qdrant
+      - QDRANT_PORT=6333
+      - QDRANT_COLLECTION=${QDRANT_COLLECTION:-enterprise_knowledge}
+      - LLM_PROVIDER=${LLM_PROVIDER:-auto}
+      - LLM_MODEL=${LLM_MODEL:-deepseek-chat}
+      - LANGFUSE_ENABLED=${LANGFUSE_ENABLED:-true}
+      - LANGFUSE_HOST=${LANGFUSE_HOST:-http://langfuse:3000}
+      - OTEL_ENABLED=${OTEL_ENABLED:-true}
+      - AUTO_INGEST_ON_START=${AUTO_INGEST_ON_START:-false}
     depends_on:
       mysql:
         condition: service_healthy
@@ -105,49 +76,160 @@ services:
         condition: service_healthy
       qdrant:
         condition: service_healthy
-      minio:
+      langfuse:
         condition: service_healthy
-    environment:
-      - DATABASE_URL=mysql+pymysql://root:RootSecurePassword2026@mysql:3306/enterprise_ai?charset=utf8mb4
-      - REDIS_URL=redis://:RedisSecurePassword2026@redis:6379/0
-      - QDRANT_HOST=qdrant
-      - QDRANT_PORT=6333
-      - S3_ENDPOINT=http://minio:9000
-      - S3_ACCESS_KEY=minio_admin
-      - S3_SECRET_KEY=MinioSecurePassword2026
-      - S3_BUCKET=knowledge-docs
-      - LLM_API_BASE=http://vllm-inference:8000/v1
-      - LLM_API_KEY=vllm_local_token_secure_2026
-      - EMBEDDING_MODEL_PATH=BGE-M3
-    ports:
-      - "8000:8000"
-
-  # 6. Celery 异步任务执行器 (处理文档 OCR/切片向量化)
-  celery_worker:
-    image: enterprise-ai-gateway:latest
-    container_name: ea-celery-worker
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/api/v1/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
     restart: always
+
+  # 2. Vue 3 + Nginx 前端静态托管与反向代理服务
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE: /api/v1
+        VITE_UI_MODE: custom
+    container_name: ea-frontend
+    ports:
+      - "3001:80"
     depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:80/healthz || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: always
+
+  # 3. Celery 异步知识入库与评测执行器
+  celery-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: ea-celery-worker
+    command: ["celery", "-A", "backend.tasks.celery_app", "worker", "--loglevel=info"]
+    volumes:
+      - backend_data:/app/backend/data
+    environment:
+      - SKIP_DB_INIT=true
+      - MYSQL_SERVER=mysql
+      - REDIS_HOST=redis
+      - QDRANT_HOST=qdrant
+    depends_on:
+      backend:
+        condition: service_healthy
+      mysql:
+        condition: service_healthy
       redis:
         condition: service_healthy
-    command: celery -A tasks.celery_app worker --loglevel=info -c 4
-    environment:
-      - DATABASE_URL=mysql+pymysql://root:RootSecurePassword2026@mysql:3306/enterprise_ai?charset=utf8mb4
-      - REDIS_URL=redis://:RedisSecurePassword2026@redis:6379/0
-      - QDRANT_HOST=qdrant
-      - QDRANT_PORT=6333
-      - S3_ENDPOINT=http://minio:9000
-      - S3_ACCESS_KEY=minio_admin
-      - S3_SECRET_KEY=MinioSecurePassword2026
-      - S3_BUCKET=knowledge-docs
-      - EMBEDDING_MODEL_PATH=BGE-M3
+      qdrant:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A backend.tasks.celery_app inspect ping -d celery@$$HOSTNAME --timeout=3 | grep -q pong || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 25s
+    restart: always
+
+  # 4. MySQL 8.4 业务与状态机持久化数据库
+  mysql:
+    image: mysql:8.4
+    container_name: ea-mysql
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci"]
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    restart: always
+
+  # 5. Redis 7.0 缓存与消息队列
+  redis:
+    image: redis:7.0-alpine
+    container_name: ea-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    restart: always
+
+  # 6. Qdrant 向量数据库 (v1.8.0)
+  qdrant:
+    image: qdrant/qdrant:v1.8.0
+    container_name: ea-qdrant
+    ports:
+      - "6333:6333"
+      - "6334:6334"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/6333 && printf \"GET /healthz HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n\" >&3 && grep -q \"200\" <&3'"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: always
+
+  # 7. Langfuse 专用 PostgreSQL 15 数据库
+  langfuse-postgres:
+    image: postgres:15-alpine
+    container_name: ea-langfuse-postgres
+    volumes:
+      - langfuse_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U langfuse -d langfuse"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: always
+
+  # 8. 自托管 Langfuse 白盒可观测服务
+  langfuse:
+    image: langfuse/langfuse:2
+    container_name: ea-langfuse
+    ports:
+      - "3000:3000"
+    depends_on:
+      langfuse-postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:3000/api/public/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    restart: always
 
 volumes:
   mysql_data:
   redis_data:
   qdrant_data:
-  minio_data:
+  langfuse_postgres_data:
+  backend_data:
 ```
+
+> **一键启动与校验命令**：
+> - 校验编排拓扑：`docker compose config -q`（返回退出码 `0`）
+> - 一键构建并拉起全部 8 个服务：`docker compose up -d --build`
+> - 访问入口：前端工作台 `http://127.0.0.1:3001`，后端 Swagger `http://127.0.0.1:8000/docs`，Langfuse `http://127.0.0.1:3000`。
 
 ---
 

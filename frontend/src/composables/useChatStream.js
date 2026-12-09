@@ -128,7 +128,7 @@ export function useChatStream(clientId = 'vue3_client_stream') {
   };
 
   const handleWsEvent = (event) => {
-    const { type, thread_id, node, content, tool, status, input, output, approval_data, final_answer, message } = event;
+    const { type, thread_id, node, content, tool, status, input, output, approval_data, final_answer, message, message_id } = event;
 
     // 终态安全守护：收到终态事件时立即解除输入锁，防止发送按钮卡在停止方块
     if (['complete', 'cancelled', 'error', 'interrupt'].includes(type)) {
@@ -252,6 +252,9 @@ export function useChatStream(clientId = 'vue3_client_stream') {
           if (final_answer && !currentMsg.content) {
             currentMsg.content = final_answer;
           }
+          if (message_id) {
+            currentMsg.dbMessageId = String(message_id);
+          }
           if (currentMsg.thoughtStartTime && !currentMsg.durationSeconds) {
             currentMsg.durationSeconds = Number(((Date.now() - currentMsg.thoughtStartTime) / 1000).toFixed(1));
           }
@@ -325,6 +328,11 @@ export function useChatStream(clientId = 'vue3_client_stream') {
       nodeSteps: [],
       toolLogs: [],
       interruptData: null,
+      dbMessageId: null,
+      feedbackScore: null,
+      feedbackSubmitting: false,
+      feedbackError: '',
+      feedbackUserCorrection: '',
       isStreaming: true,
       isThinking: true,
       completed: false,
@@ -408,6 +416,86 @@ export function useChatStream(clientId = 'vue3_client_stream') {
     }
   };
 
+  const submitMessageFeedback = async (
+    message,
+    { score, userCorrection = null, sessionId = null, prompt = '' } = {}
+  ) => {
+    const numericScore = Number(score);
+    if (!message || ![1, -1].includes(numericScore)) {
+      return { ok: false, error: '无效的评价参数。' };
+    }
+
+    const targetMsg =
+      messages.value.find((m) => m === message || (message.id && m.id === message.id)) || message;
+
+    if (targetMsg.feedbackSubmitting) {
+      return { ok: false, error: '正在提交评价，请稍候。' };
+    }
+
+    targetMsg.feedbackSubmitting = true;
+    targetMsg.feedbackError = '';
+
+    const resolvedSessionId = sessionId || currentThreadId.value || '';
+    const resolvedThreadId = currentThreadId.value || resolvedSessionId || 'default';
+    const resolvedMessageId =
+      String(targetMsg.dbMessageId || targetMsg.id || '').trim() || `msg_ai_${Date.now()}`;
+    const normalizedCorrection =
+      typeof userCorrection === 'string' && userCorrection.trim() ? userCorrection.trim() : null;
+
+    const normalizedSources = Array.isArray(targetMsg.sources)
+      ? targetMsg.sources.slice(0, 8).map((src) =>
+          typeof src === 'string'
+            ? src
+            : {
+                title: src?.title || src?.source_file || '',
+                doc_id: src?.doc_id || '',
+                tag: src?.tag || '',
+              }
+        )
+      : [];
+
+    const contextSnapshot = {};
+    if (resolvedSessionId) contextSnapshot.session_id = resolvedSessionId;
+    if (typeof prompt === 'string' && prompt.trim()) contextSnapshot.prompt = prompt.trim();
+    if (targetMsg.content) contextSnapshot.llm_output = String(targetMsg.content);
+    if (normalizedSources.length > 0) contextSnapshot.sources = normalizedSources;
+
+    try {
+      const resp = await fetch('/api/v1/chat/feedback', {
+        method: 'POST',
+        headers: authStore.getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          thread_id: resolvedThreadId,
+          message_id: resolvedMessageId,
+          score: numericScore,
+          user_correction: normalizedCorrection,
+          context_snapshot: Object.keys(contextSnapshot).length > 0 ? contextSnapshot : null,
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        if (resp.status === 401) {
+          authStore.handleUnauthorized();
+          targetMsg.feedbackError = '登录状态已失效，请重新登录后再试。';
+        } else {
+          targetMsg.feedbackError = data?.detail || data?.message || '反馈提交失败，请稍后重试。';
+        }
+        return { ok: false, error: targetMsg.feedbackError };
+      }
+
+      targetMsg.feedbackScore = numericScore;
+      targetMsg.feedbackUserCorrection = normalizedCorrection || '';
+      targetMsg.feedbackError = '';
+      return { ok: true, id: data?.id ?? null };
+    } catch (err) {
+      console.error('[ChatStream] Feedback Submit Error:', err);
+      targetMsg.feedbackError = '网络请求异常，反馈暂未保存，请稍后重试。';
+      return { ok: false, error: targetMsg.feedbackError };
+    } finally {
+      targetMsg.feedbackSubmitting = false;
+    }
+  };
+
   const resetThread = () => {
     messages.value = [];
     currentThreadId.value = `thread_ws_${Date.now().toString().slice(-6)}`;
@@ -443,6 +531,7 @@ export function useChatStream(clientId = 'vue3_client_stream') {
     sendMessage,
     abortChat,
     submitApprovalAction,
+    submitMessageFeedback,
     resetThread,
   };
 }

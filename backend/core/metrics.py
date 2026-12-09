@@ -78,10 +78,44 @@ tool_execution_duration_seconds = Histogram(
     buckets=(0.005, 0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0),
 )
 
+# 7. Post-Stream Online Reference-Free Faithfulness Metrics & Alert Counters
+rag_faithfulness_samples_total = Counter(
+    "rag_faithfulness_samples_total",
+    "Total number of post-stream online faithfulness evaluations",
+    ["status", "provenance"],  # status: 'ok' | 'alert'
+)
+
+rag_faithfulness_score = Histogram(
+    "rag_faithfulness_score",
+    "Distribution of post-stream online reference-free faithfulness scores",
+    buckets=(0.0, 0.25, 0.5, 0.65, 0.7, 0.8, 0.9, 1.0),
+)
+
+rag_faithfulness_low_alerts_total = Counter(
+    "rag_faithfulness_low_alerts_total",
+    "Total number of online faithfulness scores falling below alert threshold",
+)
+
 # Thread-safe bounded ring buffer for sanitized recent tool execution audits
 _TOOL_AUDIT_LOCK = threading.RLock()
 _RECENT_TOOL_AUDITS: Deque[Dict[str, Any]] = deque(maxlen=200)
-_SECRET_SNIPPET_RE = re.compile(r"(sk-[a-zA-Z0-9_\-]{10,}|Bearer\s+[a-zA-Z0-9_\-\.]{12,})", re.IGNORECASE)
+_SECRET_SNIPPET_RE = re.compile(
+    r"((?:sk-lf-|pk-lf-|sk-)[a-zA-Z0-9_\-]{8,}|Bearer\s+[a-zA-Z0-9_\-\.]{12,})",
+    re.IGNORECASE,
+)
+
+# Thread-safe ring buffer for online faithfulness sampling & low-score alerts
+_FAITHFULNESS_LOCK = threading.RLock()
+_FAITHFULNESS_STATS: Dict[str, Any] = {
+    "total_sampled": 0,
+    "low_score_alerts": 0,
+    "score_sum": 0.0,
+}
+_RECENT_FAITHFULNESS_SAMPLES: Deque[Dict[str, Any]] = deque(maxlen=200)
+_RECENT_FAITHFULNESS_ALERTS: Deque[Dict[str, Any]] = deque(maxlen=100)
+_FAITH_PHONE_RE = re.compile(r"(?<!\d)(1[3-9]\d)\d{4}(\d{4})(?!\d)")
+_FAITH_ID_RE = re.compile(r"(?<!\d)([1-9]\d{5})\d{8}(\d{3}[\dXx])(?!\d)")
+_FAITH_EMAIL_RE = re.compile(r"(?i)\b([a-zA-Z0-9_.+-])[a-zA-Z0-9_.+-]*@([a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+)\b")
 
 
 def _sanitize_audit_summary(summary: str) -> str:
@@ -194,6 +228,134 @@ def clear_tool_audits() -> None:
     """Clears in-memory tool execution audit entries (intended for unit test isolation)."""
     with _TOOL_AUDIT_LOCK:
         _RECENT_TOOL_AUDITS.clear()
+
+
+def _sanitize_faithfulness_text(text: str, max_len: int = 160) -> str:
+    """Redacts credentials and PII before storing sampled questions/reasons in memory."""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return ""
+    cleaned = _SECRET_SNIPPET_RE.sub("[REDACTED]", cleaned)
+    cleaned = _FAITH_ID_RE.sub(r"\g<1>********\g<2>", cleaned)
+    cleaned = _FAITH_PHONE_RE.sub(r"\g<1>****\g<2>", cleaned)
+    cleaned = _FAITH_EMAIL_RE.sub(r"\g<1>***@\g<2>", cleaned)
+    return cleaned[:max_len]
+
+
+def record_faithfulness_sample(
+    *,
+    trace_id: str,
+    question: str,
+    score: float,
+    threshold: float = 0.7,
+    judge_provenance: str = "lexical_entailment_fallback",
+    alert_tag: Optional[str] = None,
+    session_id: Optional[str] = None,
+    sample_id: Optional[str] = None,
+    reason: str = "",
+) -> Dict[str, Any]:
+    """Records an online post-stream faithfulness sample and emits alert counters when below threshold."""
+    raw_score = float(score) if math.isfinite(float(score)) else 0.0
+    bounded_score = round(max(0.0, min(1.0, raw_score)), 4)
+    raw_thresh = float(threshold) if math.isfinite(float(threshold)) else 0.7
+    bounded_thresh = round(max(0.0, min(1.0, raw_thresh)), 4)
+    alert_triggered = bounded_score < bounded_thresh
+    effective_alert_tag = alert_tag if alert_tag is not None else ("faithfulness_low" if alert_triggered else None)
+
+    raw_prov = str(judge_provenance or "lexical_entailment_fallback").strip()
+    prov_label = "llm" if raw_prov.startswith("llm:") else (raw_prov or "lexical_entailment_fallback")
+    status_label = "alert" if alert_triggered else "ok"
+
+    rag_faithfulness_samples_total.labels(status=status_label, provenance=prov_label).inc()
+    rag_faithfulness_score.observe(bounded_score)
+    if alert_triggered:
+        rag_faithfulness_low_alerts_total.inc()
+
+    entry: Dict[str, Any] = {
+        "sample_id": sample_id or f"FAITH-{uuid.uuid4().hex[:8].upper()}",
+        "trace_id": str(trace_id or ""),
+        "session_id": str(session_id or "") or None,
+        "question": _sanitize_faithfulness_text(question, max_len=160),
+        "score": bounded_score,
+        "threshold": bounded_thresh,
+        "alert_triggered": alert_triggered,
+        "alert_tag": effective_alert_tag,
+        "judge_provenance": raw_prov,
+        "reason": _sanitize_faithfulness_text(reason, max_len=180),
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+
+    with _FAITHFULNESS_LOCK:
+        _FAITHFULNESS_STATS["total_sampled"] += 1
+        _FAITHFULNESS_STATS["score_sum"] += bounded_score
+        if alert_triggered:
+            _FAITHFULNESS_STATS["low_score_alerts"] += 1
+            _RECENT_FAITHFULNESS_ALERTS.append(entry)
+        _RECENT_FAITHFULNESS_SAMPLES.append(entry)
+
+    return dict(entry)
+
+
+def get_faithfulness_telemetry_snapshot(
+    limit: int = 20,
+    *,
+    sampling_enabled: Optional[bool] = None,
+    sampling_rate: Optional[float] = None,
+    alert_threshold: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Returns thread-safe aggregate and newest-first samples for online faithfulness monitoring."""
+    from backend.core.config import settings
+
+    safe_limit = max(1, min(int(limit), 100))
+    eff_enabled = (
+        bool(sampling_enabled)
+        if sampling_enabled is not None
+        else bool(getattr(settings, "FAITHFULNESS_SAMPLING_ENABLED", True))
+    )
+    eff_rate = (
+        float(sampling_rate)
+        if sampling_rate is not None
+        else float(getattr(settings, "FAITHFULNESS_SAMPLING_RATE", 0.25))
+    )
+    eff_thresh = (
+        float(alert_threshold)
+        if alert_threshold is not None
+        else float(getattr(settings, "FAITHFULNESS_ALERT_THRESHOLD", 0.7))
+    )
+
+    with _FAITHFULNESS_LOCK:
+        total_sampled = int(_FAITHFULNESS_STATS["total_sampled"])
+        low_alerts = int(_FAITHFULNESS_STATS["low_score_alerts"])
+        score_sum = float(_FAITHFULNESS_STATS["score_sum"])
+        recent_samples = list(_RECENT_FAITHFULNESS_SAMPLES)
+        recent_alerts = list(_RECENT_FAITHFULNESS_ALERTS)
+
+    recent_samples.reverse()
+    recent_alerts.reverse()
+    avg_score = round(score_sum / total_sampled, 4) if total_sampled > 0 else 0.0
+    alert_rate = round((low_alerts / total_sampled) * 100.0, 1) if total_sampled > 0 else 0.0
+
+    return {
+        "sampling_enabled": eff_enabled,
+        "sampling_rate": round(max(0.0, min(1.0, eff_rate)), 4),
+        "alert_threshold": round(max(0.0, min(1.0, eff_thresh)), 4),
+        "total_sampled": total_sampled,
+        "low_score_alerts": low_alerts,
+        "alert_rate_percent": alert_rate,
+        "avg_score": avg_score,
+        "recent_samples": recent_samples[:safe_limit],
+        "recent_alerts": recent_alerts[:safe_limit],
+    }
+
+
+def clear_faithfulness_telemetry() -> None:
+    """Clears in-memory online faithfulness samples and counters (intended for unit test isolation)."""
+    with _FAITHFULNESS_LOCK:
+        _FAITHFULNESS_STATS["total_sampled"] = 0
+        _FAITHFULNESS_STATS["low_score_alerts"] = 0
+        _FAITHFULNESS_STATS["score_sum"] = 0.0
+        _RECENT_FAITHFULNESS_SAMPLES.clear()
+        _RECENT_FAITHFULNESS_ALERTS.clear()
 
 
 # ---------------------------------------------------------------------------
@@ -673,6 +835,9 @@ __all__ = [
     "celery_queue_depth",
     "tool_executions_total",
     "tool_execution_duration_seconds",
+    "rag_faithfulness_samples_total",
+    "rag_faithfulness_score",
+    "rag_faithfulness_low_alerts_total",
     "estimate_token_count",
     "record_llm_tokens",
     "record_llm_cached_tokens",
@@ -687,6 +852,9 @@ __all__ = [
     "record_tool_audit",
     "get_recent_tool_audits",
     "clear_tool_audits",
+    "record_faithfulness_sample",
+    "get_faithfulness_telemetry_snapshot",
+    "clear_faithfulness_telemetry",
     "record_routing_event",
     "record_rewrite_event",
     "record_slot_extraction_event",

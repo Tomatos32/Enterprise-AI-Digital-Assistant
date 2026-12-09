@@ -1,12 +1,16 @@
 """LangGraph StateGraph Workflow Construction & Persistent Checkpointer Integration."""
 
-from typing import Any, Optional
+from typing import Any, Dict, List, Optional
 
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import StateGraph, END
 
 from backend.core.config import settings
 from backend.core.runtime_config import get_runtime_config
+from backend.core.telemetry import (
+    EnterpriseTraceCallbackHandler,
+    get_current_trace_id,
+)
 from backend.graph.checkpointer import get_checkpointer
 from backend.graph.state import AgentState
 from backend.graph.nodes import (
@@ -159,6 +163,62 @@ def build_graph(checkpointer: Optional[BaseCheckpointSaver[Any]] = None):
     compiled_graph = builder.compile(checkpointer=resolved_checkpointer)
 
     return compiled_graph
+
+
+def create_trace_callback_handler(
+    *,
+    trace_id: Optional[str] = None,
+    session_id: Optional[str] = None,
+    thread_id: Optional[str] = None,
+    user_id: Optional[str] = None,
+    user_query: str = "",
+) -> EnterpriseTraceCallbackHandler:
+    """Creates a per-turn EnterpriseTraceCallbackHandler bridging LangGraph events to OTel & Langfuse."""
+    return EnterpriseTraceCallbackHandler(
+        trace_id=trace_id or get_current_trace_id(),
+        session_id=session_id,
+        thread_id=thread_id,
+        user_id=user_id,
+        user_query=user_query,
+    )
+
+
+def build_trace_run_config(
+    thread_id: str,
+    *,
+    trace_id: Optional[str] = None,
+    session_id: Optional[str] = None,
+    user_id: Optional[str] = None,
+    user_query: str = "",
+    callbacks: Optional[List[Any]] = None,
+    metadata: Optional[Dict[str, Any]] = None,
+    attach_handler: bool = True,
+) -> Dict[str, Any]:
+    """Builds LangGraph RunnableConfig with unified trace_id metadata and white-box callback handler."""
+    resolved_trace_id = trace_id or get_current_trace_id()
+    cfg_callbacks: List[Any] = list(callbacks or [])
+    if attach_handler:
+        cfg_callbacks.append(
+            create_trace_callback_handler(
+                trace_id=resolved_trace_id,
+                session_id=session_id,
+                thread_id=thread_id,
+                user_id=user_id,
+                user_query=user_query,
+            )
+        )
+    cfg_meta = dict(metadata or {})
+    cfg_meta["trace_id"] = resolved_trace_id
+    if session_id:
+        cfg_meta["session_id"] = session_id
+    if user_id:
+        cfg_meta["user_id"] = user_id
+
+    return {
+        "configurable": {"thread_id": thread_id},
+        "callbacks": cfg_callbacks,
+        "metadata": cfg_meta,
+    }
 
 
 # Export default graph instance for LangGraph CLI & FastAPI integration

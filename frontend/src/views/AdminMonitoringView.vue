@@ -1078,6 +1078,276 @@
           </div>
         </section>
 
+        <!-- Section 3.6: End-to-End White-Box Tracing & Online Faithfulness Inspection -->
+        <section
+          class="rounded-xl bg-bg-card border border-border-card p-5 sm:p-6 space-y-5"
+          style="background-color: var(--viz-surface); border-color: var(--viz-gridline);"
+        >
+          <div class="flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div class="flex items-center gap-2.5">
+              <div class="w-8 h-8 rounded-lg bg-bg-surface border border-border-subtle text-text-main flex items-center justify-center shrink-0">
+                <Workflow class="w-4 h-4" />
+              </div>
+              <div>
+                <h2 class="text-sm font-semibold text-text-main">全链路追踪与在线忠实度质检</h2>
+                <p class="text-[11px] text-text-muted">
+                  OTel / Langfuse 双栈链路追踪状态、节点重排与缓存摘要及流后异步忠实度低分告警
+                </p>
+              </div>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2 text-xs">
+              <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-bg-surface border border-border-subtle text-text-secondary tabular-nums">
+                <Radio class="w-3.5 h-3.5 text-text-main" />
+                <span>OTel</span>
+                <strong class="text-text-main">{{ otelStatusLabel }}</strong>
+              </span>
+              <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-bg-surface border border-border-subtle text-text-secondary tabular-nums">
+                <Layers class="w-3.5 h-3.5 text-text-main" />
+                <span>Langfuse</span>
+                <strong class="text-text-main">{{ langfuseStatusLabel }}</strong>
+              </span>
+              <span class="px-2.5 py-1 rounded-md bg-bg-surface border border-border-subtle text-text-secondary tabular-nums">
+                抽样率 <strong class="text-text-main">{{ Math.round(Number(telemetryFaithfulness.sampling_rate || 0) * 100) }}%</strong>
+                · 阈值 <strong class="text-text-main">&lt; {{ Number(telemetryFaithfulness.alert_threshold ?? 0.7).toFixed(2) }}</strong>
+              </span>
+            </div>
+          </div>
+
+          <!-- Monochrome Tracing & Faithfulness KPI Tiles -->
+          <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+            <div class="rounded-lg bg-bg-surface border border-border-subtle p-4 space-y-1.5">
+              <div class="flex items-center justify-between text-[11px] text-text-secondary">
+                <span class="font-medium">追踪链路总量</span>
+                <span class="tabular-nums text-text-muted">近 {{ (telemetryTracing.recent_traces || []).length }} 条缓存</span>
+              </div>
+              <div class="text-xl font-semibold tabular-nums text-text-main">
+                {{ formatInteger(telemetryTracing.total_traces) }}
+              </div>
+              <div class="text-[11px] text-text-muted truncate" :title="telemetryTracing.langfuse_host || ''">
+                {{ telemetryTracing.langfuse_host ? `目标端点 ${truncateLabel(telemetryTracing.langfuse_host, 30)}` : '本地脱敏环缓存就绪' }}
+              </div>
+            </div>
+
+            <div class="rounded-lg bg-bg-surface border border-border-subtle p-4 space-y-1.5">
+              <div class="flex items-center justify-between text-[11px] text-text-secondary">
+                <span class="font-medium">在线忠实度抽样</span>
+                <span class="tabular-nums text-text-muted">
+                  {{ telemetryFaithfulness.sampling_enabled ? '流后异步开启' : '抽样已停用' }}
+                </span>
+              </div>
+              <div class="text-xl font-semibold tabular-nums text-text-main">
+                {{ formatInteger(telemetryFaithfulness.total_sampled) }}
+              </div>
+              <div class="text-[11px] text-text-muted tabular-nums">
+                零阻塞首字输出 · 采样率 {{ Math.round(Number(telemetryFaithfulness.sampling_rate || 0) * 100) }}%
+              </div>
+            </div>
+
+            <div class="rounded-lg bg-bg-surface border border-border-subtle p-4 space-y-1.5">
+              <div class="flex items-center justify-between text-[11px] text-text-secondary">
+                <span class="font-medium">平均忠实度得分</span>
+                <span class="tabular-nums text-text-muted">
+                  目标 &ge; {{ Number(telemetryFaithfulness.alert_threshold ?? 0.7).toFixed(2) }}
+                </span>
+              </div>
+              <div class="text-xl font-semibold tabular-nums text-text-main">
+                {{ formattedAvgFaithfulness }}
+              </div>
+              <div class="h-1.5 rounded-full bg-bg-hover overflow-hidden">
+                <div
+                  class="h-full rounded-full transition-[width] duration-300"
+                  :style="{
+                    width: `${avgFaithfulnessPercent}%`,
+                    backgroundColor: 'var(--viz-ink-primary)',
+                  }"
+                ></div>
+              </div>
+            </div>
+
+            <div class="rounded-lg bg-bg-surface border border-border-subtle p-4 space-y-1.5">
+              <div class="flex items-center justify-between text-[11px] text-text-secondary">
+                <span class="font-medium">低分告警次数</span>
+                <ShieldAlert
+                  class="w-3.5 h-3.5"
+                  :class="Number(telemetryFaithfulness.low_score_alerts || 0) > 0 ? 'text-status-danger' : 'text-text-muted'"
+                />
+              </div>
+              <div
+                class="text-xl font-semibold tabular-nums"
+                :class="Number(telemetryFaithfulness.low_score_alerts || 0) > 0 ? 'text-status-danger' : 'text-text-main'"
+              >
+                {{ formatInteger(telemetryFaithfulness.low_score_alerts) }}
+              </div>
+              <div class="text-[11px] text-text-muted tabular-nums">
+                低分告警占比 {{ Number(telemetryFaithfulness.alert_rate_percent || 0).toFixed(1) }}%
+              </div>
+            </div>
+          </div>
+
+          <!-- Desensitized Trace Summaries & Faithfulness Alert Table -->
+          <div class="grid grid-cols-1 xl:grid-cols-2 gap-4">
+            <!-- Recent Desensitized Traces -->
+            <div class="space-y-2.5">
+              <div class="flex items-center justify-between">
+                <h3 class="text-xs font-semibold text-text-main">近期脱敏链路追踪摘要</h3>
+                <span class="text-[11px] text-text-muted tabular-nums">
+                  共 {{ (telemetryTracing.recent_traces || []).length }} 条
+                </span>
+              </div>
+
+              <div class="overflow-x-auto rounded-lg border border-border-subtle">
+                <table class="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr class="bg-bg-surface text-[11px] text-text-secondary border-b border-border-subtle">
+                      <th class="py-2.5 px-3 font-semibold">Trace / 节点</th>
+                      <th class="py-2.5 px-3 font-semibold">意图</th>
+                      <th class="py-2.5 px-3 font-semibold">重排 / 缓存</th>
+                      <th class="py-2.5 px-3 font-semibold">忠实度</th>
+                      <th class="py-2.5 px-3 font-semibold text-right">耗时 (ms)</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-border-subtle">
+                    <tr v-if="!telemetryTracing.recent_traces || telemetryTracing.recent_traces.length === 0">
+                      <td colspan="5" class="py-8 text-center text-text-muted">
+                        暂无近期链路追踪记录
+                      </td>
+                    </tr>
+                    <tr
+                      v-for="tr in (telemetryTracing.recent_traces || []).slice(0, 8)"
+                      :key="tr.trace_id || `${tr.session_id}-${tr.timestamp}`"
+                      class="hover:bg-bg-hover/60 transition-colors duration-150"
+                    >
+                      <td class="py-2.5 px-3 whitespace-nowrap">
+                        <div class="font-mono text-[11px] text-text-main tabular-nums" :title="tr.trace_id">
+                          {{ truncateLabel(tr.trace_id || '—', 14) }}
+                        </div>
+                        <div class="text-[10px] text-text-muted tabular-nums">
+                          {{ formatInteger(tr.node_count) }} 节点 · {{ truncateLabel(tr.session_id || '—', 12) }}
+                        </div>
+                      </td>
+                      <td class="py-2.5 px-3 whitespace-nowrap">
+                        <span class="px-2 py-0.5 rounded-md text-[10px] font-medium border bg-bg-surface border-border-subtle text-text-main">
+                          {{ tr.intent || 'GENERAL' }}
+                        </span>
+                      </td>
+                      <td class="py-2.5 px-3 whitespace-nowrap text-[11px] tabular-nums text-text-secondary">
+                        <span>
+                          {{ tr.top_rerank_score !== null && tr.top_rerank_score !== undefined ? Number(tr.top_rerank_score).toFixed(2) : '—' }}
+                        </span>
+                        <span
+                          v-if="tr.cache_hit"
+                          class="ml-1.5 px-1.5 py-0.5 rounded text-[10px] border bg-bg-card border-border-subtle text-text-main"
+                          :title="`命中缓存 Tokens ${formatInteger(tr.cached_tokens)}`"
+                        >
+                          缓存命中
+                        </span>
+                      </td>
+                      <td class="py-2.5 px-3 whitespace-nowrap">
+                        <span
+                          v-if="tr.faithfulness_score !== null && tr.faithfulness_score !== undefined"
+                          class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-medium border tabular-nums"
+                          :class="
+                            tr.faithfulness_alert
+                              ? 'bg-bg-surface border-status-danger/40 text-status-danger'
+                              : 'bg-bg-surface border-border-subtle text-text-main'
+                          "
+                        >
+                          {{ Number(tr.faithfulness_score).toFixed(2) }}
+                        </span>
+                        <span v-else class="text-[11px] text-text-muted">未抽样</span>
+                      </td>
+                      <td class="py-2.5 px-3 text-right tabular-nums text-text-main whitespace-nowrap">
+                        {{ Number(tr.total_latency_ms || 0).toFixed(1) }}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- Online Faithfulness Sampling & Low-Score Alert Feed -->
+            <div class="space-y-2.5">
+              <div class="flex items-center justify-between gap-2">
+                <h3 class="text-xs font-semibold text-text-main">在线忠实度抽样与低分告警清单</h3>
+                <div class="flex items-center gap-1 text-[11px]">
+                  <button
+                    v-for="tab in faithfulnessFilters"
+                    :key="tab.value"
+                    type="button"
+                    @click="faithfulnessFilter = tab.value"
+                    class="btn-pressable px-2 py-0.5 rounded-md border font-medium cursor-pointer"
+                    :class="
+                      faithfulnessFilter === tab.value
+                        ? 'bg-action-primary text-action-primary-fg border-action-primary'
+                        : 'bg-bg-surface text-text-secondary border-border-subtle hover:text-text-main hover:border-border-card'
+                    "
+                  >
+                    {{ tab.label }}
+                  </button>
+                </div>
+              </div>
+
+              <div class="overflow-x-auto rounded-lg border border-border-subtle">
+                <table class="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr class="bg-bg-surface text-[11px] text-text-secondary border-b border-border-subtle">
+                      <th class="py-2.5 px-3 font-semibold">脱敏提问摘要</th>
+                      <th class="py-2.5 px-3 font-semibold text-right">得分</th>
+                      <th class="py-2.5 px-3 font-semibold">质检结论</th>
+                      <th class="py-2.5 px-3 font-semibold text-right">判定 / 时间</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-border-subtle">
+                    <tr v-if="filteredFaithfulnessSamples.length === 0">
+                      <td colspan="4" class="py-8 text-center text-text-muted">
+                        {{ faithfulnessFilter === 'ALERT' ? '暂无低分告警样本' : '暂无在线忠实度抽样记录' }}
+                      </td>
+                    </tr>
+                    <tr
+                      v-for="sample in filteredFaithfulnessSamples.slice(0, 8)"
+                      :key="sample.sample_id || `${sample.trace_id}-${sample.timestamp}`"
+                      class="hover:bg-bg-hover/60 transition-colors duration-150"
+                    >
+                      <td class="py-2.5 px-3 max-w-[210px] truncate text-text-main" :title="sample.question">
+                        {{ sample.question || '—' }}
+                      </td>
+                      <td
+                        class="py-2.5 px-3 text-right tabular-nums whitespace-nowrap font-semibold"
+                        :class="sample.alert_triggered ? 'text-status-danger' : 'text-text-main'"
+                      >
+                        {{ Number(sample.score ?? 0).toFixed(3) }}
+                      </td>
+                      <td class="py-2.5 px-3 whitespace-nowrap">
+                        <span
+                          class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-medium border bg-bg-surface"
+                          :class="
+                            sample.alert_triggered
+                              ? 'text-status-danger border-status-danger/40'
+                              : 'text-status-success border-border-subtle'
+                          "
+                        >
+                          <ShieldAlert v-if="sample.alert_triggered" class="w-3 h-3 shrink-0" />
+                          <CheckCircle2 v-else class="w-3 h-3 shrink-0" />
+                          <span>{{ sample.alert_triggered ? (sample.alert_tag || '低分告警') : '质检通过' }}</span>
+                        </span>
+                      </td>
+                      <td class="py-2.5 px-3 text-right whitespace-nowrap">
+                        <div class="text-[11px] text-text-secondary">
+                          {{ faithfulnessProvenanceLabel(sample.judge_provenance) }}
+                        </div>
+                        <div class="text-[10px] text-text-muted tabular-nums">
+                          {{ formatIsoTime(sample.timestamp) }}
+                        </div>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+
         <!-- Section 4: Recent Tool Execution Audit Stream -->
         <section class="rounded-xl bg-bg-card border border-border-card p-5 sm:p-6 space-y-4">
           <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -1367,6 +1637,8 @@ import {
   Flame,
   GitBranch,
   BookOpen,
+  Workflow,
+  ShieldAlert,
 } from 'lucide-vue-next';
 import { useAuthStore } from '../stores/authStore';
 import { usePreferencesStore } from '../stores/preferencesStore';
@@ -1394,6 +1666,11 @@ const auditStatusFilters = [
   { value: 'error', label: '仅异常' },
 ];
 
+const faithfulnessFilters = [
+  { value: 'ALL', label: '全部抽样' },
+  { value: 'ALERT', label: '仅告警' },
+];
+
 const pollingIntervalMs = ref(0);
 const isManualRefreshing = ref(false);
 const isSilentRefreshing = ref(false);
@@ -1403,6 +1680,7 @@ const errorMessage = ref('');
 const ttftViewMode = ref('chart');
 const toolsViewMode = ref('chart');
 const auditFilter = ref('ALL');
+const faithfulnessFilter = ref('ALL');
 const hoveredTtftIdx = ref(null);
 const hoveredToolIdx = ref(null);
 
@@ -1521,6 +1799,25 @@ const overview = reactive({
         updated_at: '',
       },
     },
+    tracing: {
+      otel_enabled: false,
+      otel_configured: false,
+      langfuse_enabled: false,
+      langfuse_configured: false,
+      langfuse_host: '',
+      total_traces: 0,
+      recent_traces: [],
+    },
+    faithfulness: {
+      sampling_enabled: false,
+      sampling_rate: 0.25,
+      alert_threshold: 0.7,
+      total_sampled: 0,
+      low_score_alerts: 0,
+      alert_rate_percent: 0,
+      avg_score: null,
+      recent_samples: [],
+    },
   },
   business: {
     chat: {
@@ -1607,6 +1904,55 @@ const cognitiveCatalog = computed(() => telemetry.value.cognitive?.catalog || {
   estimated_tokens: 0,
   updated_at: '',
 });
+const telemetryTracing = computed(() => telemetry.value.tracing || {
+  otel_enabled: false,
+  otel_configured: false,
+  langfuse_enabled: false,
+  langfuse_configured: false,
+  langfuse_host: '',
+  total_traces: 0,
+  recent_traces: [],
+});
+const telemetryFaithfulness = computed(() => telemetry.value.faithfulness || {
+  sampling_enabled: false,
+  sampling_rate: 0.25,
+  alert_threshold: 0.7,
+  total_sampled: 0,
+  low_score_alerts: 0,
+  alert_rate_percent: 0,
+  avg_score: null,
+  recent_samples: [],
+});
+const otelStatusLabel = computed(() => {
+  if (!telemetryTracing.value.otel_enabled) return '未启用';
+  return telemetryTracing.value.otel_configured ? '已配置' : '本地缓冲';
+});
+const langfuseStatusLabel = computed(() => {
+  if (!telemetryTracing.value.langfuse_enabled) return '未启用';
+  return telemetryTracing.value.langfuse_configured ? '已连接' : '离线降级';
+});
+const formattedAvgFaithfulness = computed(() => {
+  const avg = telemetryFaithfulness.value.avg_score;
+  if (avg === null || avg === undefined || Number.isNaN(Number(avg))) return '—';
+  return Number(avg).toFixed(3);
+});
+const avgFaithfulnessPercent = computed(() => {
+  const avg = telemetryFaithfulness.value.avg_score;
+  if (avg === null || avg === undefined || Number.isNaN(Number(avg))) return 0;
+  return Math.min(100, Math.max(0, Number(avg) * 100));
+});
+const filteredFaithfulnessSamples = computed(() => {
+  const samples = telemetryFaithfulness.value.recent_samples || [];
+  if (faithfulnessFilter.value === 'ALERT') {
+    return samples.filter((s) => Boolean(s?.alert_triggered));
+  }
+  return samples;
+});
+const faithfulnessProvenanceLabel = (provenance) => {
+  if (provenance === 'llm') return 'LLM 裁判';
+  if (provenance === 'local_fallback') return '词法兜底';
+  return provenance || '异步评估';
+};
 const resolveRatePercent = (explicitRate, hitCount, totalCount) => {
   const total = Number(totalCount || 0);
   if (total <= 0) return '0.0';
@@ -2004,8 +2350,38 @@ const loadOverview = async (silent = false) => {
         Object.assign(overview.system_health, json.data.system_health);
       }
       if (json.data.telemetry) {
-        const { cognitive: incomingCognitive, ...restTelemetry } = json.data.telemetry;
+        const {
+          cognitive: incomingCognitive,
+          tracing: incomingTracing,
+          faithfulness: incomingFaithfulness,
+          ...restTelemetry
+        } = json.data.telemetry;
         Object.assign(overview.telemetry, restTelemetry);
+        if (incomingTracing && typeof incomingTracing === 'object') {
+          Object.assign(overview.telemetry.tracing, {
+            otel_enabled: false,
+            otel_configured: false,
+            langfuse_enabled: false,
+            langfuse_configured: false,
+            langfuse_host: '',
+            total_traces: 0,
+            recent_traces: [],
+            ...incomingTracing,
+          });
+        }
+        if (incomingFaithfulness && typeof incomingFaithfulness === 'object') {
+          Object.assign(overview.telemetry.faithfulness, {
+            sampling_enabled: false,
+            sampling_rate: 0.25,
+            alert_threshold: 0.7,
+            total_sampled: 0,
+            low_score_alerts: 0,
+            alert_rate_percent: 0,
+            avg_score: null,
+            recent_samples: [],
+            ...incomingFaithfulness,
+          });
+        }
         if (incomingCognitive && typeof incomingCognitive === 'object') {
           if (incomingCognitive.routing) {
             Object.assign(overview.telemetry.cognitive.routing, incomingCognitive.routing);

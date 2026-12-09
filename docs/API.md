@@ -290,16 +290,16 @@
   }
   ```
 
-- **最终生成完成事件 (Event: `done`)**
+- **最终生成完成事件 (Event: `complete` / `done`)**
+  > `Issue-0077` 起服务端主管道在持久化助手消息后下发 `"type": "complete"`（含可选 `"message_id": "db_msg_<id>" | null` 供前端反馈按钮绑定）；员工侧 WebSocket 严禁下发 `trace_id`、`faithfulness_score` 或任何内部节点调试信息。
   ```json
   {
-    "event": "done",
-    "session_id": "8f8b340a-24ad-47cc-980b-1934ba70a599",
-    "summary": {
-      "prompt_tokens": 1540,
-      "completion_tokens": 420,
-      "cost_usd": 0.000483
-    }
+    "type": "complete",
+    "thread_id": "ws_thread_c1",
+    "session_id": "s_ws_c1",
+    "final_answer": "根据《采购与供应链合规 SOP》，单笔采购超过 5,000 元需提交主管审批。",
+    "current_step": "completed",
+    "message_id": "db_msg_1024"
   }
   ```
 
@@ -703,7 +703,7 @@
 
 #### 2.9.1 获取系统遥测、工具审计与 P0~P4 SLA 监控全景
 - **接口路径**：`GET /admin/monitoring/overview`
-- **功能描述**：聚合实时组件健康探针（关系型数据库、Redis、Qdrant 向量库、当前活跃大模型引擎）、Prometheus 运行态指标（活跃 WebSocket 连接、Celery 队列深度、按模型拆分的输入/输出/Prefix Cache 命中 `cached_tokens` 与 `prefix_cache_hit_rate_percent`、Redis `SemanticPromptCache` 命中率及叠加 `prefix_cache_rate_percent`、非累积 5 档 TTFT 首字延迟分桶）、`ToolRegistry` 工具调用统计与近期脱敏审计流水、认知链路遥测 `telemetry.cognitive`（路由意图/层级分布与决策样本、多轮改写模式/融合单次调用率 `unified_pass_count`/`unified_pass_rate_percent`/LLM 命中与回退率 `llm_hit_rate_percent`/`fallback_rate_percent` 及脱敏前后对照样本、语义抽槽完整率与多轮补槽计数、HyDE 假设文档增强调用/融合单次命中/缓存命中/领域分布与脱敏样本，以及动态知识库目录状态 `catalog`，样本文本对 `sk-*`/`Bearer *` 凭据脱敏并截断至 `<= 160` 字符），以及数据库会话/消息、审批闭环率与 P0~P4 企业服务工单 SLA 履约全景。
+- **功能描述**：聚合实时组件健康探针（关系型数据库、Redis、Qdrant 向量库、当前活跃大模型引擎）、Prometheus 运行态指标（活跃 WebSocket 连接、Celery 队列深度、按模型拆分的输入/输出/Prefix Cache 命中 `cached_tokens` 与 `prefix_cache_hit_rate_percent`、Redis `SemanticPromptCache` 命中率及叠加 `prefix_cache_rate_percent`、非累积 5 档 TTFT 首字延迟分桶）、`ToolRegistry` 工具调用统计与近期脱敏审计流水、认知链路遥测 `telemetry.cognitive`（路由意图/层级分布与决策样本、多轮改写模式/融合单次调用率 `unified_pass_count`/`unified_pass_rate_percent`/LLM 命中与回退率 `llm_hit_rate_percent`/`fallback_rate_percent` 及脱敏前后对照样本、语义抽槽完整率与多轮补槽计数、HyDE 假设文档增强调用/融合单次命中/缓存命中/领域分布与脱敏样本，以及动态知识库目录状态 `catalog`，样本文本对 `sk-*`/`Bearer *` 凭据脱敏并截断至 `<= 160` 字符）、全链路白盒追踪摘要 `telemetry.tracing`（OTel/Langfuse 启用与配置状态、脱敏 `langfuse_host`、追踪总量及近期脱敏轮次摘要）与流后异步在线忠实度质检摘要 `telemetry.faithfulness`（抽样率、低分告警阈值 `< 0.7`、抽样总次数、低分告警次数与告警率、平均得分及近期脱敏样本/告警流水，严禁返回任何明文 `LANGFUSE_SECRET_KEY`），以及数据库会话/消息、审批闭环率与 P0~P4 企业服务工单 SLA 履约全景。
 - **请求 Query 参数**:
   - `audit_limit`: 整数（1~100，默认 `20`），控制返回的近期工具调用安全审计流水与认知决策/改写样本条数
   - `ticket_limit`: 整数（1~100，默认 `20`），控制返回的近期企业服务工单台账条数
@@ -826,6 +826,40 @@
             "estimated_tokens": 280,
             "updated_at": "2026-12-01T10:44:45+00:00"
           }
+        },
+        "tracing": {
+          "otel_enabled": true,
+          "otel_configured": false,
+          "langfuse_enabled": true,
+          "langfuse_configured": false,
+          "langfuse_host": "http://localhost:3000",
+          "total_traces": 0,
+          "recent_traces": [
+            {
+              "trace_id": "tr_9a8b7c6d5e4f",
+              "session_id": "sess_a1b2c3d4",
+              "intent": "retrieve",
+              "total_latency_ms": 412.5,
+              "top_rerank_score": 0.912,
+              "cached_tokens": 512,
+              "cache_hit": true,
+              "node_count": 3,
+              "faithfulness_score": 0.92,
+              "faithfulness_alert": false,
+              "timestamp": "2026-12-07T10:00:00+00:00"
+            }
+          ]
+        },
+        "faithfulness": {
+          "sampling_enabled": true,
+          "sampling_rate": 0.25,
+          "alert_threshold": 0.7,
+          "total_sampled": 0,
+          "low_score_alerts": 0,
+          "alert_rate_percent": 0.0,
+          "avg_score": 0.0,
+          "recent_samples": [],
+          "recent_alerts": []
         }
       },
       "business": {
@@ -989,6 +1023,145 @@
     "previous_status": "PENDING_APPROVAL",
     "current_status": "APPROVED",
     "data": { "...": "更新后的完整 TicketItem（含最新 workflow_logs 与 allowed_actions）" }
+  }
+  ```
+
+---
+
+### 2.11 用户反馈与点踩上下文快照 (Human Feedback)
+
+#### 2.11.1 提交对话消息点赞或点踩反馈
+- **接口路径**：`POST /chat/feedback`（完整路径：`POST /api/v1/chat/feedback`）
+- **功能描述**：采集用户对 AI 回复的点赞（`score=1`）或点踩（`score=-1`）及可选纠正建议（`user_correction`）。服务端依次从内存 `TurnTraceSnapshot` 环形缓冲、MySQL `ChatMessage`/`ChatSession` ORM 与 `graph.aget_state()` 自动关联 `session_id` 并补全缺失的 `prompt`、`llm_output`、`contexts`、`sources`、`rerank_scores`、`trace_id`、`faithfulness_score`、`alert_tags` 与 `intent`，对 `user_correction` 与 `context_snapshot` 执行 PII/密钥脱敏后写入 `feedback_records` 表，并异步/安全上送评分至 Langfuse（未配置时静默跳过）。点踩记录（`score=-1`）可通过 `benchmark/export_badcases.py` 导出为脱敏评测数据集以闭环回归。
+- **请求 Body (JSON)**:
+  ```json
+  {
+    "thread_id": "sess_a1b2c3d4",
+    "message_id": "db_msg_1024",
+    "score": -1,
+    "user_correction": "出差备用机借用期限应为 14 天而非 7 天。",
+    "context_snapshot": {
+      "session_id": "sess_a1b2c3d4",
+      "prompt": "出差临时借用备用机期限是多久？"
+    }
+  }
+  ```
+  - `score` 仅接受 `1`（有帮助）或 `-1`（不准确），其余值返回 HTTP `400`。
+- **响应 Data**:
+  ```json
+  {
+    "id": 42,
+    "status": "success",
+    "message": "Feedback successfully recorded for model alignment.",
+    "session_id": "sess_a1b2c3d4",
+    "trace_id": "tr_9a8b7c6d5e4f"
+  }
+  ```
+
+---
+
+### 2.12 系统健康与集成探针 (Health & Integration Probes)
+
+#### 2.12.1 核心基础设施存活与就绪探针
+- **接口路径**：`GET /health`（完整路径：`GET /api/v1/health`）
+- **功能描述**：并发探测 MySQL（`check_mysql_health`）、Redis（`check_redis_health`）、Qdrant（`acheck_qdrant_health`）与 Celery Worker（`celery_app.control.inspect().ping()`）的真实连通性与延迟，受 `settings.HEALTH_PROBE_TIMEOUT`（默认 `2.0s`）超时保护。当 Redis 离线时自动对 `celery_worker` 执行快速短路（`status="DOWN"`, `latency_ms=0.0`, `workers=0`）。保留向后兼容的 `status`、`version` 与 `services` 字段，并补充 `checks` 详细延迟字典。
+- **响应 Data**:
+  ```json
+  {
+    "status": "HEALTHY",
+    "version": "1.0.0",
+    "services": {
+      "mysql": "UP",
+      "redis": "UP",
+      "qdrant": "UP",
+      "celery_worker": "UP"
+    },
+    "checks": {
+      "mysql": { "status": "UP", "latency_ms": 3.99 },
+      "redis": { "status": "UP", "latency_ms": 1.42 },
+      "qdrant": { "status": "UP", "latency_ms": 0.57 },
+      "celery_worker": {
+        "status": "UP",
+        "latency_ms": 42.15,
+        "workers": 1,
+        "message": "1 worker(s) responded"
+      }
+    }
+  }
+  ```
+
+#### 2.12.2 外部企业集成与核心依赖动态探针
+- **接口路径**：`GET /health/integrations`（完整路径：`GET /api/v1/health/integrations`）
+- **功能描述**：并发探测外部企业集成矩阵（`hr`、`erp`、`oa`、`wecom`、`dify`）与核心运行时依赖（`dependencies`：`mysql`、`redis`、`qdrant`、`celery_worker`、`langfuse`）。
+  - **Mock 适配器真实数据库探针**：当 `USE_MOCK_SYSTEMS=true` 时，`MockHRAdapter` / `MockERPAdapter` / `MockOAAdapter` 通过 `asyncio.to_thread(self.ping_sync)` 对本地 MySQL 执行真实 `SELECT 1` 探活并记录实际 `latency_ms`，数据库不可达时如实返回 `"DOWN"`（彻底消除硬编码 `"UP"` 与假延迟）。
+  - **WeCom / Dify 真实连通性与未配置语义**：未配置 `WECOM_WEBHOOK_URL` 或 `DIFY_API_BASE` / `DIFY_API_KEY` 时返回 `"status": "NOT_CONFIGURED"` 与 `"latency_ms": 0.0`；已配置时通过异步连接池发起真实 HTTP 探针（Dify `/parameters` 返回 `401`/`403` 判定为 `"DEGRADED"`，`< 500` 为 `"UP"`，`>= 500` 或网络异常为 `"DOWN"`）。
+  - **动态状态聚合**：`overall_status` 按所有子项真实状态动态聚合（任意子项为 `"DOWN"` 或 `"DEGRADED"` 时返回 `"DEGRADED"`，否则 `"HEALTHY"`）。
+  - **Langfuse 依赖探测**：`dependencies.langfuse` 真实探测 `{LANGFUSE_HOST}/api/public/health`；未启用或未配置主机/密钥且不可达时返回 `"NOT_CONFIGURED"`。
+- **响应 Data**:
+  ```json
+  {
+    "overall_status": "HEALTHY",
+    "use_mock_systems": true,
+    "integrations": {
+      "hr": {
+        "service_name": "HR",
+        "adapter_type": "MOCK",
+        "status": "UP",
+        "latency_ms": 4.21,
+        "endpoint": "mysql://enterprise_ai/users (SELECT 1)",
+        "message": "Mock HR database connection healthy"
+      },
+      "erp": {
+        "service_name": "ERP",
+        "adapter_type": "MOCK",
+        "status": "UP",
+        "latency_ms": 3.85,
+        "endpoint": "mysql://enterprise_ai/inventories (SELECT 1)",
+        "message": "Mock ERP database connection healthy"
+      },
+      "oa": {
+        "service_name": "OA",
+        "adapter_type": "MOCK",
+        "status": "UP",
+        "latency_ms": 4.10,
+        "endpoint": "mysql://enterprise_ai/tickets (SELECT 1)",
+        "message": "Mock OA database connection healthy"
+      },
+      "wecom": {
+        "service_name": "WeCom",
+        "adapter_type": "MOCK",
+        "status": "NOT_CONFIGURED",
+        "latency_ms": 0.0,
+        "endpoint": null,
+        "message": "WeCom webhook URL not configured"
+      },
+      "dify": {
+        "service_name": "Dify",
+        "adapter_type": "MOCK",
+        "status": "NOT_CONFIGURED",
+        "latency_ms": 0.0,
+        "endpoint": null,
+        "message": "Dify API base URL or API key not configured"
+      }
+    },
+    "dependencies": {
+      "mysql": { "status": "UP", "latency_ms": 3.95 },
+      "redis": { "status": "UP", "latency_ms": 1.38 },
+      "qdrant": { "status": "UP", "latency_ms": 0.62 },
+      "celery_worker": {
+        "status": "UP",
+        "latency_ms": 38.40,
+        "workers": 1,
+        "message": "1 worker(s) responded"
+      },
+      "langfuse": {
+        "status": "NOT_CONFIGURED",
+        "latency_ms": 0.0,
+        "endpoint": "http://localhost:3000/api/public/health",
+        "configured_keys": false,
+        "message": "Langfuse API keys not configured and host unreachable"
+      }
+    }
   }
   ```
 

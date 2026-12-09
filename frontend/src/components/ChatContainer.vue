@@ -48,10 +48,11 @@
         :class="preferencesStore.chatDensity === 'compact' ? 'space-y-3' : 'space-y-5'"
       >
         <MessageItem
-          v-for="msg in messages"
+          v-for="(msg, idx) in messages"
           :key="msg.id"
           :message="msg"
           @approvalAction="submitApprovalAction"
+          @feedback="(targetMsg, payload) => handleMessageFeedback(targetMsg, payload, idx)"
         />
       </div>
     </main>
@@ -117,6 +118,7 @@ const {
   sendMessage,
   abortChat,
   submitApprovalAction,
+  submitMessageFeedback,
 } = useChatStream();
 
 const chatBox = ref(null);
@@ -246,5 +248,33 @@ const handleSend = async (payload) => {
 
 const sendSamplePrompt = (promptText) => {
   handleSend(promptText);
+};
+
+const findPrecedingUserPrompt = (targetMsg, msgIndex) => {
+  const list = messages.value || [];
+  let idx =
+    typeof msgIndex === 'number' && msgIndex >= 0
+      ? msgIndex
+      : list.findIndex((m) => m === targetMsg || (targetMsg?.id && m.id === targetMsg.id));
+  if (idx < 0) idx = list.length - 1;
+  for (let i = idx - 1; i >= 0; i -= 1) {
+    const candidate = list[i];
+    if (candidate && (candidate.role === 'user' || candidate.sender === 'user') && candidate.content) {
+      return String(candidate.content);
+    }
+  }
+  return '';
+};
+
+const handleMessageFeedback = async (targetMsg, payload = {}, msgIndex = -1) => {
+  if (!targetMsg) return;
+  const prompt = findPrecedingUserPrompt(targetMsg, msgIndex);
+  const sessionId = chatStore.activeSessionId || currentThreadId.value || '';
+  await submitMessageFeedback(targetMsg, {
+    score: payload.score,
+    userCorrection: payload.userCorrection ?? null,
+    sessionId,
+    prompt,
+  });
 };
 </script>

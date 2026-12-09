@@ -123,11 +123,13 @@ class SQLAlchemyCheckpointSaver(BaseCheckpointSaver[str]):
     def _session_ctx(self) -> Iterator[Session]:
         session = db_session.SessionLocal()
         bind = session.get_bind()
-        pool_lock: ContextManager[Any] = get_static_pool_lock(bind) or nullcontext()
-        with self._lock:
-            with pool_lock:
-                try:
-                    if bind is not None and getattr(getattr(bind, "dialect", None), "name", "") == "sqlite":
+        static_lock = get_static_pool_lock(bind)
+        pool_lock: ContextManager[Any] = static_lock if static_lock is not None else nullcontext()
+        # Only serialize DB I/O when backed by SQLite StaticPool; MySQL QueuePool uses independent connections.
+        with pool_lock:
+            try:
+                if bind is not None and getattr(getattr(bind, "dialect", None), "name", "") == "sqlite":
+                    with self._lock:
                         if not sa_inspect(bind).has_table(LangGraphCheckpoint.__tablename__):
                             Base.metadata.create_all(
                                 bind=bind,
@@ -138,9 +140,9 @@ class SQLAlchemyCheckpointSaver(BaseCheckpointSaver[str]):
                                 ],
                                 checkfirst=True,
                             )
-                    yield session
-                finally:
-                    session.close()
+                yield session
+            finally:
+                session.close()
 
     def _load_blobs_locked(
         self,
@@ -328,8 +330,9 @@ class SQLAlchemyCheckpointSaver(BaseCheckpointSaver[str]):
         meta_type, meta_bytes = self.serde.dumps_typed(get_checkpoint_metadata(config, metadata))
         combined_type = _encode_type_pair(ckpt_type, meta_type)
 
-        with self._session_ctx() as session:
+        with self._lock:
             self._dirty_cache_scopes.add((thread_id, checkpoint_ns))
+        with self._session_ctx() as session:
             try:
                 for ch, ver in new_versions.items():
                     ch_str = str(ch)
@@ -416,8 +419,9 @@ class SQLAlchemyCheckpointSaver(BaseCheckpointSaver[str]):
         checkpoint_ns = str(config["configurable"].get("checkpoint_ns", ""))
         checkpoint_id = str(config["configurable"]["checkpoint_id"])
 
-        with self._session_ctx() as session:
+        with self._lock:
             self._dirty_cache_scopes.add((thread_id, checkpoint_ns))
+        with self._session_ctx() as session:
             try:
                 existing_rows = (
                     session.query(LangGraphCheckpointWrite)
@@ -463,8 +467,9 @@ class SQLAlchemyCheckpointSaver(BaseCheckpointSaver[str]):
 
     def delete_thread(self, thread_id: str) -> None:
         tid = str(thread_id)
-        with self._session_ctx() as session:
+        with self._lock:
             self._dirty_cache_scopes.add((tid, ""))
+        with self._session_ctx() as session:
             try:
                 ns_rows = (
                     session.query(LangGraphCheckpoint.checkpoint_ns)
@@ -472,8 +477,9 @@ class SQLAlchemyCheckpointSaver(BaseCheckpointSaver[str]):
                     .distinct()
                     .all()
                 )
-                for (ns_val,) in ns_rows:
-                    self._dirty_cache_scopes.add((tid, str(ns_val or "")))
+                with self._lock:
+                    for (ns_val,) in ns_rows:
+                        self._dirty_cache_scopes.add((tid, str(ns_val or "")))
                 session.query(LangGraphCheckpointWrite).filter(
                     LangGraphCheckpointWrite.thread_id == tid
                 ).delete(synchronize_session=False)

@@ -1,10 +1,14 @@
 """Mock Implementation for Enterprise System Adapters."""
 
+import asyncio
 import random
 import sys
+import time
 from datetime import datetime
 from typing import Optional, Dict, Any, List
 import uuid
+
+from sqlalchemy import text
 
 from backend.adapters.base import (
     BaseHRAdapter,
@@ -37,6 +41,33 @@ def _resolve_session_factory() -> Any:
     if local_cls is not None and local_cls is not _ORIGINAL_SESSION_LOCAL:
         return local_cls
     return db_session.SessionLocal
+
+
+def _probe_mock_db_health(service_name: str, endpoint: str) -> AdapterHealthStatus:
+    """Probes underlying database connectivity with SELECT 1 and records real latency_ms."""
+    start_time = time.perf_counter()
+    try:
+        with db_session.session_scope(_resolve_session_factory()) as db:
+            db.execute(text("SELECT 1"))
+        latency_ms = round((time.perf_counter() - start_time) * 1000.0, 2)
+        return AdapterHealthStatus(
+            service_name=service_name,
+            adapter_type="MOCK",
+            status="UP",
+            latency_ms=latency_ms,
+            endpoint=endpoint,
+            message=f"Mock {service_name} DB probe OK (SELECT 1)",
+        )
+    except Exception as exc:
+        latency_ms = round((time.perf_counter() - start_time) * 1000.0, 2)
+        return AdapterHealthStatus(
+            service_name=service_name,
+            adapter_type="MOCK",
+            status="DOWN",
+            latency_ms=latency_ms,
+            endpoint=endpoint,
+            message=f"Mock {service_name} DB probe failed: {exc}",
+        )
 
 # In-memory fallbacks
 MOCK_EMPLOYEES_DATA: List[Dict[str, Any]] = [
@@ -194,17 +225,10 @@ class MockHRAdapter(BaseHRAdapter):
             return {"status": "SUCCESS", "count": len(MOCK_EMPLOYEES_DATA), "data": MOCK_EMPLOYEES_DATA}
 
     async def ping(self) -> AdapterHealthStatus:
-        return self.ping_sync()
+        return await asyncio.to_thread(self.ping_sync)
 
     def ping_sync(self) -> AdapterHealthStatus:
-        return AdapterHealthStatus(
-            service_name="HR",
-            adapter_type="MOCK",
-            status="UP",
-            latency_ms=0.5,
-            endpoint="local://mock/hr",
-            message="Mock HR system running locally"
-        )
+        return _probe_mock_db_health("HR", "local://mock/hr")
 
 
 class MockERPAdapter(BaseERPAdapter):
@@ -382,17 +406,10 @@ class MockERPAdapter(BaseERPAdapter):
         }
 
     async def ping(self) -> AdapterHealthStatus:
-        return self.ping_sync()
+        return await asyncio.to_thread(self.ping_sync)
 
     def ping_sync(self) -> AdapterHealthStatus:
-        return AdapterHealthStatus(
-            service_name="ERP",
-            adapter_type="MOCK",
-            status="UP",
-            latency_ms=0.6,
-            endpoint="local://mock/erp",
-            message="Mock ERP system running locally"
-        )
+        return _probe_mock_db_health("ERP", "local://mock/erp")
 
 
 class MockOAAdapter(BaseOAAdapter):
@@ -553,14 +570,7 @@ class MockOAAdapter(BaseOAAdapter):
         }
 
     async def ping(self) -> AdapterHealthStatus:
-        return self.ping_sync()
+        return await asyncio.to_thread(self.ping_sync)
 
     def ping_sync(self) -> AdapterHealthStatus:
-        return AdapterHealthStatus(
-            service_name="OA",
-            adapter_type="MOCK",
-            status="UP",
-            latency_ms=0.4,
-            endpoint="local://mock/oa",
-            message="Mock OA system running locally"
-        )
+        return _probe_mock_db_health("OA", "local://mock/oa")

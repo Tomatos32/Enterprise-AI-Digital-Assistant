@@ -11,7 +11,7 @@
           "Health"
         ],
         "summary": "Health Check",
-        "description": "Liveness and Readiness probe endpoint inspecting MySQL, Redis, Qdrant connectivity.",
+        "description": "Liveness and Readiness probe endpoint inspecting MySQL, Redis, Qdrant, and Celery worker connectivity.",
         "operationId": "health_check_api_v1_health_get",
         "responses": {
           "200": {
@@ -31,7 +31,7 @@
           "Health"
         ],
         "summary": "Health Integrations Check",
-        "description": "Dynamic Integration Probe inspecting connectivity and latency of external enterprise systems\n(HR OpenAPI, ERP MM/OData, OA/Jira, WeCom Webhook, Dify Workflows).",
+        "description": "Dynamic Integration Probe inspecting connectivity and latency of external enterprise systems\n(HR OpenAPI, ERP MM/OData, OA/Jira, WeCom Webhook, Dify Workflows) and core dependencies.",
         "operationId": "health_integrations_check_api_v1_health_integrations_get",
         "responses": {
           "200": {
@@ -2537,7 +2537,7 @@
           "Human Feedback & DPO"
         ],
         "summary": "Submit Feedback",
-        "description": "Submits user feedback (like/dislike & correction) into the database for DPO alignment.",
+        "description": "Submits user feedback (like/dislike & correction) with auto-enriched, redacted snapshots.",
         "operationId": "submit_feedback_api_v1_chat_feedback_post",
         "requestBody": {
           "content": {
@@ -3372,6 +3372,28 @@
           "message": {
             "type": "string",
             "title": "Message"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "trace_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trace Id"
           }
         },
         "type": "object",
