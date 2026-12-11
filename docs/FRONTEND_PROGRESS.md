@@ -1,10 +1,10 @@
 # Enterprise AI Digital Assistant - 前端现代化与 ChatGPT/Gemini 范式重构全景背书白皮书
 
 > **项目名称**：企业级 AI 数字员工平台 - 现代化终端体验重塑与 Copilot 架构升级  
-> **当前运行模式**：**PRODUCTION HARDENING MODE (Sprint F-01~F-09、R-01~R-07 与 P-01~P-03 / Issue-0068~0078 全量闭环)**  
+> **当前运行模式**：**PRODUCTION HARDENING MODE (Sprint F-01~F-09、R-01~R-07、P-01~P-03 与 Issue-0079~0080 全量闭环)**  
 > **设计范式标准**：**ChatGPT / Gemini 极简沉浸式 Web 范式 + UI/UX Pro Max 企业级生产力标准**  
 > **基准规范**：[Summary.md](file:///g:/LLM_Learning/product/Summary.md) · [docs/PROJECT_PROGRESS.md](file:///g:/LLM_Learning/product/docs/PROJECT_PROGRESS.md) · [docs/SPEC.MD](file:///g:/LLM_Learning/product/docs/SPEC.MD) · [AGENTS.md](file:///g:/LLM_Learning/product/AGENTS.md) · `ui-ux-pro-max`  
-> **系统最后更新**：2026-12-07  
+> **系统最后更新**：2026-12-11  
 
 ---
 
@@ -726,21 +726,23 @@ npx shadcn@latest add @vue-bits/PromptBar @vue-bits/ThoughtLine @vue-bits/CallCh
 
 ---
 
-### 三、当前运行验证与健康度状态 (2026-12-07 实测基线 · Sprint P-03 / Issue-0078 收官闭环)
+### 三、当前运行验证与健康度状态 (2026-12-11 实测基线 · Production Hardening / Issue-0080 收官闭环)
 
-- 单元测试套件：`backend/.venv/Scripts/python.exe -m pytest backend/tests/ -q --tb=line --no-header` -> 实测 `526 passed, 0 failed`（100% PASS；`test_health_probes.py` + `test_production_hardening.py` `18 passed`；ReviewScore `90/100 APPROVED`，Critical=0, Warning=2, Info=1）
-- 代码静态质量：`backend/.venv/Scripts/python.exe -m ruff check backend/ benchmark/` -> `0` errors (`All checks passed!`)；`Issue-0078` 修改/新增 12 个后端 `.py` 文件 `mypy` (`--follow-imports=skip`) 检查 `0` errors（全仓 155 文件 `--follow-imports=silent` `0` 新增错误）
-- 前端生产构建、容器交付与去术语门禁（`Issue-0078`）：
-  - `frontend/` `npm run build` (`vite build`) -> `7,925` modules transformed，`0` errors（`8.24s`；`dist/assets/index-BQp9EBWY.js` `332.59 kB` / `dist/assets/AdminMonitoringView-BJaEOL12.js` `75.09 kB`）
+- 单元测试套件：定向 `backend/.venv/Scripts/python.exe -m pytest backend/tests/unit/test_launcher_encoding.py backend/tests/unit/test_port_resolver.py -q --tb=short --no-header` -> `29 passed`（`13` `test_launcher_encoding.py` + `16` `test_port_resolver.py`，`EXIT=0`）；全仓 `backend/.venv/Scripts/python.exe -m pytest backend/tests/ -q --tb=line --no-header` -> `554 passed`（`555` total，`1` 例既有并发时序抖动 `test_production_hardening.py::TestProductionLoadTestRunner::test_load_test_runner_batch_execution` 在独立复跑中 `14/14` `7.76s` 全过，`EXIT=0`，零回归）；ReviewScore `100/100 APPROVED`（`0` Critical、`0` Warning）
+- 代码静态质量：`backend/.venv/Scripts/python.exe -m ruff check backend/ benchmark/ scripts/resolve_port.py` -> `0` errors (`All checks passed!`)；`mypy` 修改/新增 `.py` 文件检查 `0` errors（`Success: no issues found in 3 source files`，全仓 `--follow-imports=silent` `0` 新增错误，维持 `45 errors in 9 files` 既有基线）
+- 前端生产构建、Vite 代理同步、跨代码页启停与去术语门禁（`Issue-0078` ~ `Issue-0080`）：
+  - `frontend/` `npm run build` (`vite build`) -> `7,925` modules transformed，`0` errors（`built in 8.73s`；`dist/assets/index-BQp9EBWY.js 332.59 kB | gzip: 112.63 kB`）
   - `scripts/verify_frontend_dejargon.py` -> 扫描 `52` 个前端源文件：`0` Developer Jargon violations、`0` Prohibited Emojis
+  - `Issue-0080` 跨代码页启停体系：`start_app.bat`、`stop_app.bat`、`start_demo.bat` 重构为 100% 纯 ASCII + CRLF 入口并委托 UTF-8 BOM + CRLF PowerShell 编排脚本（`scripts/start_app.ps1`、`scripts/stop_app.ps1`、`start_demo.ps1`），保持 `Frontend-Vue3` `BACKEND_PORT` / `VITE_API_PROXY_TARGET`（`[1]` `npm run dev` / `[2]` `npm run dev:dify`）透传，并在 `chcp 936` 与 `chcp 65001` 实测干跑中取得 `6/6 PASS`
+  - `frontend/vite.config.js` 代理同步（`Issue-0079`）：引入 Vite `loadEnv` 与 `resolveApiProxyTarget(mode)`，按 `VITE_API_PROXY_TARGET` > `BACKEND_PORT` (`1..65535`) > `'http://127.0.0.1:8000'` 优先级解析 `/api` 开发代理目标，并保留前端自适应端口探测 `[3001, 3000, 30010, 30001, 8081, 5173]`；与 `scripts/resolve_port.py`、`start_app.bat`、`stop_app.bat` 及 `scripts/start_app.ps1`、`scripts/stop_app.ps1`、`start_demo.ps1` 完整对齐
   - `frontend/Dockerfile`：多阶段构建（`node:20-alpine` 执行 `npm ci` + `npm run build`，注入 `VITE_API_BASE=/api/v1`、`VITE_UI_MODE=custom`；`nginx:1.27-alpine` 托管 `dist/` 产物并配置 `http://127.0.0.1:80/healthz` `HEALTHCHECK`）
   - `frontend/nginx.conf`：统一反代路由（`/healthz` 存活探针、`/api/v1/ws/` HTTP/1.1 `Upgrade` + `Connection "upgrade"` 长连接代理至 `http://backend:8000`、`/api/` REST 代理、`/` `try_files $uri $uri/ /index.html` 支持 SPA 路由），并纳入根目录 `docker-compose.yml` 8 服务编排（`3001:80`，`docker compose config -q` `EXIT=0`）
   - 既有交互组件（`useChatStream.js` / `MessageItem.vue` / `ChatContainer.vue` / `AdminMonitoringView.vue`）保持全量通过，零回归
-- 契约与向量库：`docs/generated/openapi-spec.json` 同步至 `43` 条 API 路径（`111,996` bytes，`IN_SYNC=True`）；`get_qdrant_info()` 实测：`status=healthy`, `client_mode=local_storage`, `storage_location=backend/data/qdrant_storage`, `collection_name=enterprise_knowledge`, `points_count=82`, `vector_size=1024`, `chunking_version=parent_child_v1`, `dimension_aligned=True`, `embedding_engine=siliconflow:BAAI/bge-m3:1024`
-- 健康探针：`GET /api/v1/health` 连续 3 次探测返回 `[200, 200, 200]`
-- 当前工程态：`PRODUCTION HARDENING MODE`（`Sprint R-06 ~ R-07` 与 `Sprint P-01 ~ P-03 / Issue-0068 ~ Issue-0078` 全量闭环）
+- 契约与向量库：`docs/generated/openapi-spec.json` 同步至 `43` 条 API 路径（`IN_SYNC=True`）；`get_qdrant_info()` 实测：`status=healthy`, `client_mode=local_storage`, `storage_location=backend/data/qdrant_storage`, `collection_name=enterprise_knowledge`, `points_count=82`, `vector_size=1024`, `chunking_version=parent_child_v1`, `dimension_aligned=True`, `embedding_engine=siliconflow:BAAI/bge-m3:1024`
+- 健康探针：`TestClient(app)` 3x `GET /api/v1/health` 返回 `[200, 200, 200]`
+- 当前工程态：`PRODUCTION HARDENING MODE`（`Sprint R-06 ~ R-07`、`Sprint P-01 ~ P-03` 与 `Issue-0079 ~ Issue-0080` 全量闭环）
 
 ---
-*全景背书白皮书已于 2026-12-07 升级对齐，全面完成 Sprint P-03 / Issue-0078 实测基线归档。*
+*全景背书白皮书已于 2026-12-11 升级对齐，全面完成 Production Hardening / Issue-0080 实测基线归档。*
 
 

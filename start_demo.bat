@@ -1,5 +1,11 @@
 @echo off
-setlocal
+setlocal EnableExtensions
 cd /d "%~dp0"
-powershell.exe -NoProfile -File "%~dp0start_demo.ps1" %*
-if %errorlevel% neq 0 pause
+set "PS_SCRIPT=%~dp0start_demo.ps1"
+if not exist "%PS_SCRIPT%" goto MISSING_SCRIPT
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%PS_SCRIPT%" %*
+exit /b %errorlevel%
+
+:MISSING_SCRIPT
+echo [ERROR] Demo launcher script not found: "%PS_SCRIPT%"
+exit /b 1
