@@ -49,6 +49,7 @@ class RewrittenQuery:
     unified_pass: bool = False
     llm_fallback_triggered: bool = False
     short_query_bypass: bool = False
+    topic_drift_detected: bool = False
 
 
 # Weighted multi-domain keyword taxonomy covering all 6 enterprise policy domains.
@@ -905,6 +906,206 @@ _ANAPHORA_CUE_RE = re.compile(
 )
 _CONDITIONAL_FRAMING_RE = re.compile(r"(?:如果|假设|假如|万一|要是|倘若)")
 
+_HYPOTHETICAL_FRAMING_PHRASES = (
+    "如果我入职", "假如我入职", "假设我入职", "要是入职", "如果入职",
+    "如果我成为", "如果成为", "假如成为", "假设成为", "如果转岗", "入职了",
+)
+
+_HYPOTHETICAL_ANCHOR_BLOCKLIST = frozenset({
+    "ui工程师", "ux工程师", "ui/ux", "ui/ux 设计师", "ux设计师",
+    "新员工入职设备", "标准配置", "标准配置电脑", "pro display xdr",
+    "mac studio", "wacom", "lg ultrafine",
+})
+
+_SUB_SCENARIO_SYMPTOM_OR_REPAIR = (
+    "坏了", "蓝屏", "黑屏", "花屏", "闪烁", "死机", "闪退", "卡死", "卡顿", "很卡",
+    "网络卡", "网速慢", "网络慢", "断网", "掉线", "丢包", "延迟", "连不上", "连不上网",
+    "上不了网", "打不开", "开不了机", "无法登录", "无信号", "报错", "修复", "维修",
+    "修理", "检修", "报修", "报障", "工位网络",
+)
+
+
+def _is_hypothetical_framing(text: str) -> bool:
+    """Detects hypothetical role/onboarding framing (e.g. '我如果入职了UI工程师...')."""
+    t = (text or "").strip().lower()
+    if not t:
+        return False
+    if any(p in t for p in _HYPOTHETICAL_FRAMING_PHRASES):
+        return True
+    if _CONDITIONAL_FRAMING_RE.search(t) and any(
+        w in t for w in ("入职", "成为", "转岗", "岗位", "角色", "职级", "ui", "ux", "工程师", "设计师")
+    ):
+        return True
+    return False
+
+
+def _is_onboarding_role_query(text: str) -> bool:
+    """Detects whether a query asks about onboarding/role standard equipment policies."""
+    t = (text or "").strip().lower()
+    if not t:
+        return False
+    return any(
+        w in t
+        for w in (
+            "入职", "新员工", "新人", "岗位", "角色", "职级", "工程师", "设计师",
+            "标准配置", "配发", "配备", "分配", "开发机", "标配", "换新周期",
+        )
+    )
+
+
+def _classify_sub_scenario(text: str) -> Optional[str]:
+    """Classifies IT / policy utterances into sub-scenarios to detect same-domain drift."""
+    t = (text or "").strip().lower()
+    if not t:
+        return None
+    if any(k in t for k in ("sla", "故障分级", "响应时间", "解决时间", "恢复时间")) or re.search(
+        r"(?<![a-z0-9])p[0-4](?![a-z0-9])", t
+    ):
+        return "sla_matrix"
+    if any(
+        k in t
+        for k in ("备用机", "借用", "借机", "借一台", "借个", "外借", "续借", "归还", "临时设备", "押金", "超期", "数据擦除")
+    ):
+        return "device_borrowing"
+    if any(
+        k in t
+        for k in ("vpn", "ztna", "零信任", "mfa", "多因素", "域账号", "密码", "开源协议", "gpl", "agpl", "密钥", "trufflehog")
+    ):
+        return "access_security"
+    if any(
+        k in t
+        for k in (
+            "入职设备", "标准配置", "配发", "配备", "分配设备", "设备分配", "发什么设备",
+            "领什么设备", "标配", "新员工", "入职", "ui工程师", "ux工程师", "研发工程师",
+            "开发机", "换新周期",
+        )
+    ):
+        return "onboarding_matrix"
+    if any(k in t for k in _SUB_SCENARIO_SYMPTOM_OR_REPAIR):
+        return "hardware_fault_repair"
+    return None
+
+
+def _score_builtin_domains_static(query: str) -> Dict[str, float]:
+    """Scores built-in DOMAIN_KEYWORD_WEIGHTS cleanly as a standalone helper."""
+    q_lower = (query or "").lower()
+    raw_scores: Dict[str, float] = {}
+    for domain, kw_map in DOMAIN_KEYWORD_WEIGHTS.items():
+        matched_kws: List[str] = []
+        score = 0.0
+        for kw in sorted(kw_map.keys(), key=len, reverse=True):
+            kw_l = kw.lower()
+            if any(kw_l in prev for prev in matched_kws):
+                continue
+            if kw_l.isascii():
+                hit = bool(re.search(rf"(?<![a-z0-9]){re.escape(kw_l)}(?![a-z0-9])", q_lower))
+            else:
+                hit = kw_l in q_lower
+            if hit:
+                matched_kws.append(kw_l)
+                score += kw_map[kw]
+        if score > 0.0:
+            raw_scores[domain] = round(score, 4)
+    return raw_scores
+
+
+def slice_history_after_drift(
+    query: str,
+    history: Optional[Sequence[BaseMessage]],
+    *,
+    topic_drift: bool = False,
+) -> Tuple[List[BaseMessage], bool]:
+    """Prunes pre-drift conversation turns while preserving compatible same-topic follow-ups."""
+    if not history:
+        return [], bool(topic_drift)
+    cleaned_q = (query or "").strip()
+    if not cleaned_q:
+        return list(history), bool(topic_drift)
+
+    turns: List[List[BaseMessage]] = []
+    current_turn: List[BaseMessage] = []
+    for msg in history:
+        if isinstance(msg, HumanMessage):
+            if current_turn:
+                turns.append(current_turn)
+            current_turn = [msg]
+        else:
+            if not current_turn:
+                current_turn = [msg]
+            else:
+                current_turn.append(msg)
+    if current_turn:
+        turns.append(current_turn)
+
+    if not turns:
+        return [], bool(topic_drift)
+
+    curr_sub = _classify_sub_scenario(cleaned_q)
+    curr_domains = _score_builtin_domains_static(cleaned_q)
+    curr_is_onboarding = curr_sub == "onboarding_matrix" or _is_onboarding_role_query(cleaned_q)
+    has_device_pronoun = any(
+        p in cleaned_q for p in ("那台电脑", "这台电脑", "那台设备", "这台设备", "那台", "这台", "它")
+    )
+    has_any_pronoun = any(p in cleaned_q for p in PRONOUNS)
+    has_followup_lead = bool(FOLLOWUP_LEAD_RE.search(cleaned_q))
+
+    cut_turn_idx = 0
+    detected_drift = bool(topic_drift)
+
+    for idx in range(len(turns) - 1, -1, -1):
+        turn_msgs = turns[idx]
+        user_texts = [
+            str(getattr(m, "content", "") or "").strip()
+            for m in turn_msgs
+            if isinstance(m, HumanMessage)
+        ]
+        if not user_texts:
+            continue
+        u_text = user_texts[0]
+        prev_hypo = _is_hypothetical_framing(u_text)
+        prev_sub = _classify_sub_scenario(u_text)
+        prev_domains = _score_builtin_domains_static(u_text)
+
+        # 1. Hypothetical role/onboarding framing must not leak into non-onboarding queries
+        if prev_hypo and not curr_is_onboarding:
+            cut_turn_idx = idx + 1
+            detected_drift = True
+            break
+
+        # 2. Same-domain IT sub-scenario shift (unless explicit device-pronoun coreference)
+        if prev_sub and curr_sub and prev_sub != curr_sub and not has_device_pronoun:
+            cut_turn_idx = idx + 1
+            detected_drift = True
+            break
+
+        # 3. Cross-domain self-contained topic switch
+        if (
+            prev_domains
+            and curr_domains
+            and not any(d in prev_domains for d in curr_domains)
+            and not has_followup_lead
+            and not has_any_pronoun
+            and len(cleaned_q) >= 10
+        ):
+            cut_turn_idx = idx + 1
+            detected_drift = True
+            break
+
+    kept_turns = turns[cut_turn_idx:]
+    if topic_drift and cut_turn_idx == 0 and kept_turns:
+        last_u = next(
+            (str(getattr(m, "content", "") or "").strip() for m in kept_turns[-1] if isinstance(m, HumanMessage)),
+            "",
+        )
+        if not last_u or _is_hypothetical_framing(last_u) or (_classify_sub_scenario(last_u) != curr_sub):
+            kept_turns = []
+        detected_drift = True
+
+    flattened: List[BaseMessage] = []
+    for t in kept_turns:
+        flattened.extend(t)
+    return flattened, detected_drift
+
 
 class QueryRewriter:
     """Enterprise Hybrid Multi-Turn Query Rewriter & Multi-Domain Decomposer."""
@@ -961,26 +1162,7 @@ class QueryRewriter:
 
     def _score_builtin_domains(self, query: str) -> Dict[str, float]:
         """Scores only built-in DOMAIN_KEYWORD_WEIGHTS without external KB catalog boosts."""
-        q_lower = query.lower()
-        raw_scores: Dict[str, float] = {}
-
-        for domain, kw_map in DOMAIN_KEYWORD_WEIGHTS.items():
-            matched_kws: List[str] = []
-            score = 0.0
-            for kw in sorted(kw_map.keys(), key=len, reverse=True):
-                kw_l = kw.lower()
-                if any(kw_l in prev for prev in matched_kws):
-                    continue
-                if kw_l.isascii():
-                    hit = bool(re.search(rf"(?<![a-z0-9]){re.escape(kw_l)}(?![a-z0-9])", q_lower))
-                else:
-                    hit = kw_l in q_lower
-                if hit:
-                    matched_kws.append(kw_l)
-                    score += kw_map[kw]
-            if score > 0.0:
-                raw_scores[domain] = round(score, 4)
-        return raw_scores
+        return _score_builtin_domains_static(query)
 
     def _score_domains(self, query: str) -> Tuple[List[str], Dict[str, float]]:
         """Computes multi-domain relevance scores and normalized soft weights without single-domain hard locks."""
@@ -1025,20 +1207,27 @@ class QueryRewriter:
     def _extract_anchor_from_history(
         self,
         recent_history: List[Tuple[str, str]],
+        current_query: str = "",
     ) -> Tuple[Optional[str], Optional[str], List[str]]:
         """Extracts (anchor_entity, question_template, recent_entities) from recent conversation history.
 
         - anchor_entity comes from the most recent turn so attribute/pronoun follow-ups bind to the latest topic.
         - question_template skips terse elliptical user turns (e.g. '那产假呢？') so 3-turn sibling chains
           inherit the full framing question (e.g. '公司年假有几天？').
+        - Blocks hypothetical-role/policy anchors from polluting non-onboarding queries.
         """
         last_user_query: Optional[str] = None
         question_template: Optional[str] = None
         user_entities: List[str] = []
         assistant_entities: List[str] = []
+        curr_is_onboarding = _is_onboarding_role_query(current_query)
 
         for role, text in reversed(recent_history):
+            if not curr_is_onboarding and _is_hypothetical_framing(text):
+                continue
             ents = _extract_entities_from_text(text)
+            if not curr_is_onboarding:
+                ents = [e for e in ents if e.lower() not in _HYPOTHETICAL_ANCHOR_BLOCKLIST]
             if role == "user":
                 stripped = FILLER_PREFIX_RE.sub("", text).strip() or text
                 if last_user_query is None and len(stripped) >= 3:
@@ -1061,7 +1250,7 @@ class QueryRewriter:
         if not anchor_entity and effective_template:
             compact = re.sub(r"[？?！!。，,].*$", "", effective_template).strip()
             compact = re.sub(r"(是多少|怎么算|怎么办|有哪些|有什么|怎么申请|谁审批|多久|几天)$", "", compact).strip()
-            if 2 <= len(compact) <= 24:
+            if 2 <= len(compact) <= 24 and (curr_is_onboarding or compact.lower() not in _HYPOTHETICAL_ANCHOR_BLOCKLIST):
                 anchor_entity = compact
 
         return anchor_entity, effective_template, combined_entities
@@ -1086,7 +1275,10 @@ class QueryRewriter:
         if not recent_history or not cleaned_query:
             return cleaned_query, False, None
 
-        anchor_entity, last_user_query, recent_entities = self._extract_anchor_from_history(recent_history)
+        anchor_entity, last_user_query, recent_entities = self._extract_anchor_from_history(
+            recent_history,
+            current_query=cleaned_query,
+        )
         current_entities = _extract_entities_from_text(cleaned_query)
         current_domains, _ = self._score_domains(cleaned_query)
 
@@ -1342,20 +1534,30 @@ class QueryRewriter:
         query: str,
         history: Optional[List[BaseMessage]] = None,
         _record_telemetry: bool = True,
+        topic_drift: bool = False,
     ) -> RewrittenQuery:
         """Executes synchronous deterministic multi-turn query rewriting and multi-domain decomposition."""
         started = time.perf_counter()
-        standalone_q, coref_resolved, anchor_topic = self._resolve_context_and_ellipsis(query, history)
+        effective_history, drift_detected = slice_history_after_drift(
+            query=query,
+            history=history,
+            topic_drift=topic_drift,
+        )
+        standalone_q, coref_resolved, anchor_topic = self._resolve_context_and_ellipsis(
+            query,
+            effective_history,
+        )
         domains, domain_weights = self._score_domains(standalone_q)
         primary_domain = domains[0] if domains else None
         sub_queries = self._split_sub_queries(standalone_q, primary_domain, domains=domains)
         extracted_entities = _extract_entities_from_text(standalone_q)
 
         logger.info(
-            "[QueryRewriter] Deterministic rewrite: '%s' -> '%s' | Domains=%s | Sub-queries=%s",
+            "[QueryRewriter] Deterministic rewrite: '%s' -> '%s' | Domains=%s | Drift=%s | Sub-queries=%s",
             query,
             standalone_q,
             domains,
+            drift_detected,
             sub_queries,
         )
 
@@ -1370,6 +1572,7 @@ class QueryRewriter:
             rewrite_method="deterministic",
             coreference_resolved=coref_resolved,
             anchor_topic=anchor_topic,
+            topic_drift_detected=drift_detected,
         )
         if _record_telemetry:
             return self._record_telemetry_event(result, started=started, fallback_triggered=False)
@@ -1529,12 +1732,24 @@ class QueryRewriter:
         data_source: Optional[str] = None,
         include_hyde: bool = False,
         skip_llm_on_clear_short: bool = False,
+        topic_drift: bool = False,
     ) -> RewrittenQuery:
         """Executes hybrid async query rewriting (+ optional single-pass HyDE) with deterministic fallback."""
         started = time.perf_counter()
+        effective_history, drift_detected = slice_history_after_drift(
+            query=query,
+            history=history,
+            topic_drift=topic_drift,
+        )
         # Stage 1 & 3 baseline: always compute fast deterministic rewrite first without double-counting telemetry
-        det_result = self.rewrite(query=query, history=history, _record_telemetry=False)
-        recent_history = _extract_recent_history(history, max_turns=MAX_HISTORY_TURNS)
+        det_result = self.rewrite(
+            query=query,
+            history=effective_history,
+            _record_telemetry=False,
+            topic_drift=drift_detected,
+        )
+        det_result.topic_drift_detected = drift_detected
+        recent_history = _extract_recent_history(effective_history, max_turns=MAX_HISTORY_TURNS)
 
         if not self._should_use_llm(query, recent_history, det_result):
             det_result.unified_pass = False
@@ -1586,6 +1801,18 @@ class QueryRewriter:
             and not any(p in det_result.standalone_query for p in bare_pronouns)
         ):
             logger.debug("[QueryRewriter] LLM left pronoun unresolved; falling back to deterministic rewrite.")
+            det_result.llm_fallback_triggered = True
+            det_result.unified_pass = False
+            return self._record_telemetry_event(det_result, started=started, fallback_triggered=True)
+
+        # Safety guard: block hypothetical-role/policy anchors from leaking into drifted LLM rewrites
+        q_lower_orig = (query or "").lower()
+        standalone_lower = standalone_q.lower()
+        if not _is_onboarding_role_query(query) and any(
+            bad in standalone_lower and bad not in q_lower_orig
+            for bad in _HYPOTHETICAL_ANCHOR_BLOCKLIST
+        ):
+            logger.debug("[QueryRewriter] Blocked hypothetical-role anchor leakage in LLM rewrite.")
             det_result.llm_fallback_triggered = True
             det_result.unified_pass = False
             return self._record_telemetry_event(det_result, started=started, fallback_triggered=True)
@@ -1655,6 +1882,7 @@ class QueryRewriter:
             hyde_document=hyde_doc,
             unified_pass=is_unified_pass,
             llm_fallback_triggered=False,
+            topic_drift_detected=drift_detected,
         )
         return self._record_telemetry_event(llm_result, started=started, fallback_triggered=False)
 

@@ -9,13 +9,15 @@ import logging
 import re
 from typing import Any, Dict, List
 
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 
 from backend.core.config import settings
 from backend.core.context_window import (
     AgentPromptBuildResult,
     build_agent_prompt_messages,
     count_text_tokens,
+    filter_history_for_turn,
+    sanitize_window_messages,
     trim_tool_output,
 )
 from backend.core.http_pool import close_if_not_pooled
@@ -98,11 +100,68 @@ def _summarize_partial_outputs(messages: List[BaseMessage]) -> str:
 
 
 def _build_agent_prompt_result(state: AgentState, metadata: Dict[str, Any]) -> AgentPromptBuildResult:
-    return build_agent_prompt_messages(
-        state_messages=list(state.get("messages") or []),
+    messages = list(state.get("messages") or [])
+    intent = str(state.get("intent") or "").strip().lower()
+    secondary_intent = str(state.get("secondary_intent") or metadata.get("secondary_intent") or "").strip().lower()
+
+    last_human_idx = -1
+    for idx in range(len(messages) - 1, -1, -1):
+        if isinstance(messages[idx], HumanMessage):
+            last_human_idx = idx
+            break
+    prior_msgs = messages[:last_human_idx] if last_human_idx >= 0 else []
+    active_msgs = messages[last_human_idx:] if last_human_idx >= 0 else messages
+    active_query = (
+        str(getattr(active_msgs[0], "content", "") or "")
+        if active_msgs and isinstance(active_msgs[0], HumanMessage)
+        else ""
+    )
+
+    raw_summary = str(state.get("conversation_summary") or "")
+    filtered_prior, filtered_summary = filter_history_for_turn(
+        prior_msgs,
+        intent=intent or "agent",
+        secondary_intent=secondary_intent,
         metadata=metadata,
-        context_docs=list(state.get("context") or []),
-        conversation_summary=str(state.get("conversation_summary") or ""),
+        conversation_summary=raw_summary,
+        current_query=active_query,
+    )
+    normalized_prior = sanitize_window_messages(
+        [
+            m
+            for m in prior_msgs
+            if not isinstance(m, SystemMessage)
+            and not str(getattr(m, "content", "") or "").startswith("[动态上下文]")
+        ]
+    )
+    prior_was_pruned = len(filtered_prior) < len(normalized_prior)
+    effective_drift = bool(metadata.get("topic_drift_detected")) or prior_was_pruned
+
+    kb_tool_ran = any(
+        isinstance(m, ToolMessage) and str(getattr(m, "name", "") or "") == "search_knowledge_base"
+        for m in active_msgs
+    )
+    is_compound_retrieve = (secondary_intent == "agent") or bool(metadata.get("_retrieval_pass_1_done"))
+
+    raw_context = list(state.get("context") or [])
+    if intent == "agent" and not (is_compound_retrieve or kb_tool_ran):
+        effective_context: List[Dict[str, Any]] = []
+    elif effective_drift and not (bool(metadata.get("_retrieval_pass_1_done")) or kb_tool_ran):
+        effective_context = []
+    else:
+        effective_context = raw_context
+
+    filtered_messages = [*filtered_prior, *active_msgs] if last_human_idx >= 0 else messages
+    agent_meta = dict(metadata)
+    agent_meta["intent"] = intent or "agent"
+    if secondary_intent:
+        agent_meta["secondary_intent"] = secondary_intent
+
+    return build_agent_prompt_messages(
+        state_messages=filtered_messages,
+        metadata=agent_meta,
+        context_docs=effective_context,
+        conversation_summary=filtered_summary,
         session_id=str(state.get("session_id") or ""),
     )
 

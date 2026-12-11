@@ -576,3 +576,70 @@ async def test_compound_retrieve_then_approval_trajectory(disable_live_router_ll
     assert pending is not None
     assert pending.status == "PENDING"
     assert pending.total_price == 22999.0
+
+
+@pytest.mark.asyncio
+async def test_router_drift_flags_symptom_fault_elliptical_borrow_and_generate_override(disable_live_router_llm):
+    """Verifies Turn 2 symptom-only fault -> chat, Turn 3 repair/borrow -> create_ticket, context reset & generate override."""
+    # 1. Symptom-only personal fault after hypothetical onboarding policy -> chat + drift flag + context=[]
+    r_turn2 = await router_node(
+        {
+            "messages": [
+                HumanMessage(content="我如果入职了UI工程师会给我发什么设备"),
+                AIMessage(content="根据标准配置矩阵，UI/UX 设计师配备 Mac Studio 与 Pro Display XDR。"),
+                HumanMessage(content="刚好我今天的显示器坏了"),
+            ],
+            "context": [{"content": "stale policy chunk", "metadata": {"source_file": "03_IT.md"}}],
+            "metadata": {"rewritten_query": "stale", "answer_kind": "rag"},
+        }
+    )
+    assert r_turn2["intent"] == "chat"
+    assert r_turn2["context"] == []
+    assert r_turn2["metadata"]["symptom_only_fault"] is True
+    assert r_turn2["metadata"]["topic_drift_detected"] is True
+    assert r_turn2["metadata"]["drift_reason"] == "policy_to_personal_fault"
+    assert "rewritten_query" not in r_turn2["metadata"]
+    assert "answer_kind" not in r_turn2["metadata"]
+
+    # 2. Explicit repair + elliptical borrow -> tool (create_ticket) + policy_to_operational_action
+    r_turn3 = await router_node(
+        {
+            "messages": [
+                HumanMessage(content="我如果入职了UI工程师会给我发什么设备"),
+                AIMessage(content="UI/UX 设计师标准配置为 Mac Studio。"),
+                HumanMessage(content="刚好我今天的显示器坏了"),
+                AIMessage(content="了解到您的显示器出现了异常，是否需要我提交报修或借用备用设备？"),
+                HumanMessage(content="我想借用一台，并且申请修复我工位的网络"),
+            ],
+            "context": [{"content": "stale policy chunk"}],
+        }
+    )
+    assert r_turn3["intent"] == "tool"
+    assert r_turn3["metadata"]["tool_hint"] == "create_ticket"
+    assert r_turn3["metadata"]["topic_drift_detected"] is True
+    assert r_turn3["metadata"]["drift_reason"] == "policy_to_operational_action"
+    assert r_turn3["context"] == []
+
+    # 3. Elliptical borrow without explicit device noun after device fault -> create_ticket
+    r_ellip_borrow = await router_node(
+        {
+            "messages": [
+                HumanMessage(content="刚好我今天的显示器坏了"),
+                AIMessage(content="您可以申请借用临时备用设备或提交报修工单。"),
+                HumanMessage(content="我想借用一台"),
+            ],
+        }
+    )
+    assert r_ellip_borrow["intent"] == "tool"
+    assert r_ellip_borrow["metadata"]["tool_hint"] == "create_ticket"
+
+    # 4. override_intent="generate" preserves pre-populated context
+    r_gen = await router_node(
+        {
+            "messages": [HumanMessage(content="直接总结制度")],
+            "context": [{"content": "keep me", "metadata": {"rerank_score": 0.9}}],
+            "metadata": {"override_intent": "generate"},
+        }
+    )
+    assert r_gen["intent"] == "generate"
+    assert "context" not in r_gen

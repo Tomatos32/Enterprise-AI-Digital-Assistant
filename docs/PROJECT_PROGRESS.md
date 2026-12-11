@@ -12,7 +12,7 @@
 【Demo 底座与控制面闭环 (Issue-0001~0067)】  ████████████████████████████ 100% (已归档 · 466 tests)
 【生产级深度改造 P-01~P-03 (Issue-0068~0078)】████████████████████████████ 100% (已归档 · 11/11 APPROVED)
 【Production Hardening (Issue-0079~0080)】   ████████████████████████████ 100% (已归档 · 554/555 full + 14/14 isolated)
-【体验自然化与工单交互深化 (Issue-0081~0085)】 ██████░░░░░░░░░░░░░░░░░░░░░░  20% (当前主线 1/5 · Issue-0081 APPROVED 100/100)
+【体验自然化与工单交互深化 (Issue-0081~0085)】 ███████████░░░░░░░░░░░░░░░░░  40% (当前主线 2/5 · Issue-0081~0082 APPROVED 100/100)
 ```
 
 | 阶段 | Issue 范围 | 已闭环交付核心成果（浓缩） |
@@ -43,7 +43,7 @@
 ```text
 Sprint U-01 (对话自然化、多轮抗偏移与工单 HITL 后端协议 · P0)
   Issue-0081 [DONE · 对话回复去机械化：移除 [RAG/Tool Answer] 正文标签与公文套话]
-      └──► Issue-0082 [多轮意图偏移防混淆、禁止无关并行拼接与角色/库存反幻觉]
+      └──► Issue-0082 [DONE · 多轮意图偏移防混淆、禁止无关并行拼接与角色/库存反幻觉]
                └──► Issue-0083 [多轮工单草稿智能提炼、复合诉求拆单与 HITL 暂停确认协议]
 
 Sprint U-02 (生成式 UI 确认卡片与工单中心 SLA/通知动效 · P1)
@@ -56,7 +56,7 @@ Sprint U-02 (生成式 UI 确认卡片与工单中心 SLA/通知动效 · P1)
 | Issue | 优先级 | 核心目标 | 具体改动位置 | 具体改动趋势与验收口径 | 状态 |
 | :--- | :---: | :--- | :--- | :--- | :---: |
 | **Issue-0081** | `P0` | **回复去机械化与自然对话体表达重构** | `backend/core/context_window.py`, `backend/graph/nodes/generate_node.py`, `backend/core/llm.py`, `backend/api/v1/chat_ws.py`, `backend/tests/unit/{test_rag_pipeline_and_streaming,test_hard_refusal_and_citations,test_context_window,test_graph_topology,test_tools,test_cognitive_router,test_parent_child_retrieval,test_admin_config_rbac,test_hyde_and_policy_coverage,test_websocket,test_graph}.py` | ① 重写 `STATIC_GENERATE_*_SYSTEM_PROMPT` 与兜底合成模板：彻底去除首行 `[RAG Answer]:`/`[Tool Answer]:`、末尾 `【依据制度】` 以及“根据…… / 执行结果汇报 / 系统操作记录”等机械套话，改为自然简洁的同事口吻直接作答（制度来源继续由结构化 `sources` 下发前端渲染）；② `generate_node.py` 将回答类型迁入 `metadata["answer_kind"]`，停止向正文强拼协议前缀，`chat_ws.py` 新增 `StreamingAnswerTagFilter` 串联于 `StreamingSanitizer(window_size=32)` 前兼容清理偶发模型自发前缀；③ 工具/工单落库后的文字回执精简为 1~2 句人话结论并引导前往工单中心，不再在气泡倾倒内部编号、优先级与 SLA 明细（全仓 `560 passed, 0 failed`，`APPROVED 100/100`）。 | `[DONE]` |
-| **Issue-0082** | `P0` | **多轮意图偏移防混淆与角色/库存反幻觉加固** | `backend/graph/state.py`, `backend/graph/nodes/{router_node,retrieve_node,agent_node,generate_node}.py`, `backend/rag/query_rewriter.py`, `backend/tests/unit/{test_cognitive_router,test_contextual_query_rewriter,test_intent_routing_matrix}.py` | ① 在 `router_node` 与 `query_rewriter` 增加**话题/意图偏移判定**：当用户由制度咨询（如假设入职某岗位）偏移至个人故障或业务操作时，强制清空上轮残留 `context`、阻断旧话题污染改写，禁止在非显式双任务下并行复读上轮制度与新工具输出；② 在 `agent_node` 与 `generate_node` 严格隔离“用户虚拟假设岗位”与“登录态真实员工档案（姓名/部门/职位）”，并明确区分“制度标配机型”与“实时库存在库型号/台数”（未调库存工具严禁报数量）；③ 新增 `Thinking process.txt` 同款三轮偏移回归用例集全绿。 | `[TODO]` |
+| **Issue-0082** | `P0` | **多轮意图偏移防混淆与角色/库存反幻觉加固** | `backend/graph/nodes/{router_node,retrieve_node,agent_node,generate_node}.py`, `backend/rag/query_rewriter.py`, `backend/core/context_window.py`, `backend/tests/unit/{test_topic_drift_regression,test_cognitive_router,test_contextual_query_rewriter,test_intent_routing_matrix}.py` | ① `router_node.py` 新增症状型硬件故障识别（纯报障不调检索/库存直接 `chat`）、修复/省略借用路由至 `create_ticket`、同域/跨场景偏移标记 (`topic_drift_detected`/`drift_reason`)、每轮重置 `context=[]` 与陈旧元数据及 checkpointer 完成态防污染（保留 `override_intent="generate"`）；② `query_rewriter.py` 与 `retrieve_node.py` 增加同域子场景漂移与假设 framing 隔离、`RewrittenQuery.topic_drift_detected`、`arewrite(..., topic_drift=...)` 历史剪枝与锚点防污染，同时保留合法椭圆追问；③ `context_window.py`、`generate_node.py` 与 `agent_node.py` 落地 `format_requester_profile_section()` 与 `filter_history_for_turn()`，严守登录态身份不可变、禁止单意图工具/Agent 拼接无关制度 `context`，未调 `query_inventory` 时注入 `[实时库存状态]` 禁幻觉守卫；④ 新增 `test_topic_drift_regression.py` 并扩充 3 个路由/改写单测（定向 `96 passed, 0 failed`，全仓 `574 passed, 0 failed`，`APPROVED 100/100`）。 | `[DONE]` |
 | **Issue-0083** | `P0` | **多轮工单草稿智能提炼、复合拆单与 HITL 确认协议** | `backend/tools/slot_extractor.py`, `backend/tools/impl/ticket_tools.py`, `backend/graph/{state,workflow}.py`, `backend/graph/nodes/{tool_node,approval_node,agent_node}.py`, `backend/api/v1/{tickets,chat_ws}.py`, `backend/tests/unit/{test_slot_extractor,test_ticket_closed_loop,test_approval_flow}.py` | ① 新增非思考 LLM **多轮工单草稿提炼器**（结合近几轮上下文综合生成语义完整的标题、结构化描述、目标部门、类型与优先级，杜绝“借用一台”式截断与照搬 query，并支持将“借显示器 + 修工位网络”等复合诉求自动拆分为多张草稿）；② 工单创建类工具接入 LangGraph `interrupt()` HITL 暂停机制，经 WebSocket 下发 `ticket_draft_confirm` 结构化事件（含草稿数组、可编辑字段、SLA 元数据），用户确认前不写入 MySQL；③ 新增 `POST /api/v1/tickets/confirm`（恢复 `Command(resume=...)`）接收修改/确认/取消指令，真实落库后返回简洁人话回执并下发新工单实时通知事件。 | `[TODO]` |
 
 ### 3.2 Sprint U-02：对话内确认卡片与工单中心 SLA / 通知动效升级（P1）

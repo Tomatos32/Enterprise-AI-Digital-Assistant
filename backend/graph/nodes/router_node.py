@@ -33,6 +33,7 @@ from backend.tools.slot_extractor import (
 logger = logging.getLogger(__name__)
 
 VALID_INTENTS = ("retrieve", "tool", "approval", "agent", "chat")
+TIER0_OVERRIDE_INTENTS = (*VALID_INTENTS, "generate")
 VALID_SECONDARY_INTENTS = ("", "tool", "approval", "agent")
 VALID_TOOL_HINTS = (
     "query_employee",
@@ -88,6 +89,7 @@ POLICY_INQUIRY_PHRASES = (
     "怎么审批", "如何审批", "怎么批", "如何批", "怎么审", "谁批", "审批流程", "审批标准", "审批权限", "谁来审批",
     "需要谁审批", "需要谁签字", "需要谁批", "要谁批", "走什么流程", "什么流程",
     "怎么申请", "如何申请", "怎么报销", "如何报销", "怎么办理", "如何办理",
+    "怎么报修", "如何报修", "怎么报障", "如何报障", "怎么维修", "如何维修", "怎么修", "如何修",
     "怎么借", "期限是多久", "最长多久", "能借几天", "最多几天", "有几天",
     "扣钱吗", "怎么算", "怎么处罚", "会怎样", "怎么办", "怎么分级",
     "响应sla", "sla是多久", "sla标准", "响应时间", "解决时间",
@@ -146,6 +148,25 @@ _EXPLICIT_REPORT_CUES = (
     "报备", "报修", "报障", "上报", "登记", "反馈", "工单",
     "找it", "联系it", "联系运维", "检查一下", "帮忙处理",
     "帮我", "排查", "解决", "修",
+)
+
+_PURE_SYMPTOM_WORDS = (
+    "坏了", "蓝屏", "黑屏", "花屏", "闪烁", "死机", "闪退", "卡死", "卡顿", "很卡",
+    "网络卡", "网速慢", "网络慢", "断网", "掉线", "丢包", "延迟", "连不上", "连不上网",
+    "上不了网", "打不开", "开不了机", "无法登录", "无信号", "报错", "宕机", "打满",
+    "cpu打满", "网络中断", "网络异常", "内网异常", "失灵", "没反应", "用不了",
+)
+
+_REPAIR_ACTION_VERBS = (
+    "修复", "维修", "修理", "检修", "借用", "租借", "外借", "借一台", "借个", "借机", "借一下",
+    "采购", "购买", "申购", "下单", "帮我买", "我要买", "我想买",
+    "提交", "发起", "申请", "创建", "新建", "开个", "拉个", "提个", "提一个",
+    "发邮件", "发送邮件",
+)
+
+_HYPOTHETICAL_ROLE_FRAMING_WORDS = (
+    "如果我入职", "假如我入职", "假设我入职", "要是入职", "如果入职",
+    "如果我成为", "如果成为", "假如成为", "假设成为", "如果转岗", "入职了",
 )
 
 EMAIL_ACTION_PHRASES = (
@@ -321,6 +342,49 @@ def _is_policy_inquiry(q_lower: str) -> bool:
     return False
 
 
+def _is_symptom_only_hardware_fault(q_lower: str) -> bool:
+    """Detects pure personal hardware/network fault statements without action, policy, borrow, or stock cues."""
+    if not q_lower:
+        return False
+    if not any(sym in q_lower for sym in _PURE_SYMPTOM_WORDS):
+        return False
+    if _is_policy_inquiry(q_lower) or _has_policy_question_cue(q_lower):
+        return False
+    if any(act in q_lower for act in INCIDENT_ACTION_CUES):
+        return False
+    if any(verb in q_lower for verb in _REPAIR_ACTION_VERBS):
+        return False
+    if any(stk in q_lower for stk in (*_STOCK_QUERY_GUARD_WORDS, *INVENTORY_STOCK_PHRASES)):
+        return False
+    if any(kw in q_lower for kw in SOP_STRONG_NOUNS):
+        return False
+    return True
+
+
+def _is_elliptical_borrow_request(q_lower: str, history: List[Tuple[str, str]]) -> bool:
+    """Detects elliptical device borrow requests (e.g. '我想借用一台') after a recent device/fault turn."""
+    if not history or _is_policy_inquiry(q_lower) or _has_policy_question_cue(q_lower):
+        return False
+    if q_lower.strip().endswith(("吗", "呢", "么")):
+        return False
+    if any(s in q_lower for s in (*_STOCK_QUERY_GUARD_WORDS, "采购", "购买", "申购", "买", "报销", "请假")):
+        return False
+    has_borrow_phrase = any(
+        b in q_lower for b in ("借用一台", "借一台", "借用个", "借个", "借用一下", "租借一台", "外借一台")
+    ) or (
+        any(b in q_lower for b in ("借用", "租借", "外借"))
+        and any(v in q_lower for v in ("我想", "我要", "帮我", "申请", "麻烦", "需要"))
+        and not any(n in q_lower for n in ("期限", "多久", "几天", "押金", "规范", "制度", "流程"))
+    )
+    if not has_borrow_phrase:
+        return False
+    recent_lower = "\n".join(text.lower() for _, text in history[-4:])
+    return any(
+        w in recent_lower
+        for w in (*INVENTORY_ITEM_WORDS, *_PURE_SYMPTOM_WORDS, "故障", "报修", "设备")
+    )
+
+
 def _has_explicit_action_submission(q_lower: str) -> bool:
     """Checks whether the user is asking to execute/submit an approval or operational action."""
     if any(p in q_lower for p in APPROVAL_EXPLICIT_PHRASES):
@@ -457,7 +521,21 @@ def _detect_tool_intent(q_lower: str, query: str) -> Tuple[bool, Optional[str], 
         ):
             return True, "create_ticket", True
 
-    if not is_policy and any(sym in q_lower for sym in INCIDENT_SYMPTOM_WORDS):
+        # 2G. Explicit IT hardware / workstation / network repair action (e.g. "申请修复我工位的网络")
+        if (
+            any(v in q_lower for v in ("修复", "维修", "修理", "检修"))
+            and any(
+                t in q_lower
+                for t in (
+                    "网络", "工位", "设备", "显示器", "电脑", "笔记本", "办公",
+                    "硬件", "线路", "接口", "电源", "wifi", "wi-fi", "内网", "网口",
+                )
+            )
+            and not any(s in q_lower for s in (*_STOCK_QUERY_GUARD_WORDS, "采购", "购买", "申购", "买"))
+        ):
+            return True, "create_ticket", True
+
+    if not is_policy and not _has_policy_question_cue(q_lower) and any(sym in q_lower for sym in INCIDENT_SYMPTOM_WORDS):
         if any(act in q_lower for act in INCIDENT_ACTION_CUES):
             high_conf = any(cue in q_lower for cue in _EXPLICIT_REPORT_CUES)
             return True, "create_ticket", high_conf
@@ -786,6 +864,10 @@ def _infer_multi_turn_intent(
                 return "tool", "create_purchase", "multi_turn_shift_to_small_purchase"
             return "approval", None, "multi_turn_shift_to_approval"
 
+    # 1.5. Elliptical borrow following a recent device/fault turn ("我想借用一台")
+    if _is_elliptical_borrow_request(q_lower, history):
+        return "tool", "create_ticket", "elliptical_borrow_ticket"
+
     # 2. Follow-up employee pronoun query ("再查一下他的邮箱", "他电话多少", "她的部门呢")
     if any(p in q_lower for p in ("他", "她", "这位", "这个人")) and any(
         attr in q_lower for attr in EMPLOYEE_CONTACT_ATTRS
@@ -839,7 +921,7 @@ _ROUTER_SYSTEM_PROMPT = """你是企业级 AI 助手的意图路由器。请根�
 - "tool": 执行实时业务查询或操作——查具体员工电话/邮箱/部门/职级(query_employee)、查仓库实时设备库存/余量/现货台数(query_inventory，仅限问库存/余量/有没有现货)、创建企业协同工单(create_ticket，覆盖 IT 报修/备用机借用、行政人事、采购验收、财务报销特批、安全合规审查、客户售后升级；注意：询问借用几天/超标怎么批/SLA等规则属于 "retrieve"，不是 "tool")、申请系统访问权限(grant_system_permission，申请开通 VPN/GitLab/控制台等系统权限)、提交费用报销(submit_reimbursement，日常差旅/交通/住宿/餐饮费用报销；超标住宿报销特批属于 create_ticket，询问报销标准/怎么报销属于 "retrieve")、发送邮件(send_email)、提交<=5000元小额采购(create_purchase)。
 - "approval": 发起或提交大额采购审批（总金额>5000元）或明确要求发起人机协同审批申请（如"帮我买2台3500元显示器"、"那帮我提交一个吧"承接前文采购）。注意：仅询问审批规定/流程属于 "retrieve"，不是 "approval"。
 - "agent": 多工具串联/并行复合任务（例如"先查张伟邮箱再查MacBook库存"、"先查员工邮箱再给他发邮件通知"等涉及2个及以上不同业务工具协同）。单一工具查询或单个工单提交仍设 "tool"。
-- "chat": 寒暄问候、闲聊、翻译、文本润色/摘要、编程问答等与企业制度和业务操作无关的通用对话。
+- "chat": 寒暄问候、闲聊、翻译、文本润色/摘要、编程问答等与企业制度和业务操作无关的通用对话，以及仅陈述个人设备/网络故障现象而尚未请求报修、借用或查库存的表述（如"刚好我今天的显示器坏了"）。
 
 可选次级意图 (secondary_intent):
 - 仅当用户在同一句话明确要求"先查制度/核对标准，再执行工具或提交审批"时，设 intent="retrieve"，secondary_intent="tool"、"approval" 或 "agent"；否则为 null。
@@ -997,6 +1079,15 @@ async def _classify_with_llm(
     if not parsed or parsed["confidence"] < 0.55:
         return None
 
+    # Safety Guard: Prevent LLM from misfiring 'retrieve'/'tool' on pure personal hardware/network fault statements
+    if _is_symptom_only_hardware_fault(q_lower) and parsed["intent"] != "chat":
+        logger.info("[RouterNode] Safety guard overrode LLM '%s' -> 'chat' for symptom-only hardware fault.", parsed["intent"])
+        parsed["intent"] = "chat"
+        parsed["secondary_intent"] = ""
+        parsed["tool_hint"] = None
+        parsed["reason"] = "safety_guard_symptom_only_fault"
+        return parsed
+
     # Safety Guard: Prevent LLM from misfiring 'approval' (DB write + interrupt) on pure policy questions
     asks_who_or_how_to_approve = any(
         p in q_lower
@@ -1131,11 +1222,15 @@ def _classify_deterministic_fallback(
     if amount is None and _detect_purchase_without_amount(q_lower):
         return "tool", "", "create_purchase", 0.84, "purchase_missing_amount_slot_clarification"
 
-    # 6. Enterprise policy & knowledge retrieval
+    # 6. Symptom-only hardware/network fault statement -> empathetic chat without auto retrieval/inventory
+    if _is_symptom_only_hardware_fault(q_lower):
+        return "chat", "", None, 0.90, "symptom_only_fault_chat"
+
+    # 7. Enterprise policy & knowledge retrieval
     if _is_policy_inquiry(q_lower) or any(kw in q_lower for kw in ENTERPRISE_KNOWLEDGE_KEYWORDS):
         return "retrieve", "", None, 0.82, "enterprise_domain_knowledge"
 
-    # 7. Default for non-enterprise conversational queries: chat (removed blind len >= 4 -> retrieve)
+    # 8. Default for non-enterprise conversational queries: chat (removed blind len >= 4 -> retrieve)
     return "chat", "", None, 0.70, "default_general_chat"
 
 
@@ -1164,6 +1259,121 @@ def _infer_routing_tier(routing_method: str) -> str:
     return _ROUTING_METHOD_TIER_MAP.get(routing_method, "tier_1_guard")
 
 
+def _classify_router_sub_scenario(text_lower: str) -> Optional[str]:
+    """Lightweight sub-scenario classifier within IT/enterprise policies for drift detection."""
+    if not text_lower:
+        return None
+    if any(k in text_lower for k in ("sla", "故障分级", "响应时间", "解决时间", "恢复时间")) or re.search(
+        r"(?<![a-z0-9])p[0-4](?![a-z0-9])", text_lower
+    ):
+        return "sla_matrix"
+    if any(k in text_lower for k in ("备用机", "借用", "借机", "借一台", "借个", "外借", "续借", "归还", "临时设备", "押金", "超期", "数据擦除")):
+        return "device_borrowing"
+    if any(k in text_lower for k in ("vpn", "ztna", "零信任", "mfa", "多因素", "域账号", "密码", "开源协议", "gpl", "agpl", "密钥", "trufflehog")):
+        return "access_security"
+    if any(
+        k in text_lower
+        for k in (
+            "入职设备", "标准配置", "配发", "配备", "分配设备", "设备分配", "发什么设备",
+            "领什么设备", "标配", "新员工", "入职", "ui工程师", "ux工程师", "研发工程师",
+            "开发机", "换新周期",
+        )
+    ):
+        return "onboarding_matrix"
+    if any(s in text_lower for s in _PURE_SYMPTOM_WORDS) or any(
+        v in text_lower for v in ("修复", "维修", "修理", "检修", "报修", "报障", "工位网络")
+    ):
+        return "hardware_fault_repair"
+    return None
+
+
+def _detect_turn_topic_drift(
+    query: str,
+    q_lower: str,
+    history: List[Tuple[str, str]],
+    intent: str,
+    secondary_intent: str,
+    tool_hint: Optional[str],
+) -> Tuple[bool, str]:
+    """Detects turn-level intent/scenario drift relative to recent history (internal metadata only)."""
+    if not history:
+        return False, ""
+
+    prior_user_texts = [text for role, text in history[-6:] if role == "user"]
+    if not prior_user_texts:
+        return False, ""
+
+    prior_combined_lower = "\n".join(text.lower() for _, text in history[-6:])
+    prior_was_hypothetical = any(
+        any(h in u.lower() for h in _HYPOTHETICAL_ROLE_FRAMING_WORDS)
+        for u in prior_user_texts
+    )
+    prior_was_policy = (
+        prior_was_hypothetical
+        or any(_is_policy_inquiry(u.lower()) for u in prior_user_texts)
+        or "[rag answer]" in prior_combined_lower
+        or "依据制度" in prior_combined_lower
+        or any(
+            w in prior_combined_lower
+            for w in ("标准配置", "配发标准", "审批矩阵", "报销标准", "差旅标准", "借用期限", "sla")
+        )
+    )
+
+    # 1. Policy/hypothetical consultation -> personal hardware/network fault
+    is_personal_fault = _is_symptom_only_hardware_fault(q_lower) or (
+        any(sym in q_lower for sym in _PURE_SYMPTOM_WORDS)
+        and not _is_policy_inquiry(q_lower)
+        and not _has_policy_question_cue(q_lower)
+    )
+    if prior_was_policy and is_personal_fault:
+        return True, "policy_to_personal_fault"
+
+    # 2. Policy/hypothetical consultation -> standalone operational action (non-compound)
+    if prior_was_policy and intent in ("tool", "approval", "agent") and not secondary_intent:
+        is_short_elliptical_submit = len(query.strip()) <= 12 and any(
+            p in q_lower
+            for p in ("提交一个", "提一个吧", "提交吧", "帮我提交", "那就申请", "帮我申请", "发起审批", "提交审批", "下单吧")
+        )
+        if prior_was_hypothetical or not is_short_elliptical_submit:
+            return True, "policy_to_operational_action"
+
+    # 3. Scenario drift across retrieve / chat turns
+    if intent in ("retrieve", "chat"):
+        onboarding_role_cues = (
+            "入职", "新员工", "新人", "岗位", "角色", "职级", "工程师", "设计师",
+            "标准配置", "配发", "配备", "分配", "开发机", "标配",
+        )
+        if prior_was_hypothetical and not any(c in q_lower for c in onboarding_role_cues):
+            return True, "scenario_drift"
+
+        last_user_lower = prior_user_texts[-1].lower()
+        prev_sub = _classify_router_sub_scenario(last_user_lower)
+        curr_sub = _classify_router_sub_scenario(q_lower)
+        is_anaphoric_followup = (
+            any(p in query for p in ("它", "这个", "那个", "该", "上述", "前述", "他", "她"))
+            or len(query.strip()) <= 10
+            or q_lower.startswith(("那", "那么", "如果超过", "要是超过", "还有"))
+        )
+        if prev_sub and curr_sub and prev_sub != curr_sub and not is_anaphoric_followup:
+            return True, "scenario_drift"
+
+        # Cross-domain non-followup shift
+        domain_buckets = (
+            ("HR", ("年假", "病假", "产假", "婚假", "事假", "考勤", "打卡", "绩效", "试用期", "离职")),
+            ("FINANCE", ("报销", "差旅", "住宿", "发票", "纳税人识别号", "税号", "餐补", "打车")),
+            ("PROCUREMENT", ("采购", "供应商", "比价", "招标", "合同", "验收")),
+            ("SECURITY", ("保密", "密级", "绝密", "机密", "脱敏", "公有云大模型")),
+            ("CS", ("客服", "客诉", "退款", "赔偿", "赔付", "售后")),
+            ("IT", ("备用机", "vpn", "ztna", "mfa", "sla", "故障", "显示器", "电脑", "入职设备")),
+        )
+        prev_doms = {d for d, kws in domain_buckets if any(k in last_user_lower for k in kws)}
+        curr_doms = {d for d, kws in domain_buckets if any(k in q_lower for k in kws)}
+        if prev_doms and curr_doms and not prev_doms.intersection(curr_doms) and not is_anaphoric_followup:
+            return True, "scenario_drift"
+
+    return False, ""
+
+
 def _build_route_result(
     intent: str,
     metadata: Dict[str, Any],
@@ -1178,13 +1388,17 @@ def _build_route_result(
     data_source_resolved: Optional[str] = None,
     parsed_amount: Optional[float] = None,
     preserve_pending_slots: bool = False,
+    preserve_context: bool = False,
+    topic_drift_detected: bool = False,
+    drift_reason: str = "",
+    symptom_only_fault: bool = False,
     tier: Optional[str] = None,
     fallback_triggered: bool = False,
     conversation_summary: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Constructs standardized AgentState update returned by router_node."""
     updated_meta = dict(metadata)
-    # Clear per-turn execution flags so reused LangGraph threads never inherit stale tool/approval/ReAct state
+    # Clear per-turn execution flags and stale retrieval/drift telemetry so reused LangGraph threads stay isolated
     for stale_key in (
         "tool_executed",
         "tool_output",
@@ -1202,6 +1416,26 @@ def _build_route_result(
         "validation_exhausted",
         "_retrieval_pass_1_done",
         "retrieval_retried",
+        "rewritten_query",
+        "sub_queries",
+        "detected_domains",
+        "domain_weights",
+        "rewrite_method",
+        "short_query_bypass",
+        "coreference_resolved",
+        "anchor_topic",
+        "hyde_enabled",
+        "hyde_method",
+        "hyde_domain",
+        "hyde_cache_hit",
+        "hyde_latency_ms",
+        "hyde_unified_pass",
+        "extracted_tool_args",
+        "extracted_purchase_args",
+        "answer_kind",
+        "topic_drift_detected",
+        "drift_reason",
+        "symptom_only_fault",
     ):
         updated_meta.pop(stale_key, None)
     if not preserve_pending_slots:
@@ -1210,6 +1444,10 @@ def _build_route_result(
     updated_meta["routing_method"] = routing_method
     updated_meta["routing_confidence"] = round(confidence, 3)
     updated_meta["routing_reason"] = reason
+    updated_meta["topic_drift_detected"] = bool(topic_drift_detected)
+    if drift_reason:
+        updated_meta["drift_reason"] = drift_reason
+    updated_meta["symptom_only_fault"] = bool(symptom_only_fault)
     if secondary_intent:
         updated_meta["secondary_intent"] = secondary_intent
     else:
@@ -1259,6 +1497,8 @@ def _build_route_result(
         "tool_retry_count": 0,
         "retrieval_retry_count": 0,
     }
+    if not preserve_context:
+        out["context"] = []
     if conversation_summary:
         out["conversation_summary"] = conversation_summary
     return out
@@ -1278,14 +1518,48 @@ async def router_node(state: AgentState) -> Dict[str, Any]:
 
 
 async def _router_node_core(state: AgentState) -> Dict[str, Any]:
-    """Core routing implementation preserving multi-turn conversation_summary via wrapper."""
+    """Core routing implementation with per-turn drift annotation and stale context reset."""
+    route_out = await _router_node_dispatch(state)
+    messages = list(state.get("messages", []))
+    raw_query = str(getattr(messages[-1], "content", "")).strip() if messages else ""
+    out_meta = dict(route_out.get("metadata") or {})
+    routing_method = str(out_meta.get("routing_method") or "")
+    eff_query = str(out_meta.get("normalized_query") or raw_query).strip()
+    eff_q_lower = eff_query.lower()
+
+    if routing_method not in ("explicit_state_intent", "metadata_override", "slot_clarification_resume", "empty_query_guard"):
+        history = _extract_recent_history(messages, max_turns=MAX_CONTEXT_TURNS)
+        is_symptom = bool(out_meta.get("symptom_only_fault")) or (
+            route_out.get("intent") == "chat" and _is_symptom_only_hardware_fault(eff_q_lower)
+        )
+        drifted, d_reason = _detect_turn_topic_drift(
+            eff_query,
+            eff_q_lower,
+            history,
+            str(route_out.get("intent") or "chat"),
+            str(route_out.get("secondary_intent") or ""),
+            out_meta.get("tool_hint"),
+        )
+        out_meta["symptom_only_fault"] = is_symptom
+        out_meta["topic_drift_detected"] = bool(drifted)
+        if d_reason:
+            out_meta["drift_reason"] = d_reason
+        else:
+            out_meta.pop("drift_reason", None)
+        route_out["metadata"] = out_meta
+    return route_out
+
+
+async def _router_node_dispatch(state: AgentState) -> Dict[str, Any]:
+    """Dispatches routing decision across Tier 0/1/2/3 without drift post-processing."""
     metadata: Dict[str, Any] = dict(state.get("metadata") or {})
 
     # ------------------------------------------------------------------
     # Tier 0: Explicit Overrides & Structured AIMessage tool_calls
     # ------------------------------------------------------------------
+    current_step = str(state.get("current_step") or "").strip().lower()
     explicit_intent = str(state.get("intent") or "").strip().lower()
-    if explicit_intent in VALID_INTENTS:
+    if explicit_intent in TIER0_OVERRIDE_INTENTS and current_step != "completed":
         return _build_route_result(
             explicit_intent,
             metadata,
@@ -1293,10 +1567,11 @@ async def _router_node_core(state: AgentState) -> Dict[str, Any]:
             routing_method="explicit_state_intent",
             confidence=1.0,
             reason="state_intent_override",
+            preserve_context=(explicit_intent == "generate"),
         )
 
     override_intent = str(metadata.get("override_intent") or "").strip().lower()
-    if override_intent in VALID_INTENTS:
+    if override_intent in TIER0_OVERRIDE_INTENTS:
         return _build_route_result(
             override_intent,
             metadata,
@@ -1304,6 +1579,7 @@ async def _router_node_core(state: AgentState) -> Dict[str, Any]:
             routing_method="metadata_override",
             confidence=1.0,
             reason="metadata_override_intent",
+            preserve_context=(override_intent == "generate"),
         )
 
     if metadata.get("react_mode") is True:
@@ -1659,6 +1935,30 @@ async def _router_node_core(state: AgentState) -> Dict[str, Any]:
             confidence=0.94,
             reason="explicit_purchase_without_amount",
             tool_hint="create_purchase",
+            normalized_query=query,
+        )
+
+    # Symptom-only personal hardware/network fault -> empathetic chat (no auto retrieve/inventory)
+    if _is_symptom_only_hardware_fault(q_lower):
+        return _build_route_result(
+            "chat",
+            metadata,
+            routing_method="deterministic_guard",
+            confidence=0.93,
+            reason="symptom_only_fault_chat",
+            normalized_query=query,
+            symptom_only_fault=True,
+        )
+
+    # Elliptical borrow request following a recent device/fault turn -> create_ticket
+    if _is_elliptical_borrow_request(q_lower, history):
+        return _build_route_result(
+            "tool",
+            metadata,
+            routing_method="deterministic_guard",
+            confidence=0.92,
+            reason="elliptical_borrow_ticket",
+            tool_hint="create_ticket",
             normalized_query=query,
         )
 

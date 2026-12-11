@@ -707,3 +707,101 @@ async def test_arewrite_records_telemetry_exactly_once(monkeypatch: pytest.Monke
         assert get_cognitive_telemetry_snapshot(limit=10)["rewriting"]["total_rewrites"] == 4
     finally:
         clear_cognitive_telemetry()
+
+
+@pytest.mark.asyncio
+async def test_same_domain_sub_scenario_drift_and_hypothetical_anchor_blocking(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Blocks same-domain IT drift & hypothetical-role anchors while preserving legit ellipsis follow-ups."""
+    rewriter = QueryRewriter()
+
+    # 1. Hypothetical onboarding_matrix -> device_borrowing inside IT domain MUST prune UI/UX anchors
+    res_drift = rewriter.rewrite(
+        "备用机借用期限是多久？",
+        history=[
+            HumanMessage(content="我如果入职了UI工程师会给我发什么设备"),
+            AIMessage(content="UI/UX 设计师标准配置为 Mac Studio 与 Pro Display XDR。"),
+        ],
+    )
+    assert res_drift.topic_drift_detected is True
+    assert res_drift.coreference_resolved is False
+    assert "UI" not in res_drift.standalone_query
+    assert "标准配置" not in res_drift.standalone_query
+    assert "Pro Display XDR" not in " ".join(res_drift.sub_queries)
+
+    # 2. Legit same-topic elliptical follow-ups MUST keep working
+    res_borrow_follow = rewriter.rewrite(
+        "如果超过这个天数会扣钱吗？",
+        history=[
+            HumanMessage(content="我如果入职了UI工程师会给我发什么设备"),
+            AIMessage(content="UI/UX 设计师配备 Mac Studio。"),
+            HumanMessage(content="备用机借用期限是多久？"),
+            AIMessage(content="单次借用期限最长为 14 个自然日。"),
+        ],
+    )
+    assert res_borrow_follow.topic_drift_detected is True
+    assert res_borrow_follow.coreference_resolved is True
+    assert "备用机" in res_borrow_follow.standalone_query
+    assert "UI" not in res_borrow_follow.standalone_query
+
+    res_sla_follow = rewriter.rewrite(
+        "P0呢？",
+        history=[
+            HumanMessage(content="P1 故障的响应 SLA 是多久？"),
+            AIMessage(content="P1 紧急故障响应 SLA 为 15 分钟。"),
+        ],
+    )
+    assert res_sla_follow.topic_drift_detected is False
+    assert res_sla_follow.coreference_resolved is True
+    assert "P0" in res_sla_follow.standalone_query
+
+    # 3. LLM path with topic_drift=True does not feed pre-drift hypothetical turns and blocks leaked anchors
+    monkeypatch.setattr(settings, "QUERY_REWRITER_LLM_ENABLED", True)
+    leaky_llm = _FakeRewriterLLM(
+        '{"standalone_query": "UI工程师如何借用备用机？", "sub_queries": ["UI工程师 备用机"], '
+        '"domains": ["IT"], "entities": ["UI工程师", "备用机"], "coreference_resolved": true}'
+    )
+    with patch("backend.rag.query_rewriter.get_rewriter_llm", return_value=leaky_llm):
+        res_guarded = await rewriter.arewrite(
+            "备用机借用期限是多久？",
+            history=[
+                HumanMessage(content="我如果入职了UI工程师会给我发什么设备"),
+                AIMessage(content="UI/UX 设计师配备 Mac Studio。"),
+            ],
+            topic_drift=True,
+        )
+    assert res_guarded.topic_drift_detected is True
+    assert "UI工程师" not in res_guarded.standalone_query
+    assert "我如果入职了UI工程师" not in str(leaky_llm.calls[0]["messages"][-1].content)
+
+    # 4. retrieve_node honors topic_drift_detected statelessly and propagates flag
+    class _Capturer:
+        def __init__(self) -> None:
+            self.queries: List[str] = []
+
+        async def aretrieve(self, **kwargs: Any) -> List[Document]:
+            self.queries.append(str(kwargs.get("query") or ""))
+            return [
+                Document(
+                    page_content="备用机最长借用 14 天。",
+                    metadata={"source_file": "03_IT.md", "rerank_score": 0.9},
+                )
+            ]
+
+    cap = _Capturer()
+    monkeypatch.setattr(retrieve_node_module, "get_hybrid_retriever", lambda **kwargs: cap)
+    monkeypatch.setattr(settings, "QUERY_REWRITER_LLM_ENABLED", False)
+    with patch("backend.rag.hyde.get_hyde_llm", return_value=None):
+        ret_out = await retrieve_node(
+            {
+                "messages": [
+                    HumanMessage(content="我如果入职了UI工程师会给我发什么设备"),
+                    AIMessage(content="UI/UX 设计师配备 Mac Studio。"),
+                    HumanMessage(content="备用机借用期限是多久？"),
+                ],
+                "metadata": {},
+            }
+        )
+    assert ret_out["metadata"]["topic_drift_detected"] is True
+    assert "UI" not in cap.queries[0]

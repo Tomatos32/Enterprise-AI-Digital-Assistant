@@ -23,7 +23,7 @@ from backend.core.runtime_config import get_runtime_config
 from backend.core.telemetry import record_retrieval_observation
 from backend.graph.state import AgentState
 from backend.rag.hyde import get_hyde_generator
-from backend.rag.query_rewriter import get_query_rewriter
+from backend.rag.query_rewriter import get_query_rewriter, slice_history_after_drift
 from backend.rag.retriever import get_hybrid_retriever
 
 logger = logging.getLogger(__name__)
@@ -197,7 +197,13 @@ async def retrieve_node(state: AgentState) -> Dict[str, Any]:
     )
 
     # 0. Multi-Turn Contextual Query Rewriting (+ optional Single-Pass HyDE)
-    history_messages = messages[:-1] if len(messages) > 1 else []
+    raw_history_messages = messages[:-1] if len(messages) > 1 else []
+    meta_topic_drift = bool(metadata.get("topic_drift_detected", False))
+    history_messages, effective_topic_drift = slice_history_after_drift(
+        query=query,
+        history=raw_history_messages,
+        topic_drift=meta_topic_drift,
+    )
     rewriter = get_query_rewriter()
     arewrite_kwargs: Dict[str, Any] = {
         "query": query,
@@ -213,6 +219,8 @@ async def retrieve_node(state: AgentState) -> Dict[str, Any]:
             arewrite_kwargs["skip_llm_on_clear_short"] = bool(
                 metadata.get("enable_query_rewrite", True)
             )
+        if accepts_var_kw or "topic_drift" in rw_params:
+            arewrite_kwargs["topic_drift"] = effective_topic_drift
     except (TypeError, ValueError):
         pass
     rewritten = await rewriter.arewrite(**arewrite_kwargs)
@@ -332,6 +340,9 @@ async def retrieve_node(state: AgentState) -> Dict[str, Any]:
         "short_query_bypass": bool(getattr(rewritten, "short_query_bypass", False)),
         "coreference_resolved": rewritten.coreference_resolved,
         "anchor_topic": rewritten.anchor_topic,
+        "topic_drift_detected": bool(
+            effective_topic_drift or getattr(rewritten, "topic_drift_detected", False)
+        ),
         "hyde_enabled": bool(runtime_cfg.hyde_enabled),
         "hyde_method": hyde_res.method,
         "hyde_domain": hyde_res.domain,

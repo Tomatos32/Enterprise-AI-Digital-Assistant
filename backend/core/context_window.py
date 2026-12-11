@@ -40,7 +40,9 @@ STATIC_GENERATE_RAG_SYSTEM_PROMPT = "\n".join(
         "2. 条理清晰，准确列出关键数额、天数与流程门禁，言简意赅；",
         "3. 若参考依据中未提及用户询问的某个细节（例如未提及押金、特定工龄或额外手续），请直接客观说明「暂无相关规定/制度未提及」，切勿猜测或编造；",
         "4. 系统会在回复下方单独展示参考来源，请勿在正文末尾附加来源清单、文件路径或内部标签；",
-        "5. 严禁编造任何未在依据中提及的流程或数字，严禁使用任何表情符号（Emoji）或泄露内部系统代号。",
+        "5. 严禁编造任何未在依据中提及的流程或数字，严禁使用任何表情符号（Emoji）或泄露内部系统代号；",
+        "6. `[当前用户信息]`代表当前登录员工的真实固定身份与部门，不可变；若历史对话出现“如果入职/假设担任某岗位”的假设问句，切勿将假设岗位当作当前用户的真实岗位或部门；",
+        "7. 制度中的标准配置型号仅代表岗位配发标准，不等同于仓库实时库存；除非 `[动态上下文]` 明确提供 `[实时库存状态]` 的真实查询数值，否则严禁断言具体库存台数、在库型号或现货余量。",
     ]
 )
 
@@ -52,7 +54,8 @@ STATIC_GENERATE_TOOL_SYSTEM_PROMPT = "\n".join(
         "1. 用 1 到 2 句简洁自然的话说清实际办理或查询结果（如事项名称、数量、金额、受理部门、当前进度或查到的核心信息）；",
         "2. 若办理结果中涉及工单、权限、报销或采购申请提交（或上下文已提示「工单中心」），务必在回复中明确使用「工单中心」引导用户查看后续进展，同时严禁输出任何内部编号（如 Ticket ID / Asset Ticket ID）、优先级代码（如 P3）或 SLA 时限明细；",
         "3. 若同时附带业务规则依据，请将关键规定自然融入答复中，不要在正文末尾拼接来源清单或内部标签；",
-        "4. 严禁篡改或编造未确认的数据，严禁使用任何表情符号（Emoji）或泄露内部调试代号。",
+        "4. 严禁篡改或编造未确认的数据，严禁使用任何表情符号（Emoji）或泄露内部调试代号；",
+        "5. `[当前用户信息]`代表当前登录员工的真实固定身份与部门，不受历史假设岗位影响；仅可依据本轮实际执行结果中的真实库存数量与型号作答，若未执行实时库存查询，严禁引用制度标准型号充当实时库存或编造台数。",
     ]
 )
 
@@ -61,7 +64,7 @@ STATIC_GENERATE_APPROVAL_SYSTEM_PROMPT = "\n".join(
         "你是一位专业严谨的企业 AI 智能助手。",
         "审批流转已处理完成，请依据后续 `[动态上下文]` 中的核验结果，用自然清晰的同事口吻向用户说明最终状态（已通过、已驳回或自动审核完成）、物品数量、总金额与后续去向；",
         "如有需要，请引导用户前往「工单中心」或「审批中心」查看进展，不要输出内部流水编号、来源清单或内部标签；",
-        "严禁篡改审批结论或编造未确认的数据，严禁使用任何表情符号（Emoji）。",
+        "同时严守身份不可变与反幻觉准则：`[当前用户信息]`为真实固定身份，不受历史假设岗位影响；严禁篡改审批结论或编造未确认的库存余量、单价与数据，严禁使用任何表情符号（Emoji）。",
     ]
 )
 
@@ -71,7 +74,9 @@ STATIC_GENERATE_CHAT_SYSTEM_PROMPT = "\n".join(
         "请以自然礼貌的同事口吻直接针对用户的当前消息清晰回复：",
         "- 若用户打招呼、寒暄或询问你的能力，请向对方问好并简明说明可以协助处理的日常工作（规章答疑、信息查询、工单协同与审批办理）；",
         "- 若用户请求翻译、润色、总结、撰写文案或通用问答，请直接高质量完成任务，无需强行套用自我介绍模板；",
-        "- 若 `[动态上下文]` 中包含待审批汇总结论或参数追问内容，请严格准确转述，严禁编造数据。",
+        "- 若 `[动态上下文]` 中包含待审批汇总结论或参数追问内容，请严格准确转述，严禁编造数据；",
+        "- `[当前用户信息]`为当前登录员工的真实固定身份，不可被历史对话中的假设岗位改写；未提供 `[实时库存状态]` 的真实查询结果时，严禁编造仓库库存台数、在库型号或现货余量；",
+        "- 若用户仅陈述个人设备或网络故障现象且尚未要求查询库存或创建工单，请先表达理解并简洁询问是否需要协助查询实时库存、申请借用备用设备或提交报修工单，切勿复读无关的入职设备配置或编造库存数据。",
         "严禁使用任何表情符号（Emoji），严禁输出内部协议标签或提及底层技术模块代号。",
     ]
 )
@@ -86,6 +91,7 @@ STATIC_GENERATE_SYSTEM_PROMPT = "\n".join(
         "3. 处理审批结果、待审汇总或参数追问时，严格遵循 `[动态上下文]` 中的真实核验结论与追问内容，严禁编造状态或数据。",
         "4. 处理通用对话、翻译、润色或总结时，直接高质量作答。",
         "5. 严禁使用任何系统表情符号（Emoji），严禁泄露内部路由标签、技术代号或调试术语。",
+        "6. 严守身份不可变与反幻觉准则：`[当前用户信息]`代表当前登录员工的真实固定身份与部门，不受历史假设岗位影响；制度标准配发型号不等同于仓库实时库存，未提供真实库存查询结果时严禁断言库存台数或现货型号。",
     ]
 )
 
@@ -110,7 +116,8 @@ STATIC_AGENT_SYSTEM_PROMPT = "\n".join(
         "1. 若仍需调用业务工具获取信息或执行操作，请仅发出必要的工具调用（支持并行调用多个独立工具）；",
         "2. 严禁重复调用完全相同的工具与参数；若工具返回参数校验错误（VALIDATION_ERROR），请严格依据 error_summary 与 expected_schema 修正后重试；",
         "3. 严禁编造员工邮箱、工号、库存数量或商品单价（如create_purchase缺少单价且用户未提供时，不要猜测价格）；",
-        "4. 当所需工具均已执行完成并获得观测结果后，请不再发起工具调用，直接用专业中文汇总最终结论。",
+        "4. 当所需工具均已执行完成并获得观测结果后，请不再发起工具调用，直接用专业中文汇总最终结论；",
+        "5. `[当前用户信息]`代表当前登录员工的真实固定身份与部门，不可受历史假设岗位影响；制度标准配发型号不等同于仓库实时库存，未调用 `query_inventory` 获取真实库存前严禁陈述库存台数或现货型号。",
     ]
 )
 
@@ -1170,6 +1177,154 @@ async def aclose_background_summaries(timeout_sec: float = 1.0) -> None:
         await asyncio.gather(*still_pending, return_exceptions=True)
 
 
+def format_requester_profile_section(
+    metadata: Optional[Dict[str, Any]],
+    *,
+    include_tenant: bool = False,
+) -> Optional[Tuple[str, str]]:
+    """Formats immutable authenticated requester identity for dynamic context (LocalEnterpriseChatModel compatible)."""
+    meta: Dict[str, Any] = metadata if isinstance(metadata, dict) else {}
+    raw_user = meta.get("user")
+    user_obj: Dict[str, Any] = raw_user if isinstance(raw_user, dict) else {}
+    display_name = str(meta.get("display_name") or user_obj.get("display_name") or "").strip()
+    department = str(meta.get("department") or user_obj.get("department") or "").strip()
+    user_role = str(meta.get("user_role") or user_obj.get("role") or user_obj.get("user_role") or "").strip()
+    tenant_id = str(meta.get("tenant_id") or user_obj.get("tenant_id") or "").strip() if include_tenant else ""
+
+    requester_parts: List[str] = []
+    if display_name:
+        requester_parts.append(f"姓名={display_name}")
+    if department:
+        requester_parts.append(f"部门={department}")
+    if user_role:
+        requester_parts.append(f"角色={user_role}")
+    if tenant_id:
+        requester_parts.append(f"租户={tenant_id}")
+    if not requester_parts:
+        return None
+    requester_parts.append("身份不可变约束=以上为当前登录员工真实固定档案，历史假设岗位不改变当前身份")
+    return ("[当前用户信息]", "，".join(requester_parts))
+
+
+_HYPOTHETICAL_TURN_MARKERS = (
+    "如果我入职", "假如我入职", "假设我入职", "要是入职", "如果入职",
+    "如果我成为", "如果成为", "假如成为", "假设成为", "如果转岗", "入职了",
+)
+_ONBOARDING_POLICY_ARTIFACTS = (
+    "标准配置矩阵", "2.1 新员工入职", "ui/ux 设计师",
+    "pro display xdr", "mac studio", "wacom 绘图板",
+)
+_POLICY_QA_MARKERS = (
+    "依据制度", "[rag answer]", "标准配置", "配发标准", "审批矩阵",
+    "报销标准", "差旅标准", "借用期限", "入职设备", "响应sla",
+)
+_SYMPTOM_FAULT_CUES = (
+    "坏了", "蓝屏", "黑屏", "花屏", "死机", "闪退", "卡死", "卡顿", "很卡",
+    "断网", "掉线", "丢包", "连不上", "打不开", "开不了机", "无法登录", "无信号", "报错",
+)
+
+
+def _frame_combined_text(frame: AtomicTurnFrame) -> str:
+    return "\n".join(str(getattr(m, "content", "") or "") for m in frame.messages).lower()
+
+
+def _is_hypothetical_or_onboarding_frame(frame: AtomicTurnFrame) -> bool:
+    user_text = "\n".join(
+        str(getattr(m, "content", "") or "").lower()
+        for m in frame.messages
+        if isinstance(m, HumanMessage)
+    )
+    if any(m in user_text for m in _HYPOTHETICAL_TURN_MARKERS):
+        return True
+    full_text = _frame_combined_text(frame)
+    return any(art in full_text for art in _ONBOARDING_POLICY_ARTIFACTS)
+
+
+def _is_policy_qa_frame(frame: AtomicTurnFrame) -> bool:
+    if frame.has_tool_chain:
+        return False
+    full_text = _frame_combined_text(frame)
+    return any(m in full_text for m in _POLICY_QA_MARKERS)
+
+
+def filter_history_for_turn(
+    prior_messages: Sequence[BaseMessage],
+    *,
+    intent: str,
+    secondary_intent: str = "",
+    metadata: Optional[Dict[str, Any]] = None,
+    conversation_summary: str = "",
+    current_query: str = "",
+) -> Tuple[List[BaseMessage], str]:
+    """Filters pre-drift / hypothetical policy frames and stale summaries from prompt history."""
+    meta = metadata if isinstance(metadata, dict) else {}
+    norm_intent = (intent or "chat").strip().lower()
+    norm_sec = (secondary_intent or "").strip().lower()
+    eff_query = (current_query or str(meta.get("normalized_query") or "")).strip()
+    eff_q_lower = eff_query.lower()
+
+    meta_drift = bool(meta.get("topic_drift_detected", False))
+    symptom_fault = bool(meta.get("symptom_only_fault", False))
+    if not symptom_fault and norm_intent == "chat" and eff_q_lower:
+        if any(s in eff_q_lower for s in _SYMPTOM_FAULT_CUES) and not any(
+            q in eff_q_lower for q in ("怎么", "如何", "借用", "帮我", "报修", "报备", "工单", "库存", "？", "?")
+        ):
+            symptom_fault = True
+
+    curr_is_onboarding_cont = (
+        norm_intent == "retrieve"
+        and not meta_drift
+        and any(
+            w in eff_q_lower
+            for w in ("入职", "新员工", "新人", "岗位", "角色", "职级", "工程师", "设计师", "标准配置", "配发", "配备", "分配")
+        )
+    )
+
+    frames = group_atomic_turn_frames(prior_messages)
+    kept_frames: List[AtomicTurnFrame] = []
+    pruned_any = False
+
+    for frame in frames:
+        if not curr_is_onboarding_cont and _is_hypothetical_or_onboarding_frame(frame):
+            pruned_any = True
+            continue
+        if symptom_fault and _is_policy_qa_frame(frame):
+            pruned_any = True
+            continue
+        if meta_drift and norm_intent in ("tool", "approval", "agent") and not norm_sec and _is_policy_qa_frame(frame):
+            pruned_any = True
+            continue
+        kept_frames.append(frame)
+
+    if meta_drift and norm_intent == "retrieve" and kept_frames:
+        # On retrieve drift, discard older policy frames prior to the drift boundary
+        if all(_is_policy_qa_frame(f) for f in kept_frames):
+            kept_frames = []
+            pruned_any = True
+
+    kept_messages: List[BaseMessage] = []
+    for frame in kept_frames:
+        kept_messages.extend(frame.messages)
+    kept_messages = sanitize_window_messages(kept_messages)
+
+    eff_summary = (conversation_summary or "").strip()
+    if eff_summary and (
+        pruned_any
+        or symptom_fault
+        or (meta_drift and norm_intent == "retrieve")
+        or (
+            not curr_is_onboarding_cont
+            and any(
+                m in eff_summary.lower()
+                for m in (*_HYPOTHETICAL_TURN_MARKERS, *_ONBOARDING_POLICY_ARTIFACTS, "ui工程师", "ux工程师")
+            )
+        )
+    ):
+        eff_summary = ""
+
+    return kept_messages, eff_summary
+
+
 def format_dynamic_sections(sections: Sequence[Tuple[str, str]]) -> str:
     """Formats labeled dynamic context sections into a single body string."""
     blocks: List[str] = []
@@ -1380,6 +1535,16 @@ def build_agent_prompt_messages(
         prior_raw = []
         active_raw = msg_list
 
+    active_query = str(getattr(active_raw[0], "content", "") or "") if active_raw and isinstance(active_raw[0], HumanMessage) else ""
+    filtered_prior, filtered_summary = filter_history_for_turn(
+        prior_raw,
+        intent=str(metadata.get("intent") or "agent"),
+        secondary_intent=str(metadata.get("secondary_intent") or ""),
+        metadata=metadata,
+        conversation_summary=conversation_summary,
+        current_query=active_query,
+    )
+
     active_trimmed = [
         trim_tool_message(m, max_tokens=tool_cap) if isinstance(m, ToolMessage) else m
         for m in active_raw
@@ -1387,15 +1552,9 @@ def build_agent_prompt_messages(
     active_turn_msgs = sanitize_window_messages(active_trimmed)
 
     dyn_sections: List[Tuple[str, str]] = []
-    requester_parts: List[str] = []
-    if metadata.get("display_name"):
-        requester_parts.append(f"姓名={metadata['display_name']}")
-    if metadata.get("department"):
-        requester_parts.append(f"部门={metadata['department']}")
-    if metadata.get("user_role"):
-        requester_parts.append(f"角色={metadata['user_role']}")
-    if requester_parts:
-        dyn_sections.append(("[当前用户信息]", "，".join(requester_parts)))
+    profile_section = format_requester_profile_section(metadata, include_tenant=False)
+    if profile_section is not None:
+        dyn_sections.append(profile_section)
 
     rag_snippets: List[str] = []
     for idx, doc in enumerate(context_docs[:3], 1):
@@ -1433,13 +1592,13 @@ def build_agent_prompt_messages(
     )
 
     window_res = fit_atomic_window(
-        prior_raw,
+        filtered_prior,
         max_tokens=available_history_budget,
         tool_output_max_tokens=tool_cap,
         keep_latest_frames=0,
     )
 
-    existing_sum = (conversation_summary or "").strip()
+    existing_sum = filtered_summary
     if window_res.overflow_frames:
         cached = get_cached_summary(session_id, window_res.overflow_hash)
         if cached is not None:

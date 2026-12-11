@@ -531,3 +531,49 @@ async def test_audit_slash_rbac_isolation_across_roles(isolated_sqlite_db) -> No
         )
         assert res["intent"] == "chat"
         assert "APP-MATRIX-8801" in res["messages"][-1].content
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "query, expected_intent, expected_tool_hint, expected_symptom_flag",
+    [
+        ("刚好我今天的显示器坏了", "chat", None, True),
+        ("我的电脑蓝屏了", "chat", None, True),
+        ("我的网络很卡，帮我报备", "tool", "create_ticket", False),
+        ("我想借用一台，并且申请修复我工位的网络", "tool", "create_ticket", False),
+        ("显示器坏了怎么报修？", "retrieve", None, False),
+        ("显示器还有多少库存？", "tool", "query_inventory", False),
+    ],
+)
+async def test_symptom_fault_vs_repair_and_policy_matrix(
+    query: str,
+    expected_intent: str,
+    expected_tool_hint: str | None,
+    expected_symptom_flag: bool,
+) -> None:
+    """Ensures symptom-only faults route to chat while explicit report/repair actions stay create_ticket."""
+    res = await router_node({"messages": [HumanMessage(content=query)]})
+    assert res["intent"] == expected_intent
+    assert res["metadata"].get("symptom_only_fault") is expected_symptom_flag
+    if expected_tool_hint is not None:
+        assert res["metadata"].get("tool_hint") == expected_tool_hint
+
+
+@pytest.mark.asyncio
+async def test_tier2_safety_guard_blocks_llm_symptom_fault_misfire(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Even if Tier 2 LLM classifies a symptom-only statement as retrieve/inventory, safety guard forces chat."""
+    monkeypatch.setattr(settings, "ROUTER_LLM_ENABLED", True)
+    misfire_llm = _FakeRouterLLM(
+        '{"intent":"tool","secondary_intent":null,"tool_hint":"query_inventory","confidence":0.96,"reason":"stock"}'
+    )
+    with monkeypatch.context() as mp:
+        mp.setattr(router_module, "get_router_llm", lambda timeout_sec=2.5: misfire_llm)
+        guarded = await router_module._classify_with_llm(
+            query="刚好我今天的显示器坏了",
+            q_lower="刚好我今天的显示器坏了",
+            history=[],
+        )
+    assert guarded is not None
+    assert guarded["intent"] == "chat"
+    assert guarded["tool_hint"] is None
+    assert guarded["reason"] == "safety_guard_symptom_only_fault"
