@@ -530,7 +530,10 @@ async def test_compound_retrieve_then_tool_trajectory(disable_live_router_llm):
     assert result["metadata"].get("tool_executed") is True
     assert any(isinstance(m, ToolMessage) and m.name == "query_inventory" for m in result["messages"])
     final_content = result["messages"][-1].content
-    assert "[Tool Answer]" in final_content
+    assert "[Tool Answer]" not in final_content
+    assert "【依据制度】" not in final_content
+    assert "MacBook" in final_content
+    assert result["metadata"]["answer_kind"] == "tool"
 
 
 @pytest.mark.asyncio

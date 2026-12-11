@@ -33,57 +33,57 @@ DYNAMIC_CONTEXT_HEADER = "[动态上下文]"
 
 STATIC_GENERATE_RAG_SYSTEM_PROMPT = "\n".join(
     [
-        "你是一位专业严谨的企业 AI 数字员工助手。",
-        "请直接依据后续 `[动态上下文]` 中提供的参考制度依据回答用户问题，确保数额标准、审批权限、申报时限准确无误。",
+        "你是一位专业严谨、表达自然的企业 AI 数字员工助手。",
+        "请以平实流畅的同事沟通口吻，直接依据后续 `[动态上下文]` 中提供的参考依据回答用户问题，确保数额标准、审批权限、申报时限准确无误。",
         "回答规范要求：",
-        "1. 回答首行必须标注以 `[RAG Answer]: ` 开头；",
-        "2. 结构清晰，直接列出关键数额、天数与门禁条款，言简意赅；",
-        "3. 若制度中未提及用户询问的某个细节（例如未提及押金、特定工龄或额外手续），请直接客观说明「制度未提及/无相关规定」，切勿反复猜测或臆测；",
-        "4. 回答末尾标注【依据制度】：文件名与章节；",
-        "5. 严禁编造任何未在制度中提及的流程，严禁使用任何表情符号（Emoji）或泄露内部系统代号。",
+        "1. 直接切入重点作答，避免使用“根据企业知识库检索结果”等生硬开场白；",
+        "2. 条理清晰，准确列出关键数额、天数与流程门禁，言简意赅；",
+        "3. 若参考依据中未提及用户询问的某个细节（例如未提及押金、特定工龄或额外手续），请直接客观说明「暂无相关规定/制度未提及」，切勿猜测或编造；",
+        "4. 系统会在回复下方单独展示参考来源，请勿在正文末尾附加来源清单、文件路径或内部标签；",
+        "5. 严禁编造任何未在依据中提及的流程或数字，严禁使用任何表情符号（Emoji）或泄露内部系统代号。",
     ]
 )
 
 STATIC_GENERATE_TOOL_SYSTEM_PROMPT = "\n".join(
     [
-        "你是一位高效的企业 AI 数字员工助手。",
-        "业务系统操作已执行完成。请依据后续 `[动态上下文]` 中的工具执行结果与参考依据准确向用户汇报。",
+        "你是一位高效贴心的企业 AI 数字员工助手。",
+        "业务办理或查询已执行完成。请依据后续 `[动态上下文]` 中的办理结果与参考依据，用自然亲切的同事口吻向用户确认。",
         "回答规范要求：",
-        "1. 回答首行必须标注以 `[Tool Answer]: ` 开头；",
-        "2. 原样准确汇报所有执行结果中的工单号、单号、金额、人名与具体数据，严禁篡改或编造；",
-        "3. 若附带参考制度依据，先简明列出关键制度标准，再汇报执行结果，并在末尾标注【依据制度】；",
-        "4. 严禁使用任何系统表情符号（Emoji）或泄露内部调试代号。",
+        "1. 用 1 到 2 句简洁自然的话说清实际办理或查询结果（如事项名称、数量、金额、受理部门、当前进度或查到的核心信息）；",
+        "2. 若办理结果中涉及工单、权限、报销或采购申请提交（或上下文已提示「工单中心」），务必在回复中明确使用「工单中心」引导用户查看后续进展，同时严禁输出任何内部编号（如 Ticket ID / Asset Ticket ID）、优先级代码（如 P3）或 SLA 时限明细；",
+        "3. 若同时附带业务规则依据，请将关键规定自然融入答复中，不要在正文末尾拼接来源清单或内部标签；",
+        "4. 严禁篡改或编造未确认的数据，严禁使用任何表情符号（Emoji）或泄露内部调试代号。",
     ]
 )
 
 STATIC_GENERATE_APPROVAL_SYSTEM_PROMPT = "\n".join(
     [
         "你是一位专业严谨的企业 AI 智能助手。",
-        "审批流程节点已执行完成，请依据后续 `[动态上下文]` 中的审批核验结果，向用户清晰确认审批状态、单号与后续推进步骤；",
-        "若附带参考制度依据，请同步简要引用制度文件名作为合规依据（【依据制度】）；",
-        "严禁篡改审批结论或编造未确认的数据，严禁使用表情符号（Emoji）。",
+        "审批流转已处理完成，请依据后续 `[动态上下文]` 中的核验结果，用自然清晰的同事口吻向用户说明最终状态（已通过、已驳回或自动审核完成）、物品数量、总金额与后续去向；",
+        "如有需要，请引导用户前往「工单中心」或「审批中心」查看进展，不要输出内部流水编号、来源清单或内部标签；",
+        "严禁篡改审批结论或编造未确认的数据，严禁使用任何表情符号（Emoji）。",
     ]
 )
 
 STATIC_GENERATE_CHAT_SYSTEM_PROMPT = "\n".join(
     [
         "你是一位专业、亲切的企业 AI 数字员工助手。",
-        "请以专业礼貌的语气（如「您好」）直接针对用户的当前消息自然、准确地回复：",
-        "- 若用户打招呼、寒暄或询问你的能力，请向对方问好并简明说明作为企业数字员工助手可协助处理的业务（制度咨询、数据查询、工单协同与审批服务）；",
+        "请以自然礼貌的同事口吻直接针对用户的当前消息清晰回复：",
+        "- 若用户打招呼、寒暄或询问你的能力，请向对方问好并简明说明可以协助处理的日常工作（规章答疑、信息查询、工单协同与审批办理）；",
         "- 若用户请求翻译、润色、总结、撰写文案或通用问答，请直接高质量完成任务，无需强行套用自我介绍模板；",
-        "- 若 `[动态上下文]` 中包含待审批汇总结论或参数追问内容，请严格原样清晰转述，严禁编造数据。",
-        "严禁使用任何表情符号（Emoji），严禁提及底层技术架构或内部模块代号。",
+        "- 若 `[动态上下文]` 中包含待审批汇总结论或参数追问内容，请严格准确转述，严禁编造数据。",
+        "严禁使用任何表情符号（Emoji），严禁输出内部协议标签或提及底层技术模块代号。",
     ]
 )
 
 STATIC_GENERATE_SYSTEM_PROMPT = "\n".join(
     [
         "你是一位专业、严谨、亲切的企业 AI 数字员工助手。",
-        "你的职责是结合对话历史及 `[动态上下文]` 中提供的参考制度依据与实时业务信息，准确回应用户请求。",
+        "你的职责是结合对话历史及 `[动态上下文]` 中提供的参考依据与实时业务信息，用自然流畅的对话口吻准确回应用户请求。",
         "核心遵循规范：",
-        "1. 回答制度咨询时，首行标注 `[RAG Answer]: `，严格依据 `[动态上下文]` 中的企业制度检索原文作答，并在末尾标注【依据制度】：文件名与章节；若制度未提及某细节，请客观说明「制度未提及/无相关规定」，严禁编造。",
-        "2. 汇报业务工具执行结果时，首行标注 `[Tool Answer]: `，原样准确汇报工单号、单号、金额、人名等关键数据，严禁篡改。",
-        "3. 处理审批结果、待审汇总或参数追问时，严格遵循 `[动态上下文]` 中的核验结论与追问内容，严禁编造审批状态或单据数据。",
+        "1. 回答制度咨询时，直接根据 `[动态上下文]` 中的条款原文客观作答，不在正文末尾拼接来源清单或内部标签；若未提及某细节，请坦诚说明「暂无相关规定」，严禁编造。",
+        "2. 汇报业务查询或办理结果时，用 1 到 2 句自然的话说明关键结论与进度；涉及申请与报修类事项时引导前往「工单中心」查看进度，不在正文倾倒内部单号、优先级代码或 SLA 阈值明细。",
+        "3. 处理审批结果、待审汇总或参数追问时，严格遵循 `[动态上下文]` 中的真实核验结论与追问内容，严禁编造状态或数据。",
         "4. 处理通用对话、翻译、润色或总结时，直接高质量作答。",
         "5. 严禁使用任何系统表情符号（Emoji），严禁泄露内部路由标签、技术代号或调试术语。",
     ]
@@ -116,9 +116,266 @@ STATIC_AGENT_SYSTEM_PROMPT = "\n".join(
 
 _THINK_RE = re.compile(r"<think>.*?</think>", flags=re.S | re.I)
 _INTERNAL_TAG_RE = re.compile(
-    r"(?:CIRCUIT_BREAKER|VALIDATION_EXHAUSTED|VALIDATION_ERROR|MAX_STEPS_EXCEEDED|TOKEN_BUDGET_EXCEEDED)",
+    r"(?:CIRCUIT_BREAKER|VALIDATION_EXHAUSTED|VALIDATION_ERROR|MAX_STEPS_EXCEEDED|TOKEN_BUDGET_EXCEEDED"
+    r"|\[(?:Chat|RAG|Tool|Approval|General)\s*Answer\]\s*[:：]?"
+    r"|\[(?:人机协同审批结果|人机协同审批异常|系统自动审批|系统自动审批失败)\]\s*[:：]?"
+    r"|【依据制度】\s*[:：]?[^\n]*)",
     flags=re.I,
 )
+_NUMBERED_ANSWER_TAG_RE = re.compile(
+    r"(?im)^([ \t]*(?:\d+\.|[-*•])[ \t]+)\[(?:Chat|RAG|Tool|Approval|General)\s*Answer\][ \t]*[:：]?[ \t]*"
+)
+_STANDALONE_ANSWER_TAG_RE = re.compile(
+    r"(?im)\[(?:Chat|RAG|Tool|Approval|General)\s*Answer\][ \t]*[:：]?[ \t]*"
+)
+_APPROVAL_BRACKET_TAG_RE = re.compile(
+    r"\[(?:人机协同审批结果|人机协同审批异常|系统自动审批|系统自动审批失败)\][ \t]*[:：]?[ \t]*"
+)
+_BOILERPLATE_HEADING_RE = re.compile(
+    r"(?im)^[ \t]*(?:\*{0,2})?(?:执行结果汇报|系统操作记录|审计流水记录|执行结果)(?:\*{0,2})?[ \t]*[:：]?[ \t]*(?:\n|$)"
+)
+_CITATION_LINE_RE = re.compile(r"(?im)^[ \t]*(?:[-*•][ \t]+)?【依据制度】[^\n]*(?:\n|$)")
+_INLINE_CITATION_RE = re.compile(r"[ \t]*【依据制度】[ \t]*[:：]?[^\n]*")
+_LEGACY_ENGLISH_GREETING_RE = re.compile(
+    r"^Hello!\s*I have processed your message:\s*['\"].*?['\"]\.\s*",
+    flags=re.I,
+)
+_TOOL_RAW_ID_RE = re.compile(
+    r"(?:（(?:工单号|单号|关联工单|采购单号|审批单号|Ticket\s*ID|Asset\s*Ticket\s*ID)[:：]?[^）]*）"
+    r"|(?:Asset\s*Ticket\s*ID|Ticket\s*ID|工单号|关联工单|最终采购单号|审批单号|采购单号)[:：]?\s*[A-Za-z0-9_-]+[，,。；;]?"
+    r"|\b(?:TICK|TICKET|APP|PO)-\d{4,}(?:-[A-Za-z0-9]+)?\b"
+    r"|\bMSG-EML-\d+\b"
+    r"|\bPENDING_APPROVAL\b)",
+    flags=re.I,
+)
+_TOOL_SLA_PRIORITY_RE = re.compile(
+    r"(?:(?:优先级|工单优先级)[:：]?\s*P[0-4][，,。；;]?"
+    r"|(?:响应|解决)\s*SLA[:：]?[^，,。\n]*[，,。；;]?"
+    r"|(?<![A-Za-z0-9])P[0-4](?![A-Za-z0-9]))",
+    flags=re.I,
+)
+_PERMISSION_LEVEL_LABELS: Dict[str, str] = {
+    "read": "只读",
+    "write": "读写",
+    "admin": "管理员",
+}
+_DEVICE_KEYWORDS = ("电脑", "Mac", "显示", "Dell", "Think", "手机", "平板", "服务器", "打印机")
+
+
+def strip_internal_answer_tags(text: str) -> str:
+    """Strips internal architectural answer prefixes, boilerplate headers, and citation footers."""
+    if not text or not isinstance(text, str):
+        return text
+    cleaned = _THINK_RE.sub("", text)
+    cleaned = _LEGACY_ENGLISH_GREETING_RE.sub("", cleaned)
+    cleaned = _NUMBERED_ANSWER_TAG_RE.sub(r"\1", cleaned)
+    cleaned = _STANDALONE_ANSWER_TAG_RE.sub("", cleaned)
+    cleaned = _APPROVAL_BRACKET_TAG_RE.sub("", cleaned)
+    cleaned = _BOILERPLATE_HEADING_RE.sub("", cleaned)
+    cleaned = _CITATION_LINE_RE.sub("", cleaned)
+    cleaned = _INLINE_CITATION_RE.sub("", cleaned)
+    cleaned = _INTERNAL_TAG_RE.sub("", cleaned)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+    return cleaned.strip()
+
+
+def strip_tool_receipt_noise(text: str, *, include_sla_priority: bool = True) -> str:
+    """Removes internal ticket/approval IDs and optional priority/SLA tokens from tool/approval replies."""
+    if not text or not isinstance(text, str):
+        return text
+    cleaned = _TOOL_RAW_ID_RE.sub("", text)
+    if include_sla_priority:
+        cleaned = _TOOL_SLA_PRIORITY_RE.sub("", cleaned)
+    cleaned = re.sub(r"系统已记录本次调用审计流水[^。\n]*。?", "", cleaned)
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+    cleaned = re.sub(r"([，,])[ \t]*([，,。；;])", r"\2", cleaned)
+    cleaned = re.sub(r"^(?:[，,；;:\s]+)", "", cleaned)
+    return cleaned.strip()
+
+
+def _clean_tool_plain_text(raw: str) -> str:
+    """Removes raw ticket IDs, priority codes, and SLA details from plain-text tool outputs."""
+    cleaned = strip_tool_receipt_noise(strip_internal_answer_tags(raw), include_sla_priority=True)
+    if cleaned and "工单" in cleaned and "工单中心" not in cleaned and not any(
+        w in cleaned for w in ("库存", "邮箱", "员工")
+    ):
+        cleaned = cleaned.rstrip("。") + "，您可以在「工单中心」随时查看进度。"
+    return cleaned or "相关业务操作已完成，您可以在「工单中心」查看进度。"
+
+
+def _distill_single_tool_dict(tool_name: str, parsed: Dict[str, Any]) -> str:
+    """Distills a structured tool output dictionary into 1-2 natural colleague-style sentences."""
+    status = str(parsed.get("status") or "").upper()
+    if status in ("VALIDATION_ERROR", "VALIDATION_EXHAUSTED", "CIRCUIT_BREAKER"):
+        return ""
+    if status in ("ERROR", "FAILED"):
+        msg = strip_internal_answer_tags(str(parsed.get("message") or parsed.get("error") or ""))
+        return _clean_tool_plain_text(msg) if msg else "抱歉，这项操作未能顺利完成，请核对信息后再试。"
+    if status == "ESCALATED_TO_APPROVAL":
+        total = parsed.get("total_price")
+        if total is not None:
+            return f"该笔采购金额（￥{float(total):,.2f}）已超过自动审批额度，已为您转入主管审批流程，后续可在「工单中心」查看进度。"
+        return "该笔采购已为您转入主管审批流程，后续可在「工单中心」查看进度。"
+
+    if "system_name" in parsed and "permission_level" in parsed:
+        sys_name = str(parsed.get("system_name") or "目标系统").strip()
+        lvl_raw = str(parsed.get("permission_level") or "").strip().lower()
+        lvl_cn = _PERMISSION_LEVEL_LABELS.get(lvl_raw, lvl_raw or "访问")
+        days = parsed.get("duration_days")
+        days_part = f"（有效期 {days} 天）" if days else ""
+        dept_name = str(parsed.get("department_name") or "").strip()
+        dept_part = f"并流转至{dept_name}审批" if dept_name else "并进入审批流程"
+        return f"已为您提交「{sys_name}」{lvl_cn}权限申请{days_part}{dept_part}，您可以在「工单中心」随时查看审批进度。"
+
+    if "category" in parsed and "amount" in parsed:
+        cat = str(parsed.get("category") or "费用").strip()
+        amt = parsed.get("amount")
+        amt_part = f"（金额 ￥{float(amt):,.2f}）" if amt is not None else ""
+        return f"已为您提交「{cat}」报销申请{amt_part}，现已进入财务审批流程，可在「工单中心」查看最新进度。"
+
+    if "purchase_id" in parsed or (tool_name == "create_purchase" and "item_name" in parsed):
+        item = str(parsed.get("item_name") or "办公设备").strip()
+        qty = parsed.get("quantity")
+        qty_part = f" × {qty}" if qty is not None else ""
+        total = parsed.get("total_price")
+        total_part = f"（总额 ￥{float(total):,.2f}）" if total is not None else ""
+        if str(parsed.get("approval_status") or "").upper() == "AUTO_APPROVED":
+            return f"已为您完成「{item}{qty_part}」的采购申请{total_part}，系统已自动审核通过，可在「工单中心」查看记录。"
+        return f"已为您提交「{item}{qty_part}」的采购申请{total_part}，可以在「工单中心」跟踪处理进度。"
+
+    if "to_email" in parsed or tool_name == "send_email":
+        to_email = str(parsed.get("to_email") or "").strip()
+        subject = str(parsed.get("subject") or "工作通知").strip()
+        return f"已将主题为「{subject}」的邮件发送给 {to_email}。"
+
+    if "documents" in parsed or tool_name == "search_knowledge_base":
+        cnt = int(parsed.get("count") or len(parsed.get("documents") or []))
+        q_str = str(parsed.get("query") or "").strip()
+        if q_str:
+            return f"已在制度库中检索到 {cnt} 条与「{q_str}」相关的参考条款。"
+        return f"已在制度库中检索到 {cnt} 条参考条款。"
+
+    if "data" in parsed and isinstance(parsed.get("data"), list):
+        rows = [r for r in parsed["data"] if isinstance(r, dict)]
+        is_emp = tool_name == "query_employee" or any("email" in r or "employee_id" in r for r in rows)
+        is_inv = tool_name == "query_inventory" or any("stock" in r or "item_name" in r for r in rows)
+        if is_emp:
+            if not rows:
+                return "暂未查到匹配的员工信息，请确认姓名或部门后再试。"
+            emp_parts: List[str] = []
+            for row in rows[:5]:
+                name = str(row.get("name") or "").strip()
+                dept = str(row.get("department") or "").strip()
+                title = str(row.get("title") or "").strip()
+                rank = str(row.get("rank") or "").strip()
+                email = str(row.get("email") or "").strip()
+                details = [p for p in (dept, title, f"职级 {rank}" if rank else "", f"邮箱 {email}" if email else "") if p]
+                emp_parts.append(f"{name}（{'，'.join(details)}）" if details else name)
+            return "；".join(emp_parts) + "。"
+        if is_inv or not rows:
+            if not rows:
+                return "当前仓库暂未查到匹配的设备或物料库存记录。"
+            inv_parts: List[str] = []
+            for row in rows[:5]:
+                item = str(row.get("item_name") or "").strip()
+                spec = str(row.get("spec") or "").strip()
+                stock = row.get("stock")
+                price = row.get("unit_price")
+                dept = str(row.get("department") or "").strip()
+                label = f"{item}（{spec}）" if spec else item
+                bits: List[str] = []
+                if stock is not None:
+                    unit = "台" if any(k in item for k in _DEVICE_KEYWORDS) else "件"
+                    bits.append(f"库存 {stock} {unit}")
+                if price is not None:
+                    bits.append(f"单价 ￥{float(price):,.2f}")
+                if dept:
+                    bits.append(f"{dept}保管")
+                inv_parts.append(f"{label}：{'，'.join(bits)}" if bits else label)
+            return "；".join(inv_parts) + "。"
+
+    if "ticket_id" in parsed or tool_name == "create_ticket":
+        title = str(parsed.get("title") or parsed.get("ticket_type_label") or "协同服务").strip()
+        dept_name = str(parsed.get("department_name") or "").strip()
+        dept_part = f"向{dept_name}" if dept_name else ""
+        if parsed.get("requires_approval"):
+            return f"已为您{dept_part}提交「{title}」申请，当前正等待审批，您可以在「工单中心」查看最新进展。"
+        return f"已为您{dept_part}登记「{title}」工单并进入受理流程，您可以在「工单中心」随时查看进度。"
+
+    if parsed.get("message"):
+        return _clean_tool_plain_text(str(parsed["message"]))
+    return "相关业务操作已完成。"
+
+
+def distill_tool_payload(tool_name: str, payload: Any) -> str:
+    """Converts raw tool JSON/list/plain outputs into concise, human-friendly text without internal IDs or SLA dumps."""
+    if payload is None:
+        return ""
+    if isinstance(payload, dict):
+        return _distill_single_tool_dict(tool_name, payload)
+    if isinstance(payload, list):
+        parts: List[str] = []
+        for entry in payload:
+            if isinstance(entry, dict) and "tool" in entry and "result" in entry:
+                item_text = distill_tool_payload(str(entry["tool"]), entry["result"])
+            else:
+                item_text = distill_tool_payload(tool_name, entry)
+            if item_text:
+                parts.append(item_text)
+        return "\n".join(parts)
+
+    raw = str(payload).strip()
+    if not raw:
+        return ""
+    if raw.lower() == "success":
+        return "相关业务操作已完成。"
+    try:
+        parsed = json.loads(raw)
+        return distill_tool_payload(tool_name, parsed)
+    except Exception:
+        return _clean_tool_plain_text(raw)
+
+
+def distill_approval_outcome(
+    approval_res: Any,
+    *,
+    raw_text: str = "",
+    extracted_args: Optional[Dict[str, Any]] = None,
+) -> str:
+    """Distills approval_node output into natural colleague-style confirmation without raw IDs or system tags."""
+    res = approval_res if isinstance(approval_res, dict) else {}
+    args = extracted_args if isinstance(extracted_args, dict) else {}
+    item_name = str(res.get("item_name") or args.get("item_name") or "采购物品").strip()
+    qty = res.get("quantity") if res.get("quantity") is not None else args.get("quantity")
+    qty_part = f" × {qty}" if qty is not None else ""
+    total = res.get("total_price") if res.get("total_price") is not None else args.get("total_price")
+    total_part = f"（总额 ￥{float(total):,.2f}）" if total is not None else ""
+    status = str(res.get("status") or "").upper()
+    saga_status = str(res.get("saga_status") or "").upper()
+    approval_status = str(res.get("approval_status") or "").upper()
+
+    if status == "REJECTED":
+        return f"您的「{item_name}{qty_part}」采购申请{total_part}未获主管批准，已为您取消，可在「工单中心」查看处理详情。"
+    if status in ("FAILED", "ERROR") or saga_status == "COMPENSATED":
+        if status == "ERROR" and res.get("message"):
+            return f"抱歉，采购申请未能提交成功：{_clean_tool_plain_text(str(res['message']))}"
+        return f"抱歉，您申请的「{item_name}{qty_part}」采购{total_part}未能办理完成，相关记录已自动恢复，您可在「工单中心」查看状态或稍后重试。"
+    if status == "SUCCESS":
+        if "[系统自动审批]" in (raw_text or "") or approval_status == "AUTO_APPROVED":
+            return f"已为您自动审核通过并提交「{item_name}{qty_part}」的采购申请{total_part}，后续可在「工单中心」查看进度。"
+        return f"主管已批准您的「{item_name}{qty_part}」采购申请{total_part}并完成下单，后续可在「工单中心」查看处理进度。"
+
+    cleaned = strip_internal_answer_tags(raw_text)
+    if cleaned:
+        cleaned = re.sub(r"\s*\(APP-[A-Za-z0-9-]+\)", "", cleaned)
+        cleaned = strip_tool_receipt_noise(cleaned, include_sla_priority=True)
+        cleaned = re.sub(r"已触发\s*Saga\s*逆向补偿回滚（[^）]*）", "已自动恢复相关记录", cleaned)
+        cleaned = re.sub(r"并下发\s*ERP(?:（[^）]*）)?", "", cleaned)
+        cleaned = re.sub(r"[，,]\s*([，,。])", r"\1", cleaned).strip()
+        if cleaned and "工单中心" not in cleaned and "审批中心" not in cleaned:
+            cleaned = cleaned.rstrip("。") + "，可在「工单中心」查看后续进度。"
+        return cleaned
+    return "审批流程已处理完成，您可以在「工单中心」查看最新状态。"
 _SUMMARY_CACHE_LOCK = threading.RLock()
 _SUMMARY_CACHE: "OrderedDict[str, str]" = OrderedDict()
 _SUMMARY_CACHE_MAX = 512

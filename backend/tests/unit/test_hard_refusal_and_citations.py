@@ -210,7 +210,10 @@ async def test_generate_node_hard_refusal_blocks_hallucinating_llm(
 
         assert get_llm_calls == 0
         assert ainvoke_calls == 0
-        assert answer.startswith("[RAG Answer]:")
+        assert "[RAG Answer]" not in answer
+        assert "【依据制度】" not in answer
+        assert "暂未在知识库中检索到" in answer
+        assert result["metadata"]["answer_kind"] == "refusal"
         assert any(owner in answer for owner in ("HR", "财务部", "归口部门"))
         for bad in forbidden_debug_tokens:
             assert bad not in answer, f"Leaked forbidden token '{bad}' in refusal: {answer}"
@@ -256,7 +259,10 @@ async def test_generate_node_preserves_grounding_and_prefix_cache_for_confident_
     dynamic_1 = "\n".join(str(m.content) for m in batch1[1:-1])
     assert "02_PROCUREMENT.md" in dynamic_1
     assert "审批权限" in dynamic_1
-    assert "[RAG Answer]:" in res_rerank["messages"][0].content
+    assert "[RAG Answer]" not in res_rerank["messages"][0].content
+    assert "【依据制度】" not in res_rerank["messages"][0].content
+    assert "CFO" in res_rerank["messages"][0].content
+    assert res_rerank["metadata"]["answer_kind"] == "rag"
 
     # 2. Confident dense score >= max(0.20, floor) without rerank_score
     res_dense = await generate_node(
@@ -285,7 +291,10 @@ async def test_generate_node_preserves_grounding_and_prefix_cache_for_confident_
     assert "04_FINANCE_TRAVEL.md" in dynamic_2
     assert "住宿标准" in dynamic_2
     assert batch1[0].content == batch2[0].content
-    assert "[RAG Answer]:" in res_dense["messages"][0].content
+    assert "[RAG Answer]" not in res_dense["messages"][0].content
+    assert "【依据制度】" not in res_dense["messages"][0].content
+    assert "依据制度规定" in res_dense["messages"][0].content
+    assert res_dense["metadata"]["answer_kind"] == "rag"
 
 
 # ---------------------------------------------------------------------------

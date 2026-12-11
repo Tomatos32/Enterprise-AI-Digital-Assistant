@@ -36,6 +36,11 @@ from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, Field, SecretStr
 
 from backend.core.config import settings
+from backend.core.context_window import (
+    distill_approval_outcome,
+    distill_tool_payload,
+    strip_internal_answer_tags,
+)
 from backend.core.http_pool import get_async_http_client, get_async_http_client_or_ephemeral
 from backend.core.resilience import acquire_subsystem_semaphore, async_retry_with_backoff
 
@@ -438,10 +443,15 @@ class LocalEnterpriseChatModel(BaseChatModel):
         """Formats clean user-facing summary from ReAct tool observations."""
         parts: List[str] = []
         for idx, tm in enumerate(tool_msgs, 1):
-            t_name = getattr(tm, "name", None) or f"step_{idx}"
-            raw = str(tm.content).strip()
-            parts.append(f"{idx}. [{t_name}] {raw}")
-        return "已完成多步业务处理：\n" + "\n".join(parts)
+            t_name = str(getattr(tm, "name", None) or f"step_{idx}")
+            distilled = distill_tool_payload(t_name, getattr(tm, "content", ""))
+            if distilled:
+                parts.append(distilled)
+        if not parts:
+            return "已为您完成相关业务核查与处理。"
+        if len(parts) == 1:
+            return parts[0]
+        return "已为您核查并处理以下事项：\n" + "\n".join(f"- {p}" for p in parts)
 
     def _synthesize_response(self, messages: List[BaseMessage]) -> str:
         """Synthesizes structured enterprise response based on static system rules and dynamic context."""
@@ -489,7 +499,7 @@ class LocalEnterpriseChatModel(BaseChatModel):
         # 0.4. Check for semantic slot clarification prompt (zero-hallucination deterministic pass-through)
         if "[Slot Clarification Needed]" in clean_system_text:
             match = re.search(
-                r"\[Clarification Question\]:\s*(.*?)(?:\n+\[(?:当前用户信息|对话历史摘要|当前日期)\]|$)",
+                r"\[Clarification Question\]:\s*(.*?)(?:\n+\[(?:当前用户信息|对话历史摘要|当前日期)\]|【参考制度依据】|$)",
                 clean_system_text,
                 re.DOTALL,
             )
@@ -506,23 +516,15 @@ class LocalEnterpriseChatModel(BaseChatModel):
             )
             approval_res = match.group(1).strip() if match else "审批流程已处理完成。"
             approval_res = approval_res.split("【参考制度依据】", 1)[0].strip()
-            if "【参考制度依据】" in clean_system_text:
-                cited_docs = re.findall(r"【参考制度[^】]*】《(.*?)》", clean_system_text)
-                if cited_docs:
-                    unique_docs = "、".join(f"《{d}》" for d in dict.fromkeys(cited_docs))
-                    return f"{approval_res}\n\n【依据制度】：{unique_docs}"
-            return approval_res
+            return distill_approval_outcome({}, raw_text=approval_res)
 
         # 0.8. Check for self-correction / low confidence flag
         if "[Self-Correction: Low Confidence / No Direct Match]" in clean_system_text:
             return (
-                f"[RAG Answer]: 经企业现行制度知识库检索与自校验：\n\n"
-                f"暂未在知识库中检索到与「{query}」直接相关的规章制度条款。\n\n"
-                f"**建议处理路径**：\n"
-                f"1. 如涉及具体行政或薪资人事审批，建议咨询 HR 共享服务中心（SSC）；\n"
-                f"2. 如涉及重大财务付款与预算指标，请联系财务部专管员核实；\n"
-                f"3. 如该事项为新增业务场景，请发起工单报送制度归口部门进行合规评估。\n\n"
-                f"【依据制度】：暂无直接命中条款（系统已启动自校验反思，避免事实幻觉）"
+                f"暂未在知识库中检索到与「{query}」直接相关的制度条款，建议按对应业务向以下部门核实：\n"
+                "- 人事与行政事项：咨询 HR 共享服务中心；\n"
+                "- 财务与预算付款事项：联系财务部核实；\n"
+                "- 新增业务场景：可联系对应制度归口部门确认。"
             )
 
         # 1. Check for tool execution status (supports compound RAG + Tool grounding)
@@ -533,18 +535,7 @@ class LocalEnterpriseChatModel(BaseChatModel):
                 tool_section,
                 maxsplit=1,
             )[0].strip()
-            tool_res = tool_section or "操作已成功提交"
-            rag_note = ""
-            if "【参考制度依据】" in clean_system_text:
-                cited_docs = re.findall(r"【参考制度[^】]*】《(.*?)》", clean_system_text)
-                if cited_docs:
-                    unique_docs = "、".join(f"《{d}》" for d in dict.fromkeys(cited_docs))
-                    rag_note = f"\n\n【依据制度】：{unique_docs}"
-            return (
-                f"[Tool Answer]: 业务操作执行完成。\n\n"
-                f"**执行结果**：\n{tool_res}\n\n"
-                f"系统已记录本次调用审计流水，如有审批节点流转，您可随时在控制台查看进展。{rag_note}"
-            )
+            return distill_tool_payload("tool", tool_section) or "相关业务操作已完成，您可以在「工单中心」查看进度。"
 
         # 2. Check for RAG context in system or dynamic context message
         if "【参考制度依据】：" in clean_system_text or "【参考制度依据】:" in clean_system_text or (
@@ -558,31 +549,28 @@ class LocalEnterpriseChatModel(BaseChatModel):
             if match and match.group(1).strip():
                 raw_context = match.group(1).strip()
                 doc_lines = []
-                cited_docs = []
                 for line in raw_context.splitlines():
                     line_s = line.strip()
                     if not line_s:
                         continue
                     if "【参考制度" in line_s and "《" in line_s:
-                        t_match = re.search(r"《(.*?)》", line_s)
-                        if t_match and t_match.group(1) not in cited_docs:
-                            cited_docs.append(t_match.group(1))
-                    elif not line_s.startswith("#") and not line_s.startswith("---"):
+                        continue
+                    if not line_s.startswith("#") and not line_s.startswith("---"):
                         doc_lines.append(line_s)
 
-                doc_str = "、".join(f"《{d}》" for d in cited_docs) if cited_docs else "企业规章制度库"
-                body_snippet = "\n".join(doc_lines[:8])
-                return (
-                    f"[RAG Answer]: 根据企业权威制度（{doc_str}）相关规定：\n\n"
-                    f"{body_snippet}\n\n"
-                    f"【依据制度】：{doc_str}"
-                )
+                if doc_lines:
+                    return "\n".join(doc_lines[:8])
 
-            return (
-                f"[RAG Answer]: 根据企业制度知识库检索结果：\n\n"
-                f"针对您关心的「{query}」，企业已有既定制度标准与执行细则，请严格遵循内控合规流程。\n\n"
-                f"【依据制度】：企业内部合规与运营管理制度汇编"
+            return f"关于「{query}」，企业已有既定制度标准与执行规范，请按对应内控流程办理。"
+
+        if "[Partial Progress Summary]:" in clean_system_text:
+            match = re.search(
+                r"\[Partial Progress Summary\]:\s*(.*?)(?:\n+\[(?:当前用户信息|对话历史摘要|当前日期)\]|【参考制度依据】|$)",
+                clean_system_text,
+                re.DOTALL,
             )
+            if match and match.group(1).strip():
+                return distill_tool_payload("tool", match.group(1).strip()) or strip_internal_answer_tags(match.group(1).strip())
 
         if "[Agent Draft Synthesis]:" in clean_system_text:
             match = re.search(
@@ -591,7 +579,7 @@ class LocalEnterpriseChatModel(BaseChatModel):
                 re.DOTALL,
             )
             if match and match.group(1).strip():
-                return match.group(1).strip()
+                return strip_internal_answer_tags(match.group(1).strip())
 
         # 3. 普通对话 (Chat Intent)
         return (
@@ -660,7 +648,7 @@ class LocalEnterpriseChatModel(BaseChatModel):
             content = self._synthesize_response(messages)
 
         # Natural token segmentation (split by characters, punctuation, and markdown delimiters)
-        tokens = re.findall(r"\[\w+ Answer\]|\n\n|\n|[，。、：；！？]|\*\*.*?\*\*|\w+|[一-龥]|\s+|[^\w\s]", content)
+        tokens = re.findall(r"\n\n|\n|[，。、：；！？]|\*\*.*?\*\*|\w+|[一-龥]|\s+|[^\w\s]", content)
         if not tokens:
             tokens = [content]
 

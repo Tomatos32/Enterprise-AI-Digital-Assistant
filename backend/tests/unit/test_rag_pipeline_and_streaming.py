@@ -39,7 +39,8 @@ async def test_local_enterprise_chat_model_domains():
             )
         ]
     )
-    assert any(kw in travel_res.content for kw in ["差旅", "住宿", "规章", "企业", "数字员工", "[RAG Answer]"])
+    assert any(kw in travel_res.content for kw in ["差旅", "住宿", "规章", "企业", "数字员工"])
+    assert "[RAG Answer]" not in travel_res.content
 
     # 2. General chat query
     chat_res = await llm.ainvoke([HumanMessage(content="你好，请问你可以帮我做什么？")])
@@ -76,8 +77,10 @@ async def test_generate_node_with_rag_context():
     result = await generate_node(state)
     assert "messages" in result
     assert result["current_step"] == "completed"
+    assert result["metadata"]["answer_kind"] == "rag"
     answer = result["messages"][0].content
-    assert "[RAG Answer]" in answer
+    assert "[RAG Answer]" not in answer
+    assert "【依据制度】" not in answer
     assert "50,000" in answer or "50000" in answer or "采购" in answer
 
 
@@ -95,11 +98,13 @@ async def test_generate_node_self_correction_on_empty_context():
 
     result = await generate_node(state)
     answer = result["messages"][0].content
-    assert "[RAG Answer]" in answer
+    assert "[RAG Answer]" not in answer
+    assert "【依据制度】" not in answer
+    assert result["metadata"]["answer_kind"] == "refusal"
     # Must contain self-correction refusal or advice
     assert any(
         kw in answer
-        for kw in ["未在知识库中检索到", "暂无直接命中", "自校验", "暂未", "建议", "合规"]
+        for kw in ["未在知识库中检索到", "暂无直接命中", "暂未", "建议", "合规"]
     )
 
 
@@ -116,8 +121,13 @@ async def test_generate_node_tool_and_chat_branches():
     }
     tool_res = await generate_node(tool_state)
     tool_ans = tool_res["messages"][0].content
-    assert "[Tool Answer]" in tool_ans
-    assert "TICKET-8899" in tool_ans or "执行" in tool_ans
+    assert "[Tool Answer]" not in tool_ans
+    assert "【依据制度】" not in tool_ans
+    assert "执行结果汇报" not in tool_ans
+    assert "系统操作记录" not in tool_ans
+    assert "TICKET-8899" not in tool_ans
+    assert "工单中心" in tool_ans
+    assert tool_res["metadata"]["answer_kind"] == "tool"
 
     # Conversational branch
     chat_state: AgentState = {
@@ -129,6 +139,8 @@ async def test_generate_node_tool_and_chat_branches():
     }
     chat_res = await generate_node(chat_state)
     chat_ans = chat_res["messages"][0].content
+    assert "[Chat Answer]" not in chat_ans
+    assert chat_res["metadata"]["answer_kind"] == "chat"
     assert any(kw in chat_ans for kw in ["您好", "企业", "数字员工", "助手", "天气"])
 
 
@@ -165,4 +177,5 @@ async def test_astream_events_token_streaming():
     assert has_chat_model_event is True
     assert len(streamed_tokens) > 0
     full_streamed_text = "".join(streamed_tokens)
-    assert "[RAG Answer]" in full_streamed_text or "考勤" in full_streamed_text or "迟到" in full_streamed_text
+    assert "[RAG Answer]" not in full_streamed_text
+    assert "考勤" in full_streamed_text or "迟到" in full_streamed_text

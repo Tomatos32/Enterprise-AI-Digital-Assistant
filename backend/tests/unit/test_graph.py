@@ -26,5 +26,10 @@ async def test_langgraph_workflow_execution():
 
     assert result is not None
     assert len(result["messages"]) == 2
-    assert "processed your message" in result["messages"][-1].content.lower() or "answer" in result["messages"][-1].content.lower()
+    reply = str(result["messages"][-1].content or "").strip()
+    assert len(reply) > 0
+    assert any(kw in reply for kw in ("数字员工", "助手"))
+    assert "[Chat Answer]" not in reply
+    assert "processed your message" not in reply.lower()
+    assert result.get("metadata", {}).get("answer_kind") == "chat"
     assert result["current_step"] == "completed"

@@ -380,7 +380,10 @@ async def test_parent_hydrated_generate_node_refusal_and_traceable_citations(
         }
     )
     assert llm_calls == 0
-    assert refused["messages"][0].content.startswith("[RAG Answer]:")
+    assert "[RAG Answer]" not in refused["messages"][0].content
+    assert "【依据制度】" not in refused["messages"][0].content
+    assert "暂未在知识库中检索到" in refused["messages"][0].content
+    assert refused["metadata"]["answer_kind"] == "refusal"
 
     # 2. High-confidence Parent-hydrated chunk grounds LLM and builds traceable Child-snippet citations
     parent_body = "# 采购审批 SOP\n\n## 权限矩阵\n50000 元以上重大采购必须由 CFO 与分管 VP 联合会签审批。"
@@ -412,7 +415,9 @@ async def test_parent_hydrated_generate_node_refusal_and_traceable_citations(
         }
     )
     assert llm_calls == 1
+    assert "[RAG Answer]" not in grounded["messages"][0].content
     assert "CFO" in grounded["messages"][0].content
+    assert grounded["metadata"]["answer_kind"] == "rag"
 
     sources = build_traceable_sources(high_ctx, limit=5)
     assert len(sources) == 1

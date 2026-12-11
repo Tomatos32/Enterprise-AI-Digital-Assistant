@@ -123,8 +123,11 @@ async def test_retrieve_branch_trajectory():
     assert "context" in result
     assert len(result["context"]) > 0
     assert result["current_step"] == "completed"
+    assert result["metadata"]["answer_kind"] == "rag"
     last_msg = result["messages"][-1].content
-    assert "[RAG Answer]" in last_msg
+    assert "[RAG Answer]" not in last_msg
+    assert "【依据制度】" not in last_msg
+    assert len(last_msg) > 0
 
 
 @pytest.mark.asyncio
@@ -145,8 +148,12 @@ async def test_tool_branch_trajectory():
     assert result["intent"] == "tool"
     assert result["metadata"].get("tool_executed") is True
     assert result["current_step"] == "completed"
+    assert result["metadata"]["answer_kind"] == "tool"
     last_msg = result["messages"][-1].content
-    assert "[Tool Answer]" in last_msg
+    assert "[Tool Answer]" not in last_msg
+    assert "TICK-" not in last_msg
+    assert "SLA" not in last_msg
+    assert "工单中心" in last_msg
 
 
 @pytest.mark.asyncio
@@ -166,8 +173,10 @@ async def test_chat_branch_trajectory():
     assert result is not None
     assert result["intent"] == "chat"
     assert result["current_step"] == "completed"
+    assert result["metadata"]["answer_kind"] == "chat"
     last_msg = result["messages"][-1].content
-    assert len(last_msg) > 0 and any(w in last_msg for w in ["数字员工", "助手", "您好", "你好", "Chat Answer"])
+    assert "[Chat Answer]" not in last_msg
+    assert len(last_msg) > 0 and any(w in last_msg for w in ["数字员工", "助手", "您好", "你好"])
 
 
 @pytest.mark.asyncio
@@ -217,8 +226,10 @@ async def test_agent_multi_step_react_cycle_and_synthesis(monkeypatch):
     assert any(isinstance(m, ToolMessage) and m.name == "query_employee" for m in result["messages"])
     assert any(isinstance(m, ToolMessage) and m.name == "query_inventory" for m in result["messages"])
     assert result["current_step"] == "completed"
+    assert result["metadata"]["answer_kind"] == "tool"
     final_txt = result["messages"][-1].content
-    assert "[Tool Answer]" in final_txt
+    assert "[Tool Answer]" not in final_txt
+    assert "MacBook" in final_txt
     assert "CIRCUIT_BREAKER" not in final_txt and "MAX_STEPS_EXCEEDED" not in final_txt
 
 
@@ -384,7 +395,10 @@ async def test_retrieve_bounded_max1_retry_on_low_confidence_and_hard_refusal(mo
     assert len(calls_a) == 2
     assert res_rescue["retrieval_retry_count"] == 1
     assert res_rescue["metadata"].get("retrieval_retried") is True
-    assert "[RAG Answer]" in res_rescue["messages"][-1].content
+    assert res_rescue["metadata"]["answer_kind"] == "rag"
+    assert "[RAG Answer]" not in res_rescue["messages"][-1].content
+    assert "【依据制度】" not in res_rescue["messages"][-1].content
+    assert "600" in res_rescue["messages"][-1].content
 
     # Case B: Both Pass 1 and Pass 2 stay empty -> stops at 1 retry & triggers hard refusal without get_chat_llm()
     calls_b = []
@@ -411,6 +425,8 @@ async def test_retrieve_bounded_max1_retry_on_low_confidence_and_hard_refusal(mo
     assert len(calls_b) == 2
     assert res_refuse["retrieval_retry_count"] == 1
     assert res_refuse["metadata"].get("retrieval_retried") is True
+    assert res_refuse["metadata"]["answer_kind"] == "refusal"
+    assert "[RAG Answer]" not in res_refuse["messages"][-1].content
     assert "暂未" in res_refuse["messages"][-1].content or "未检索到" in res_refuse["messages"][-1].content
 
 

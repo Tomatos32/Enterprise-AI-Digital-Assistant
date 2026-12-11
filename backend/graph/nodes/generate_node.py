@@ -3,10 +3,8 @@
 import asyncio
 from datetime import datetime, timezone
 import hashlib
-import json
 import logging
 import math
-import re
 from typing import Any, Dict, List, Optional, Tuple
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 
@@ -14,6 +12,10 @@ from backend.core.config import settings
 from backend.core.context_window import (
     build_generate_prompt_messages,
     count_text_tokens,
+    distill_approval_outcome,
+    distill_tool_payload,
+    strip_internal_answer_tags,
+    strip_tool_receipt_noise,
     trim_tool_output,
 )
 from backend.core.llm import extract_token_usage, get_chat_llm
@@ -159,15 +161,8 @@ def _is_low_confidence_context(context: List[Dict[str, Any]], min_score: float =
     return True
 
 
-_INTERNAL_JARGON_RE = re.compile(
-    r"(?:CIRCUIT_BREAKER|VALIDATION_EXHAUSTED|VALIDATION_ERROR|MAX_STEPS_EXCEEDED|TOKEN_BUDGET_EXCEEDED|<think>.*?</think>)",
-    flags=re.S | re.I,
-)
-
-
 def _sanitize_internal_text(text: str) -> str:
-    cleaned = _INTERNAL_JARGON_RE.sub("", text or "").strip()
-    return re.sub(r"\n{3,}", "\n\n", cleaned)
+    return strip_internal_answer_tags(text or "")
 
 
 def _split_turn_context(
@@ -191,7 +186,7 @@ def _split_turn_context(
 
 
 def _format_turn_tool_outputs(turn_tools: List[ToolMessage], fallback_output: Any) -> str:
-    """Formats clean executed tool outputs for synthesis while trimming oversized payloads and internal codes."""
+    """Formats executed tool outputs into concise human-friendly business facts without raw IDs or SLA dumps."""
     tool_budget = max(128, int(getattr(settings, "CONTEXT_TOOL_OUTPUT_MAX_TOKENS", 1200)))
     parts: List[str] = []
     for tm in turn_tools:
@@ -199,27 +194,16 @@ def _format_turn_tool_outputs(turn_tools: List[ToolMessage], fallback_output: An
         raw = str(getattr(tm, "content", "") or "").strip()
         if not raw:
             continue
-        try:
-            parsed = json.loads(raw)
-        except Exception:
-            sanitized = _sanitize_internal_text(raw)
-            parts.append(f"[{t_name}]: {trim_tool_output(sanitized, max_tokens=tool_budget, tool_name=t_name)}")
+        distilled = distill_tool_payload(t_name, raw)
+        if not distilled:
             continue
-        if isinstance(parsed, dict) and str(parsed.get("status", "")).upper() in (
-            "VALIDATION_ERROR",
-            "VALIDATION_EXHAUSTED",
-            "CIRCUIT_BREAKER",
-        ):
-            continue
-        serialized = json.dumps(parsed, ensure_ascii=False)
-        parts.append(f"[{t_name}]: {trim_tool_output(serialized, max_tokens=tool_budget, tool_name=t_name)}")
+        parts.append(trim_tool_output(distilled, max_tokens=tool_budget, tool_name=t_name))
     if parts:
         return "\n".join(parts)
     if fallback_output is None:
-        return "Success"
-    raw_fb = json.dumps(fallback_output, ensure_ascii=False) if isinstance(fallback_output, (dict, list)) else str(fallback_output)
-    cleaned_fb = _sanitize_internal_text(raw_fb) or "已完成协同检查与部分查询。"
-    return trim_tool_output(cleaned_fb, max_tokens=tool_budget)
+        return "相关业务操作已完成，您可以在「工单中心」查看进度。"
+    distilled_fb = distill_tool_payload("tool", fallback_output) or "相关业务操作已完成。"
+    return trim_tool_output(distilled_fb, max_tokens=tool_budget)
 
 
 async def generate_node(state: AgentState) -> Dict[str, Any]:
@@ -241,7 +225,11 @@ async def generate_node(state: AgentState) -> Dict[str, Any]:
     llm: Any = None
     used_local_deterministic = False
     prompt_mode = "chat"
+    answer_kind = "chat"
+    action_context_text = ""
+    has_rag_grounding = False
     slash_command = str(metadata.get("slash_command") or "").strip().lower()
+    is_manager_audit = slash_command == "audit_status"
     has_tool_executed = bool(metadata.get("tool_executed"))
     has_approval_executed = bool(metadata.get("approval_executed"))
     needs_slot_clarification = bool(metadata.get("slot_clarification_needed"))
@@ -300,48 +288,56 @@ async def generate_node(state: AgentState) -> Dict[str, Any]:
     # 1. Approval Execution Branch (standalone or compound retrieve -> approval)
     elif has_approval_executed:
         prompt_mode = "approval"
+        answer_kind = "approval"
         approval_res = metadata.get("approval_result", {})
         last_approval_msg = ""
         for m in reversed(messages):
             if isinstance(m, AIMessage) and str(m.content).strip():
                 last_approval_msg = str(m.content).strip()
                 break
-        approval_block = last_approval_msg or str(approval_res)
+        approval_block = distill_approval_outcome(
+            approval_res,
+            raw_text=last_approval_msg,
+            extracted_args=metadata.get("extracted_purchase_args"),
+        )
+        action_context_text = approval_block
         dynamic_sections.append(("[Approval Execution Result]:", approval_block))
         if context and not _is_low_confidence_context(context, min_score=effective_min_score):
             context_text = _format_context_blocks(context, runtime_cfg.rag_top_k)
             if context_text:
+                has_rag_grounding = True
                 dynamic_sections.append(("【参考制度依据】：", context_text))
 
     # 2. Tool / Multi-Step ReAct Execution Branch (standalone, compound retrieve -> tool, or agent loop)
     elif has_tool_executed or has_agent_outcome:
         prompt_mode = "tool"
+        answer_kind = "tool"
         has_real_tools = has_tool_executed or bool(turn_tool_msgs)
         rag_context_text = ""
         if context and not _is_low_confidence_context(context, min_score=effective_min_score):
             rag_context_text = _format_context_blocks(context, runtime_cfg.rag_top_k)
+            has_rag_grounding = bool(rag_context_text)
 
         if has_agent_outcome and not has_real_tools and not react_halted:
             prompt_mode = "rag" if rag_context_text else "chat"
+            answer_kind = "rag" if rag_context_text else "chat"
             draft_source = agent_draft_answer or str(last_query)
             dynamic_sections.append(("[Agent Draft Synthesis]:", draft_source))
         elif has_agent_outcome and not has_tool_executed and react_halted:
             partial_output = (
                 _format_turn_tool_outputs(turn_tool_msgs, metadata.get("tool_output", ""))
-                if turn_tool_msgs
-                else _sanitize_internal_text(str(metadata.get("tool_output") or ""))
+                if (turn_tool_msgs or metadata.get("tool_output"))
+                else ""
             )
+            action_context_text = partial_output or agent_draft_answer
             dynamic_sections.append(
-                ("[Partial Progress Summary]:", agent_draft_answer or partial_output or str(last_query))
+                ("[Partial Progress Summary]:", partial_output or agent_draft_answer or str(last_query))
             )
         else:
-            tool_output = (
-                _format_turn_tool_outputs(turn_tool_msgs, metadata.get("tool_output", "Success"))
-                if turn_tool_msgs
-                else _sanitize_internal_text(str(metadata.get("tool_output", "Success")))
-            )
+            tool_output = _format_turn_tool_outputs(turn_tool_msgs, metadata.get("tool_output"))
+            action_context_text = tool_output
             dynamic_sections.append(("[Tool Execution Result]:", tool_output))
-            if agent_draft_answer:
+            if agent_draft_answer and "{" not in agent_draft_answer and "TICK-" not in agent_draft_answer:
                 dynamic_sections.append(("[Agent Draft Synthesis]:", agent_draft_answer))
 
         if rag_context_text:
@@ -359,6 +355,7 @@ async def generate_node(state: AgentState) -> Dict[str, Any]:
             llm = LocalEnterpriseChatModel(streaming=True)
             used_local_deterministic = True
             prompt_mode = "chat"
+            answer_kind = "refusal"
             dynamic_sections.append(
                 (
                     "[Self-Correction: Low Confidence / No Direct Match]",
@@ -368,6 +365,7 @@ async def generate_node(state: AgentState) -> Dict[str, Any]:
             )
         else:
             prompt_mode = "rag"
+            answer_kind = "rag"
             context_text = _format_context_blocks(context, runtime_cfg.rag_top_k)
             dynamic_sections.append(("【参考制度依据】：", context_text))
 
@@ -430,24 +428,39 @@ async def generate_node(state: AgentState) -> Dict[str, Any]:
     ):
         answer_text = agent_draft_answer
 
-    # Enforce standard answer tag for test compatibility & UI formatting (stripped in chat_ws before delivery)
-    has_any_tool = has_tool_executed or bool(turn_tool_msgs)
-    has_confident_rag = bool(context and not _is_low_confidence_context(context, min_score=effective_min_score))
-    if needs_slot_clarification:
-        pass
-    elif has_any_tool and not has_approval_executed and "[Tool Answer]" not in answer_text:
-        answer_text = f"[Tool Answer]: {answer_text}"
-    elif intent == "agent" and not has_any_tool and not has_approval_executed:
-        if has_confident_rag and "[RAG Answer]" not in answer_text:
-            answer_text = f"[RAG Answer]: {answer_text}"
-        elif not has_confident_rag and "[Chat Answer]" not in answer_text and "[RAG Answer]" not in answer_text:
-            answer_text = f"[Chat Answer]: {answer_text}"
-    elif intent == "retrieve" and not has_approval_executed and "[RAG Answer]" not in answer_text:
-        answer_text = f"[RAG Answer]: {answer_text}"
-    elif intent == "tool" and "[Tool Answer]" not in answer_text:
-        answer_text = f"[Tool Answer]: {answer_text}"
-    elif intent == "chat" and not slash_command and not has_approval_executed and "[Chat Answer]" not in answer_text:
-        answer_text = f"[Chat Answer]: {answer_text}"
+    answer_text = strip_internal_answer_tags(answer_text)
+    if answer_kind in ("tool", "approval") and not is_manager_audit:
+        answer_text = strip_tool_receipt_noise(answer_text, include_sla_priority=not has_rag_grounding)
+
+    if not answer_text:
+        from backend.core.llm import LocalEnterpriseChatModel
+
+        answer_text = strip_internal_answer_tags(
+            LocalEnterpriseChatModel()._synthesize_response(prompt_messages)
+        )
+        used_fallback = True
+
+    if answer_kind in ("tool", "approval") and not is_manager_audit:
+        raw_tool_out_str = str(metadata.get("tool_output") or "")
+        expects_ticket_center = (
+            "工单中心" in action_context_text
+            or (
+                bool(metadata.get("tool_executed"))
+                and any(
+                    kw in raw_tool_out_str
+                    for kw in ("ticket_id", "TICK-", "TICKET-", "approval_id", "purchase_id", "工单")
+                )
+            )
+            or (
+                answer_kind == "approval"
+                and not any(kw in answer_text for kw in ("失败", "未能"))
+            )
+        )
+        if expects_ticket_center and "工单中心" not in answer_text:
+            base = answer_text.rstrip()
+            if base and base[-1] not in "。！？.!?":
+                base += "。"
+            answer_text = f"{base}您可以在「工单中心」随时查看最新进度。"
 
     # Emit LLM token consumption & KV prefix cached_tokens telemetry
     parsed_usage = (
@@ -488,9 +501,12 @@ async def generate_node(state: AgentState) -> Dict[str, Any]:
         session_id=str(state.get("session_id") or "") or None,
     )
 
+    out_meta = dict(metadata) if isinstance(metadata, dict) else {}
+    out_meta["answer_kind"] = answer_kind
     out_state: Dict[str, Any] = {
         "messages": [AIMessage(content=answer_text)],
         "current_step": "completed",
+        "metadata": out_meta,
     }
     if prompt_build.effective_summary:
         out_state["conversation_summary"] = prompt_build.effective_summary

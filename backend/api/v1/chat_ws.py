@@ -15,6 +15,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langgraph.errors import GraphInterrupt
 from langgraph.types import Command
 
+from backend.core.context_window import strip_internal_answer_tags
 from backend.core.exceptions import AuthenticationError
 from backend.core.guardrails import StreamingSanitizer, sanitize_text, validate_input
 from backend.core.metrics import record_ttft, set_active_ws_connections
@@ -169,13 +170,249 @@ def _record_assistant_message(
         return None
 
 
-def strip_internal_answer_tags(text: str) -> str:
-    """Strips internal architectural debugging tags like [Chat Answer]: or [RAG Answer]: from user-facing text."""
-    if not text or not isinstance(text, str):
-        return text
-    cleaned = re.sub(r"^\[(?:Chat|RAG|Tool)\s*Answer\]:\s*", "", text, flags=re.IGNORECASE)
-    cleaned = re.sub(r"^Hello!\s*I have processed your message:\s*['\"].*?['\"]\.\s*", "", cleaned, flags=re.IGNORECASE)
-    return cleaned.strip()
+_STREAM_BRACKET_TAG_CANDIDATES = (
+    "[chat answer]",
+    "[rag answer]",
+    "[tool answer]",
+    "[approval answer]",
+    "[general answer]",
+    "[人机协同审批结果]",
+    "[人机协同审批异常]",
+    "[系统自动审批]",
+    "[系统自动审批失败]",
+)
+_STREAM_ANSWER_TAG_RE = re.compile(
+    r"^\[(?:chat|rag|tool|approval|general)\s+answer\][ \t]*[:：]?[ \t]*",
+    flags=re.I,
+)
+_STREAM_APPROVAL_TAG_RE = re.compile(
+    r"^\[(?:人机协同审批结果|人机协同审批异常|系统自动审批|系统自动审批失败)\][ \t]*[:：]?[ \t]*"
+)
+_STREAM_BOILERPLATE_CANDIDATES = (
+    "执行结果汇报",
+    "系统操作记录",
+    "审计流水记录",
+    "执行结果",
+    "**执行结果汇报**",
+    "**系统操作记录**",
+    "**审计流水记录**",
+    "**执行结果**",
+)
+_STREAM_BOILERPLATE_RE = re.compile(
+    r"^(?:\*{0,2})(?:执行结果汇报|系统操作记录|审计流水记录|执行结果)(?:\*{0,2})[ \t]*[:：][ \t]*(?:\r?\n)?",
+)
+_STREAM_LIST_PREFIX_RE = re.compile(r"^([ \t]*(?:\d+\.|[-*•])[ \t]*)")
+_STREAM_CITATION_PREFIX = "【依据制度】"
+_STREAM_LEGACY_HELLO_PREFIX = "hello! i have processed your message:"
+_STREAM_LEGACY_HELLO_RE = re.compile(
+    r"^Hello!\s*I have processed your message:\s*['\"].*?['\"]\.\s*",
+    flags=re.I,
+)
+
+
+class StreamingAnswerTagFilter:
+    """Zero-TTFT-overhead streaming filter that strips split-chunk internal tags and citation lines."""
+
+    def __init__(self) -> None:
+        self._buf: str = ""
+        self._at_line_start: bool = True
+        self._at_stream_start: bool = True
+        self._suppress_until_newline: bool = False
+        self._suppress_until_think_end: bool = False
+
+    def reset(self) -> None:
+        self._buf = ""
+        self._at_line_start = True
+        self._at_stream_start = True
+        self._suppress_until_newline = False
+        self._suppress_until_think_end = False
+
+    def _emit_safe_chunk(self, text: str, out: List[str]) -> None:
+        if not text:
+            return
+        out.append(text)
+        self._at_line_start = text.endswith("\n")
+        self._at_stream_start = False
+
+    def _find_next_trigger_idx(self, text: str) -> int:
+        best = len(text)
+        for ch in ("[", "【", "<"):
+            idx = text.find(ch)
+            if idx != -1 and idx < best:
+                best = idx
+        nl = text.find("\n")
+        if nl != -1 and nl + 1 < best:
+            best = nl + 1
+        return best
+
+    def _try_match_bracket_head(self, buf: str) -> str:
+        if "]" not in buf:
+            norm = re.sub(r"[ \t]+", " ", buf.lower())
+            if any(cand.startswith(norm) for cand in _STREAM_BRACKET_TAG_CANDIDATES):
+                return "NEED_MORE"
+            return "NO_MATCH"
+        m = _STREAM_ANSWER_TAG_RE.match(buf) or _STREAM_APPROVAL_TAG_RE.match(buf)
+        if m is None:
+            return "NO_MATCH"
+        if m.end() == len(buf):
+            return "NEED_MORE"
+        return f"STRIP:{m.end()}"
+
+    def feed(self, chunk: str) -> str:
+        """Processes an incoming token chunk and returns user-safe visible text immediately."""
+        if not chunk:
+            return ""
+        self._buf += chunk
+        out: List[str] = []
+
+        while self._buf:
+            if self._suppress_until_think_end:
+                low = self._buf.lower()
+                end_idx = low.find("</think>")
+                if end_idx == -1:
+                    self._buf = self._buf[-7:] if len(self._buf) > 7 else self._buf
+                    break
+                self._buf = self._buf[end_idx + 8 :]
+                self._suppress_until_think_end = False
+                continue
+
+            if self._suppress_until_newline:
+                nl_idx = self._buf.find("\n")
+                if nl_idx == -1:
+                    self._buf = ""
+                    break
+                self._buf = self._buf[nl_idx + 1 :]
+                self._suppress_until_newline = False
+                self._at_line_start = True
+                continue
+
+            head = self._buf[0]
+            if head == "[":
+                status = self._try_match_bracket_head(self._buf)
+                if status == "NEED_MORE":
+                    break
+                if status.startswith("STRIP:"):
+                    cut = int(status.split(":", 1)[1])
+                    self._buf = self._buf[cut:]
+                    self._at_stream_start = False
+                    continue
+                self._emit_safe_chunk("[", out)
+                self._buf = self._buf[1:]
+                continue
+
+            if head == "【":
+                if len(self._buf) < len(_STREAM_CITATION_PREFIX):
+                    if _STREAM_CITATION_PREFIX.startswith(self._buf):
+                        break
+                elif self._buf.startswith(_STREAM_CITATION_PREFIX):
+                    self._buf = self._buf[len(_STREAM_CITATION_PREFIX) :]
+                    self._suppress_until_newline = True
+                    continue
+                self._emit_safe_chunk("【", out)
+                self._buf = self._buf[1:]
+                continue
+
+            if head == "<":
+                low = self._buf.lower()
+                if len(low) < 7:
+                    if "<think>".startswith(low):
+                        break
+                elif low.startswith("<think>"):
+                    self._buf = self._buf[7:]
+                    self._suppress_until_think_end = True
+                    continue
+                self._emit_safe_chunk("<", out)
+                self._buf = self._buf[1:]
+                continue
+
+            if self._at_stream_start and head in ("H", "h"):
+                low = self._buf.lower()
+                if len(low) < len(_STREAM_LEGACY_HELLO_PREFIX):
+                    if _STREAM_LEGACY_HELLO_PREFIX.startswith(low):
+                        break
+                else:
+                    m_hello = _STREAM_LEGACY_HELLO_RE.match(self._buf)
+                    if m_hello:
+                        self._buf = self._buf[m_hello.end() :]
+                        self._at_stream_start = False
+                        continue
+                    if low.startswith(_STREAM_LEGACY_HELLO_PREFIX) and len(self._buf) < 160 and "\n" not in self._buf:
+                        break
+
+            if self._at_line_start:
+                if not self._buf.strip(" \t"):
+                    break
+                m_list = _STREAM_LIST_PREFIX_RE.match(self._buf)
+                if m_list:
+                    rest = self._buf[m_list.end() :]
+                    if not rest:
+                        break
+                    if rest[0] in ("[", "【"):
+                        if rest.startswith("【") and m_list.group(1).lstrip().startswith(("-", "*", "•")):
+                            if len(rest) < len(_STREAM_CITATION_PREFIX) and _STREAM_CITATION_PREFIX.startswith(rest):
+                                break
+                            if rest.startswith(_STREAM_CITATION_PREFIX):
+                                self._buf = rest[len(_STREAM_CITATION_PREFIX) :]
+                                self._suppress_until_newline = True
+                                continue
+                        self._emit_safe_chunk(m_list.group(1), out)
+                        self._buf = rest
+                        continue
+                elif re.match(r"^[ \t]*\d+$", self._buf):
+                    break
+
+                if any(cand.startswith(self._buf) for cand in _STREAM_BOILERPLATE_CANDIDATES) or any(
+                    self._buf.startswith(cand) and len(self._buf) <= len(cand) + 3 for cand in _STREAM_BOILERPLATE_CANDIDATES
+                ):
+                    m_bp = _STREAM_BOILERPLATE_RE.match(self._buf)
+                    if m_bp:
+                        if m_bp.end() == len(self._buf) and not self._buf.endswith("\n"):
+                            break
+                        self._buf = self._buf[m_bp.end() :]
+                        self._at_stream_start = False
+                        continue
+                    if len(self._buf) < 18 and "\n" not in self._buf and not re.search(r"[^* \t\u4e00-\u9fff:：]", self._buf):
+                        break
+
+            cut = self._find_next_trigger_idx(self._buf)
+            if cut == 0:
+                cut = 1
+            safe_slice = self._buf[:cut]
+            self._emit_safe_chunk(safe_slice, out)
+            self._buf = self._buf[cut:]
+
+        return "".join(out)
+
+    def flush(self) -> str:
+        """Flushes remaining buffered characters cleanly at stream completion."""
+        if self._suppress_until_newline or self._suppress_until_think_end:
+            self._buf = ""
+            self._suppress_until_newline = False
+            self._suppress_until_think_end = False
+            return ""
+        if not self._buf:
+            return ""
+        rem = self._buf
+        self._buf = ""
+        if rem.startswith("["):
+            m = _STREAM_ANSWER_TAG_RE.match(rem) or _STREAM_APPROVAL_TAG_RE.match(rem)
+            if m:
+                return rem[m.end() :]
+        if rem.startswith(_STREAM_CITATION_PREFIX):
+            return ""
+        m_bp = _STREAM_BOILERPLATE_RE.match(rem)
+        if m_bp:
+            return rem[m_bp.end() :]
+        m_list = _STREAM_LIST_PREFIX_RE.match(rem)
+        if m_list:
+            rest = rem[m_list.end() :]
+            if rest.startswith("["):
+                m = _STREAM_ANSWER_TAG_RE.match(rest) or _STREAM_APPROVAL_TAG_RE.match(rest)
+                if m:
+                    return m_list.group(1) + rest[m.end() :]
+            if rest.startswith(_STREAM_CITATION_PREFIX) and m_list.group(1).lstrip().startswith(("-", "*", "•")):
+                return ""
+        return rem
 
 
 def build_traceable_sources(
@@ -395,7 +632,8 @@ async def process_ws_chat_stream(
                 "metadata": metadata,
             }
 
-        # Initialize streaming PII sanitizer & timing telemetry
+        # Initialize streaming tag filter, PII sanitizer & timing telemetry
+        tag_filter = StreamingAnswerTagFilter()
         sanitizer = StreamingSanitizer()
         stream_start_time = time.time()
         first_token_time: Optional[float] = None
@@ -545,12 +783,15 @@ async def process_ws_chat_stream(
                             )
 
                     if chunk and hasattr(chunk, "content") and chunk.content:
+                        filtered_chunk = tag_filter.feed(chunk.content)
+                        if not filtered_chunk:
+                            continue
                         if first_token_time is None:
                             first_token_time = time.time()
                         if not ttft_recorded:
                             record_ttft(max(0.0, first_token_time - stream_start_time))
                             ttft_recorded = True
-                        safe_token = sanitizer.process_chunk(chunk.content)
+                        safe_token = sanitizer.process_chunk(filtered_chunk)
                         if safe_token:
                             if not await safe_send_json(
                                 websocket,
@@ -594,7 +835,25 @@ async def process_ws_chat_stream(
                         },
                     )
 
-            # Flush any remaining tokens from streaming sanitizer buffer
+            # Flush any remaining tokens from tag filter & streaming sanitizer buffer
+            remaining_filtered = tag_filter.flush()
+            if remaining_filtered:
+                if first_token_time is None:
+                    first_token_time = time.time()
+                if not ttft_recorded:
+                    record_ttft(max(0.0, first_token_time - stream_start_time))
+                    ttft_recorded = True
+                extra_token = sanitizer.process_chunk(remaining_filtered)
+                if extra_token:
+                    await safe_send_json(
+                        websocket,
+                        {
+                            "type": "token",
+                            "content": extra_token,
+                            "thread_id": thread_id,
+                            "session_id": session_id,
+                        },
+                    )
             flush_token = sanitizer.flush()
             if flush_token:
                 await safe_send_json(
@@ -706,17 +965,20 @@ async def process_ws_chat_stream(
                 )
             update_turn_trace_message_id(trace_id, ws_message_id)
 
-            await safe_send_json(
-                websocket,
-                {
-                    "type": "complete",
-                    "thread_id": thread_id,
-                    "session_id": session_id,
-                    "final_answer": sanitized_answer,
-                    "current_step": final_values.get("current_step", "completed"),
-                    "message_id": ws_message_id,
-                },
-            )
+            raw_final_meta = final_values.get("metadata") if isinstance(final_values, dict) else {}
+            final_meta: Dict[str, Any] = raw_final_meta if isinstance(raw_final_meta, dict) else {}
+            answer_kind = final_meta.get("answer_kind")
+            complete_payload: Dict[str, Any] = {
+                "type": "complete",
+                "thread_id": thread_id,
+                "session_id": session_id,
+                "final_answer": sanitized_answer,
+                "current_step": final_values.get("current_step", "completed"),
+                "message_id": ws_message_id,
+            }
+            if answer_kind:
+                complete_payload["answer_kind"] = answer_kind
+            await safe_send_json(websocket, complete_payload)
 
             # Post-stream async reference-free faithfulness evaluation (zero TTFT impact)
             ctx_texts = [

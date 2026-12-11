@@ -147,3 +147,93 @@ def test_websocket_approval_interrupt_event():
         assert interrupt_frame is not None
         assert interrupt_frame["approval_data"]["total_price"] == 22999.0
         assert interrupt_frame["approval_data"]["item_name"] == "MacBook Pro 16"
+
+
+def test_streaming_answer_tag_filter_split_chunks_and_zero_ttft_delay():
+    """Verifies split-chunk tag removal, zero buffering on normal tokens, and bracket preservation."""
+    from backend.api.v1.chat_ws import StreamingAnswerTagFilter
+
+    f = StreamingAnswerTagFilter()
+    # Zero extra delay on ordinary text
+    assert f.feed("一线") == "一线"
+    assert f.feed("城市住宿上限 600 元。") == "城市住宿上限 600 元。"
+    assert f.flush() == ""
+
+    # Split [RAG Answer]: + trailing 【依据制度】 line
+    f.reset()
+    parts = [f.feed(c) for c in ["[", "RAG ", "Ans", "wer]: ", "差旅标准为 600 元。", "\n\n【依据", "制度】：《04.md》"]]
+    parts.append(f.flush())
+    assert "".join(parts).strip() == "差旅标准为 600 元。"
+
+    # Numbered prefix before [Tool Answer]:
+    f.reset()
+    num_parts = [f.feed(c) for c in ["2.", " [Tool ", "Answer]: ", "已为您提交申请，", "请在「工单中心」查看进度。"]]
+    num_parts.append(f.flush())
+    assert "".join(num_parts) == "2. 已为您提交申请，请在「工单中心」查看进度。"
+
+    # Non-tag bracketed values and '< 4小时' remain intact
+    f.reset()
+    safe_parts = [f.feed(c) for c in ["报销金额 ", "[", "100元]", " 与 [重要] 提示，响应 < 4小时。"]]
+    safe_parts.append(f.flush())
+    assert "".join(safe_parts) == "报销金额 [100元] 与 [重要] 提示，响应 < 4小时。"
+
+
+@pytest.mark.asyncio
+async def test_ws_process_stream_strips_split_tags_and_forwards_answer_kind(monkeypatch):
+    """Verifies process_ws_chat_stream filters split tags from tokens and emits clean complete frame."""
+    import json
+    from types import SimpleNamespace
+    from langchain_core.messages import AIMessage, AIMessageChunk
+    from starlette.websockets import WebSocketState
+    import backend.api.v1.chat_ws as chat_ws_module
+    from backend.api.v1.chat_ws import process_ws_chat_stream
+
+    class _FakeWS:
+        def __init__(self) -> None:
+            self.client_state = WebSocketState.CONNECTED
+            self.sent: list[dict] = []
+
+        async def send_text(self, text: str) -> None:
+            self.sent.append(json.loads(text))
+
+    class _SplitTagGraph:
+        async def astream_events(self, initial_state, config, version="v2"):
+            for tok in ["[", "RAG ", "Answer]: ", "一线城市", "住宿上限 600 元。", "\n【依据", "制度】：《04.md》"]:
+                yield {
+                    "event": "on_chat_model_stream",
+                    "name": "LocalEnterpriseChatModel",
+                    "metadata": {"langgraph_node": "generate"},
+                    "tags": [],
+                    "data": {"chunk": AIMessageChunk(content=tok)},
+                }
+
+        def get_state(self, config):
+            return SimpleNamespace(
+                next=(),
+                tasks=[],
+                values={
+                    "messages": [AIMessage(content="[RAG Answer]: 一线城市住宿上限 600 元。\n【依据制度】：《04.md》")],
+                    "context": [],
+                    "intent": "retrieve",
+                    "current_step": "completed",
+                    "metadata": {"answer_kind": "rag"},
+                },
+            )
+
+    monkeypatch.setattr(chat_ws_module, "SessionLocal", TestingSessionLocal)
+    monkeypatch.setattr(chat_ws_module, "graph", _SplitTagGraph())
+    ws = _FakeWS()
+    await process_ws_chat_stream(
+        ws,  # type: ignore[arg-type]
+        "client_tag_strip",
+        {"message": "一线城市住宿标准", "session_id": "sess_tag_strip", "thread_id": "t_tag_strip"},
+    )
+
+    streamed = "".join(p["content"] for p in ws.sent if p.get("type") == "token")
+    completes = [p for p in ws.sent if p.get("type") == "complete"]
+    assert len(completes) == 1
+    assert "[RAG Answer]" not in streamed
+    assert "【依据制度】" not in streamed
+    assert "一线城市住宿上限 600 元。" in streamed
+    assert completes[0]["final_answer"] == "一线城市住宿上限 600 元。"
+    assert completes[0]["answer_kind"] == "rag"

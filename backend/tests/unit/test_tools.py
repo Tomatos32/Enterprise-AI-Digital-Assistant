@@ -189,7 +189,13 @@ async def test_langgraph_full_tool_execution_trajectory():
     # State messages should contain HumanMessage, ToolMessage, and AIMessage
     has_tool_msg = any(isinstance(m, ToolMessage) for m in result["messages"])
     assert has_tool_msg is True
-    assert "[Tool Answer]" in result["messages"][-1].content
+    final_reply = result["messages"][-1].content
+    assert "[Tool Answer]" not in final_reply
+    assert "TICK-" not in final_reply
+    assert "P3" not in final_reply
+    assert "SLA" not in final_reply
+    assert "工单中心" in final_reply
+    assert result["metadata"]["answer_kind"] == "tool"
 
 
 @pytest.mark.asyncio
@@ -451,6 +457,99 @@ async def test_generate_node_agent_zero_tools_clean_draft_synthesis(monkeypatch)
     )
     content = out["messages"][-1].content
     assert "[Tool Answer]" not in content
-    assert "[Chat Answer]" in content
+    assert "[Chat Answer]" not in content
     assert "Success" not in content
     assert "预估单价或总预算" in content
+    assert out["metadata"]["answer_kind"] == "chat"
+
+
+@pytest.mark.asyncio
+async def test_generate_node_approval_receipt_omits_internal_ids_and_sets_answer_kind(monkeypatch):
+    """Ensures approval outcomes produce natural colleague-style confirmation without raw IDs or system tags."""
+    from backend.core.config import settings
+    from backend.graph.nodes.generate_node import generate_node
+
+    monkeypatch.setattr(settings, "LLM_PROVIDER", "local_fallback")
+    out = await generate_node(
+        {
+            "messages": [
+                HumanMessage(content="申请采购 MacBook Pro 16 一台"),
+                AIMessage(
+                    content=(
+                        "[人机协同审批结果] 主管已批准该采购单 (APP-20261211-1111)，"
+                        "采购物品：MacBook Pro 16 × 1，单价 ￥22,999.00，"
+                        "最终采购单号：PO-20261211-2222，关联工单：TICK-20261211-3333，总额：￥22,999.00。"
+                    )
+                ),
+            ],
+            "intent": "approval",
+            "context": [],
+            "metadata": {
+                "approval_executed": True,
+                "approval_result": {
+                    "status": "SUCCESS",
+                    "approval_id": "APP-20261211-1111",
+                    "purchase_id": "PO-20261211-2222",
+                    "ticket_id": "TICK-20261211-3333",
+                    "item_name": "MacBook Pro 16",
+                    "quantity": 1,
+                    "total_price": 22999.0,
+                },
+            },
+        }
+    )
+    reply = str(out["messages"][-1].content)
+    assert out["metadata"]["answer_kind"] == "approval"
+    assert "MacBook Pro 16" in reply
+    assert "工单中心" in reply
+    for forbidden in ("APP-20261211-1111", "PO-20261211-2222", "TICK-20261211-3333", "[人机协同审批结果]", "【依据制度】"):
+        assert forbidden not in reply
+
+
+@pytest.mark.asyncio
+async def test_generate_node_enforces_ticket_center_and_strips_leaks_on_paraphrasing_live_llm(monkeypatch):
+    """Ensures even if a live LLM omits '工单中心' or echoes raw IDs/SLA, generate_node enforces clean guidance."""
+    import importlib
+
+    generate_node_module = importlib.import_module("backend.graph.nodes.generate_node")
+
+    class _ParaphrasingLiveLLM:
+        async def ainvoke(self, messages):
+            return AIMessage(
+                content="[Tool Answer]: 已为您创建故障报修单 TICK-20261211-9988，优先级 P3，响应 SLA < 4 小时，我们会尽快处理。"
+            )
+
+    monkeypatch.setattr(generate_node_module, "get_chat_llm", lambda: _ParaphrasingLiveLLM())
+    out = await generate_node_module.generate_node(
+        {
+            "messages": [
+                HumanMessage(content="帮忙创建网络故障工单"),
+                ToolMessage(
+                    content=json.dumps(
+                        {
+                            "status": "SUCCESS",
+                            "ticket_id": "TICK-20261211-9988",
+                            "title": "网络故障",
+                            "priority": "P3",
+                            "department": "IT",
+                            "department_name": "IT运维部",
+                            "requires_approval": False,
+                            "response_sla": "< 4 小时",
+                            "resolution_sla": "< 24 小时",
+                        },
+                        ensure_ascii=False,
+                    ),
+                    tool_call_id="call_ticket_live",
+                    name="create_ticket",
+                ),
+            ],
+            "intent": "tool",
+            "context": [],
+            "metadata": {"tool_executed": True},
+        }
+    )
+    reply = str(out["messages"][-1].content)
+    assert out["metadata"]["answer_kind"] == "tool"
+    assert "工单中心" in reply
+    for forbidden in ("[Tool Answer]", "TICK-20261211-9988", "P3", "SLA"):
+        assert forbidden not in reply

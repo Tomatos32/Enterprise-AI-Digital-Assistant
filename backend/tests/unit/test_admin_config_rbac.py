@@ -318,7 +318,9 @@ async def test_generate_node_injects_admin_instruction_and_local_fallback_stays_
     result = await generate_node_module.generate_node(state)
     assert captured_system_prompts
     assert instruction_text in captured_system_prompts[0]
-    assert "[RAG Answer]" in result["messages"][0].content
+    assert "[RAG Answer]" not in result["messages"][0].content
+    assert "【依据制度】" not in result["messages"][0].content
+    assert result["metadata"]["answer_kind"] == "rag"
     assert "600" in result["messages"][0].content
 
 

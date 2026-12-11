@@ -515,7 +515,14 @@ async def test_fuzzy_incident_routing_and_ticket_creation_e2e(
             "metadata": tool_res["metadata"],
         }
     )
-    assert tickets[0].ticket_id in gen_res["messages"][-1].content
+    assert tickets[0].ticket_id.startswith("TICK-")
+    assert tickets[0].ticket_id in str(tool_res["messages"][0].content)
+    final_reply = gen_res["messages"][-1].content
+    assert tickets[0].ticket_id not in final_reply
+    for forbidden in ("Ticket ID", "Asset Ticket ID", "P2", "P3", "SLA", "[Tool Answer]", "执行结果汇报", "系统操作记录"):
+        assert forbidden not in final_reply
+    assert "工单中心" in final_reply
+    assert gen_res["metadata"]["answer_kind"] == "tool"
 
 
 @pytest.mark.asyncio

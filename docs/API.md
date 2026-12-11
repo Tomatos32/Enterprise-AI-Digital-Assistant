@@ -192,7 +192,7 @@
 > **数据源与快捷指令元数据契约 (`Issue-0060`)**：
 > - `metadata.data_source_id`：支持 `kb_all`（全量企业规章制度库 -> `retrieve`）、`db_mysql`（MySQL 业务台账 -> `tool`）、`erp_sap`（ERP 采购与供应链 -> 按制度咨询/审批/库存动态分流），向后兼容仅传 `metadata.data_source` 名称。
 > - `metadata.slash_command`：支持 `/kb`（制度检索）、`/audit`（无提交意图时为角色感知只读待审查询，仅 `manager`/`admin` 可阅全局队列，普通员工与未认证调用严格 fail-closed 拦截；含采购提交意图时路由至 `approval`）、`/help`（功能与快捷指令指引）、`/ticket`（快速建单）。
-> - **内部路由、改写、语义抽槽与上下文摘要事件隔离 (`Issue-0060` ~ `Issue-0062`, `Issue-0074`)**：LangGraph 混合认知路由器 (`router`)、多轮上下文 Query 改写器 (`retrieve`)、双层语义槽位提取器 (`tool` / `approval`)、ReAct 规划器 (`agent`) 与超窗历史异步摘要器 (`context_window.asummarize_overflow_frames`) 的轻量非思考 LLM 调用均已与客户端事件流完全隔离（`callbacks=[]` + `langgraph_node in ("router", "retrieve", "tool", "approval")` / `langgraph_node == "agent"` / `"internal_router"` / `"internal_rewriter"` / `"internal_slot_extractor"` / `"internal_hyde"` / `"internal_agent"` / `"internal_summarizer"` 过滤），绝不向用户流推送内部 JSON，亦不污染 TTFT 首字延迟指标。前端不再注入演示用硬编码 `purchase_args`；缺失必填业务参数时后端执行零落库、零 `interrupt()` 自然语言澄清追问，并在下一轮消息中跨轮合并补齐槽位及动态重判 5,000 元审批门槛。
+> - **内部路由、改写、语义抽槽与上下文摘要事件隔离及流式标签净化 (`Issue-0060` ~ `Issue-0062`, `Issue-0074`, `Issue-0081`)**：LangGraph 混合认知路由器 (`router`)、多轮上下文 Query 改写器 (`retrieve`)、双层语义槽位提取器 (`tool` / `approval`)、ReAct 规划器 (`agent`) 与超窗历史异步摘要器 (`context_window.asummarize_overflow_frames`) 的轻量非思考 LLM 调用均已与客户端事件流完全隔离（`callbacks=[]` + `langgraph_node in ("router", "retrieve", "tool", "approval")` / `langgraph_node == "agent"` / `"internal_router"` / `"internal_rewriter"` / `"internal_slot_extractor"` / `"internal_hyde"` / `"internal_agent"` / `"internal_summarizer"` 过滤），绝不向用户流推送内部 JSON，亦不污染 TTFT 首字延迟指标。流式输出侧经 `StreamingAnswerTagFilter`（串联于 `StreamingSanitizer(window_size=32)` 之前）实时剥离跨 chunk 的 `[RAG/Tool/Chat Answer]:`、`2. [RAG Answer]:`、`[人机协同审批结果]`、`【依据制度】` 行及公文模板前缀（普通文本首字零额外缓冲延迟，非标签方括号如 `[100元]` 完整保留）。前端不再注入演示用硬编码 `purchase_args`；缺失必填业务参数时后端执行零落库、零 `interrupt()` 自然语言澄清追问，并在下一轮消息中跨轮合并补齐槽位及动态重判 5,000 元审批门槛。
 > - **持久化 Thread 续聊与 WS HITL Resume (`Issue-0073`)**：服务端在收到普通对话帧时通过 `_get_graph_state()`（`await graph.aget_state(config)`）探测 `lg_checkpoints` 持久化状态；若同一 `thread_id` 已有历史检查点且未处于挂起状态，仅向图注入增量消息 `[HumanMessage(content=user_message)]` 避免重复拼接历史。若处于 HITL 审批挂起态，客户端可发送恢复帧：
 >   ```json
 >   {
@@ -291,15 +291,16 @@
   ```
 
 - **最终生成完成事件 (Event: `complete` / `done`)**
-  > `Issue-0077` 起服务端主管道在持久化助手消息后下发 `"type": "complete"`（含可选 `"message_id": "db_msg_<id>" | null` 供前端反馈按钮绑定）；员工侧 WebSocket 严禁下发 `trace_id`、`faithfulness_score` 或任何内部节点调试信息。
+  > `Issue-0077` 起服务端主管道在持久化助手消息后下发 `"type": "complete"`（含可选 `"message_id": "db_msg_<id>" | null` 供前端反馈按钮绑定）；`Issue-0081` 起对 `final_answer` 执行 `strip_internal_answer_tags(sanitize_text(...))` 终态去标签净化（并同步去除对话气泡内的工单编号/优先级/SLA 冗余，保留结构化 `sources` 事件与管理员 `/audit` 队列摘要），同时在存在 `metadata["answer_kind"]` 时向后兼容附带可选字段 `answer_kind`（枚举值：`"rag" | "tool" | "approval" | "chat" | "refusal"`）。员工侧 WebSocket 严禁下发 `trace_id`、`faithfulness_score` 或任何内部节点调试信息。
   ```json
   {
     "type": "complete",
     "thread_id": "ws_thread_c1",
     "session_id": "s_ws_c1",
-    "final_answer": "根据《采购与供应链合规 SOP》，单笔采购超过 5,000 元需提交主管审批。",
+    "final_answer": "单笔采购金额超过 5,000 元需要提交部门主管审批。",
     "current_step": "completed",
-    "message_id": "db_msg_1024"
+    "message_id": "db_msg_1024",
+    "answer_kind": "rag"
   }
   ```
 

@@ -136,6 +136,15 @@ async def test_generate_and_agent_prefix_cache_byte_identity_across_users_and_tu
     assert sys_a.content == sys_b.content  # Exact byte identity across different users/contexts
     for forbidden in ("张三", "李主管", "04_FINANCE_TRAVEL.md", "02_PROCUREMENT.md", "[Tool Answer]", "工单", "工具"):
         assert forbidden not in str(sys_a.content)
+    for prompt_const in (
+        STATIC_GENERATE_RAG_SYSTEM_PROMPT,
+        STATIC_GENERATE_TOOL_SYSTEM_PROMPT,
+        STATIC_GENERATE_APPROVAL_SYSTEM_PROMPT,
+        STATIC_GENERATE_CHAT_SYSTEM_PROMPT,
+        STATIC_GENERATE_SYSTEM_PROMPT,
+    ):
+        for leaked_tag in ("[RAG Answer]", "[Tool Answer]", "[Chat Answer]", "【依据制度】", "执行结果汇报", "系统操作记录"):
+            assert leaked_tag not in prompt_const
     assert STATIC_GENERATE_SYSTEM_PROMPT != STATIC_GENERATE_RAG_SYSTEM_PROMPT
     assert STATIC_GENERATE_CHAT_SYSTEM_PROMPT != STATIC_GENERATE_TOOL_SYSTEM_PROMPT
     assert "[Tool Answer]" not in STATIC_GENERATE_APPROVAL_SYSTEM_PROMPT
@@ -635,4 +644,57 @@ async def test_non_blocking_async_summarizer_fallback_client_cleanup_and_ws_isol
     assert "精炼摘要" not in rendered
     assert "内部对话摘要压缩器" not in rendered
     await aclose_background_summaries()
+
+
+def test_strip_internal_answer_tags_and_tool_receipt_distillation() -> None:
+    """Verifies shared tag stripping and concise zero-jargon tool/approval distillation."""
+    from backend.core.context_window import (
+        distill_approval_outcome,
+        distill_tool_payload,
+        strip_internal_answer_tags,
+    )
+
+    assert strip_internal_answer_tags("[RAG Answer]: 一线城市住宿上限为 600 元/晚。\n\n【依据制度】：《04.md》") == (
+        "一线城市住宿上限为 600 元/晚。"
+    )
+    assert strip_internal_answer_tags("2. [Tool Answer]: 已提交申请。\n- 【依据制度】：《02.md》") == "2. 已提交申请。"
+    assert strip_internal_answer_tags("**执行结果**：\n[人机协同审批结果] 已通过。") == "已通过。"
+    assert strip_internal_answer_tags("报销金额 [100元] 已到账。") == "报销金额 [100元] 已到账。"
+
+    ticket_text = distill_tool_payload(
+        "create_ticket",
+        {
+            "status": "SUCCESS",
+            "ticket_id": "TICK-20261211-9001",
+            "title": "办公网络卡顿",
+            "priority": "P3",
+            "department": "IT",
+            "department_name": "IT运维部",
+            "ticket_status": "PENDING_APPROVAL",
+            "requires_approval": False,
+            "response_sla": "< 4 小时",
+            "resolution_sla": "< 24 小时",
+        },
+    )
+    assert "工单中心" in ticket_text
+    for bad in ("TICK-20261211-9001", "Ticket ID", "Asset Ticket ID", "P3", "SLA", "PENDING_APPROVAL"):
+        assert bad not in ticket_text
+
+    app_text = distill_approval_outcome(
+        {
+            "status": "SUCCESS",
+            "approval_id": "APP-20261211-1001",
+            "purchase_id": "PO-20261211-1001",
+            "ticket_id": "TICK-20261211-1001",
+            "item_name": "MacBook Pro 16",
+            "quantity": 1,
+            "total_price": 22999.0,
+        },
+        raw_text="[人机协同审批结果] 主管已批准",
+    )
+    assert "MacBook Pro 16" in app_text
+    assert "工单中心" in app_text
+    assert "APP-20261211-1001" not in app_text
+    assert "TICK-20261211-1001" not in app_text
+    assert "[人机协同审批结果]" not in app_text
 
