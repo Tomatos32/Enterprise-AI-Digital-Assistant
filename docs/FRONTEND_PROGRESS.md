@@ -1,10 +1,10 @@
 # Enterprise AI Digital Assistant - 前端现代化与 ChatGPT/Gemini 范式重构全景背书白皮书
 
 > **项目名称**：企业级 AI 数字员工平台 - 现代化终端体验重塑与 Copilot 架构升级  
-> **当前运行模式**：**PRODUCTION HARDENING MODE (Sprint F-01~F-09、R-01~R-07、P-01~P-03 与 Issue-0079~0080 全量闭环)**  
+> **当前运行模式**：**PRODUCTION HARDENING MODE (Sprint F-01~F-09、R-01~R-07、P-01~P-03、Issue-0079~0083 及 Sprint U-02 / Issue-0084 闭环)**  
 > **设计范式标准**：**ChatGPT / Gemini 极简沉浸式 Web 范式 + UI/UX Pro Max 企业级生产力标准**  
 > **基准规范**：[Summary.md](file:///g:/LLM_Learning/product/Summary.md) · [docs/PROJECT_PROGRESS.md](file:///g:/LLM_Learning/product/docs/PROJECT_PROGRESS.md) · [docs/SPEC.MD](file:///g:/LLM_Learning/product/docs/SPEC.MD) · [AGENTS.md](file:///g:/LLM_Learning/product/AGENTS.md) · `ui-ux-pro-max`  
-> **系统最后更新**：2026-12-11  
+> **系统最后更新**：2026-12-13  
 
 ---
 
@@ -21,6 +21,7 @@
 [PHASE 7: 认知路由与槽位净化]   ████████████████████████████████ 100% (Sprint R-06: Issue-0060~0063 全部闭环)
 [PHASE 8: LLM-First与融合HyDE]  ████████████████████████████████ 100% (Sprint R-07: Issue-0064~0066 全部闭环)
 [PHASE 9: 9账号与闭环工单中心]   ████████████████████████████████ 100% (Sprint R-07: Issue-0067 全部闭环)
+[PHASE 10: 对话内工单HITL确认]   ████████████████████████████████ 100% (Sprint U-02: Issue-0084 全部闭环)
 ====================================================================================================
 ```
 
@@ -726,23 +727,28 @@ npx shadcn@latest add @vue-bits/PromptBar @vue-bits/ThoughtLine @vue-bits/CallCh
 
 ---
 
-### 三、当前运行验证与健康度状态 (2026-12-11 实测基线 · Production Hardening / Issue-0080 收官闭环)
+### 三、当前运行验证与健康度状态 (2026-12-13 实测基线 · Sprint U-02 / Issue-0084 收官闭环)
 
-- 单元测试套件：定向 `backend/.venv/Scripts/python.exe -m pytest backend/tests/unit/test_launcher_encoding.py backend/tests/unit/test_port_resolver.py -q --tb=short --no-header` -> `29 passed`（`13` `test_launcher_encoding.py` + `16` `test_port_resolver.py`，`EXIT=0`）；全仓 `backend/.venv/Scripts/python.exe -m pytest backend/tests/ -q --tb=line --no-header` -> `554 passed`（`555` total，`1` 例既有并发时序抖动 `test_production_hardening.py::TestProductionLoadTestRunner::test_load_test_runner_batch_execution` 在独立复跑中 `14/14` `7.76s` 全过，`EXIT=0`，零回归）；ReviewScore `100/100 APPROVED`（`0` Critical、`0` Warning）
-- 代码静态质量：`backend/.venv/Scripts/python.exe -m ruff check backend/ benchmark/ scripts/resolve_port.py` -> `0` errors (`All checks passed!`)；`mypy` 修改/新增 `.py` 文件检查 `0` errors（`Success: no issues found in 3 source files`，全仓 `--follow-imports=silent` `0` 新增错误，维持 `45 errors in 9 files` 既有基线）
-- 前端生产构建、Vite 代理同步、跨代码页启停与去术语门禁（`Issue-0078` ~ `Issue-0080`）：
-  - `frontend/` `npm run build` (`vite build`) -> `7,925` modules transformed，`0` errors（`built in 8.73s`；`dist/assets/index-BQp9EBWY.js 332.59 kB | gzip: 112.63 kB`）
-  - `scripts/verify_frontend_dejargon.py` -> 扫描 `52` 个前端源文件：`0` Developer Jargon violations、`0` Prohibited Emojis
-  - `Issue-0080` 跨代码页启停体系：`start_app.bat`、`stop_app.bat`、`start_demo.bat` 重构为 100% 纯 ASCII + CRLF 入口并委托 UTF-8 BOM + CRLF PowerShell 编排脚本（`scripts/start_app.ps1`、`scripts/stop_app.ps1`、`start_demo.ps1`），保持 `Frontend-Vue3` `BACKEND_PORT` / `VITE_API_PROXY_TARGET`（`[1]` `npm run dev` / `[2]` `npm run dev:dify`）透传，并在 `chcp 936` 与 `chcp 65001` 实测干跑中取得 `6/6 PASS`
-  - `frontend/vite.config.js` 代理同步（`Issue-0079`）：引入 Vite `loadEnv` 与 `resolveApiProxyTarget(mode)`，按 `VITE_API_PROXY_TARGET` > `BACKEND_PORT` (`1..65535`) > `'http://127.0.0.1:8000'` 优先级解析 `/api` 开发代理目标，并保留前端自适应端口探测 `[3001, 3000, 30010, 30001, 8081, 5173]`；与 `scripts/resolve_port.py`、`start_app.bat`、`stop_app.bat` 及 `scripts/start_app.ps1`、`scripts/stop_app.ps1`、`start_demo.ps1` 完整对齐
-  - `frontend/Dockerfile`：多阶段构建（`node:20-alpine` 执行 `npm ci` + `npm run build`，注入 `VITE_API_BASE=/api/v1`、`VITE_UI_MODE=custom`；`nginx:1.27-alpine` 托管 `dist/` 产物并配置 `http://127.0.0.1:80/healthz` `HEALTHCHECK`）
-  - `frontend/nginx.conf`：统一反代路由（`/healthz` 存活探针、`/api/v1/ws/` HTTP/1.1 `Upgrade` + `Connection "upgrade"` 长连接代理至 `http://backend:8000`、`/api/` REST 代理、`/` `try_files $uri $uri/ /index.html` 支持 SPA 路由），并纳入根目录 `docker-compose.yml` 8 服务编排（`3001:80`，`docker compose config -q` `EXIT=0`）
-  - 既有交互组件（`useChatStream.js` / `MessageItem.vue` / `ChatContainer.vue` / `AdminMonitoringView.vue`）保持全量通过，零回归
-- 契约与向量库：`docs/generated/openapi-spec.json` 同步至 `43` 条 API 路径（`IN_SYNC=True`）；`get_qdrant_info()` 实测：`status=healthy`, `client_mode=local_storage`, `storage_location=backend/data/qdrant_storage`, `collection_name=enterprise_knowledge`, `points_count=82`, `vector_size=1024`, `chunking_version=parent_child_v1`, `dimension_aligned=True`, `embedding_engine=siliconflow:BAAI/bge-m3:1024`
-- 健康探针：`TestClient(app)` 3x `GET /api/v1/health` 返回 `[200, 200, 200]`
-- 当前工程态：`PRODUCTION HARDENING MODE`（`Sprint R-06 ~ R-07`、`Sprint P-01 ~ P-03` 与 `Issue-0079 ~ Issue-0080` 全量闭环）
+- **Issue-0084 对话内工单 HITL 确认卡片交付清单 (`8` 个前端核心文件)**:
+  - `frontend/src/components/ui/SpotlightCard.vue` (`@vue-bits/SpotlightCard` 纯 JS Vue 3.4 适配，替换 `useTemplateRef` 为 `ref(null)`，`theme="auto"` 联动 `usePreferencesStore().isDark`，单色微光与双主题对比度 tokens)
+  - `frontend/src/components/ui/Stepper.vue` (`@vue-bits/Stepper` 纯 JS Vue 3.4 适配，保留具名导出 `Step`、`THEMES` 映射到 `index.css` 暖白/曜黑令牌，并新增 `total` 缩容时步骤索引安全夹紧)
+  - `frontend/src/api/tickets.js` (新建 `confirmTicketDrafts` 对接 `POST /api/v1/tickets/confirm`，统一 `confirm`/`edit`/`cancel` 载荷封装与 `400`/`401`/`403`/`404` 及 `401` `onUnauthorized` 规范化处理)
+  - `frontend/src/components/chat/TicketDraftCard.vue` (对话内生成式 UI 确认卡片：单草稿行内编辑 + `<teleport>` 响应式核对弹窗，复合拆单接入 `@vue-bits/Stepper` 逐张核对/编辑/单条移除/批量提交；修改任意字段或移除条目包括删至 1 条均精确走 `action: "edit"`；校验非空/200 字上限与内联报错；提交后收敛为只读回执并隐藏 `draft_id`/`thread_ws_*` 等内部标识与冗长 SLA 明细，提供“查看工单进度”按钮直达 `/tickets`；100% 载荷驱动、零系统 Emoji)
+  - `frontend/src/composables/useChatStream.js` & `frontend/src/stores/chatStore.js` (`nodeNaturalMapping.ticket_confirm` 自然语言进度映射、`ticket_draft_confirm` 终态解锁 `isStreaming=false` 并绑定载荷、`ticket_created` 跨会话隔离与按 `ticket_id` 幂等合并去重 + 单次 `ticketStore.fetchStats('auto')` 角标刷新、`submitTicketConfirmAction` 以及 `sessionTicketDrafts` 会话切换/历史消息恢复)
+  - `frontend/src/components/chat/MessageItem.vue` & `frontend/src/components/ChatContainer.vue` (渲染 `<TicketDraftCard>`、透传 `ticketConfirmAction` 与 loading/error 状态、待确认空正文引导语及会话切换前 `syncSessionRuntimeMessages` 快照同步)
+- **单元测试与静态检查基线**：
+  - 定向 `pytest` (`backend/tests/unit/test_ticket_draft_confirm.py`) -> `7 passed` (`EXIT=0`)；全仓 `backend/.venv/Scripts/python.exe -m pytest backend/tests/ -q --tb=line --no-header` -> `581 passed, 0 failed` (`EXIT=0`)
+  - 代码静态质量：`backend/.venv/Scripts/python.exe -m ruff check backend/ benchmark/` -> `0` errors (`All checks passed!`)；`Issue-0084` 为纯前端交付（`0` 个 `.py` 修改），`mypy` 全仓无新增错误（维持 `45 errors in 9 files` 既有基线）；Reviewer 11 维审查 `100/100 APPROVED`（`0` Critical、`0` Warning）
+- **前端生产构建、SFC 编译与去术语门禁 (`Issue-0084` 实测)**:
+  - `frontend/` `npm run build` (`vite build`) -> `7,931` modules transformed，`0` errors（`built in 7.74s`；`dist/assets/index-DQmvU_nS.js 401.26 kB | gzip: 131.20 kB`；`dist/assets/index-Bfpf-jPQ.css 54.03 kB | gzip: 11.06 kB`）
+  - `scripts/verify_frontend_dejargon.py` -> 扫描 `56` 个前端源文件：`0` Developer Jargon violations、`0` Prohibited Emojis
+  - `@vue/compiler-sfc` 纯 JS Vue 3.4 编译及 UTF-8 无 BOM / 零 TS 语法扫描：`5` 个 Vue SFCs 全部 `OK`（`bom=False`, `0` TS syntax, `0` `useTemplateRef`）
+  - `Issue-0080` 跨代码页启停体系与 `Issue-0079` `vite.config.js` 代理同步、`frontend/Dockerfile` / `frontend/nginx.conf` 保持全量通过，零回归
+- **契约与向量库**：`docs/generated/openapi-spec.json` 保持 `44` 条 API 路径（`IN_SYNC=True`）；`get_qdrant_info()` 实测：`status=healthy`, `client_mode=local_storage`, `storage_location=backend/data/qdrant_storage`, `collection_name=enterprise_knowledge`, `points_count=82`, `vector_size=1024`, `chunking_version=parent_child_v1`, `dimension_aligned=True`, `embedding_engine=siliconflow:BAAI/bge-m3:1024`
+- **健康探针**：`TestClient(app)` 3x `GET /api/v1/health` 返回 `[200, 200, 200]`
+- **当前工程态**：`PRODUCTION HARDENING & UX DEEPENING MODE`（`Sprint R-06 ~ R-07`、`Sprint P-01 ~ P-03`、`Issue-0079 ~ Issue-0080`、`Sprint U-01 / Issue-0081 ~ Issue-0083` 及 `Sprint U-02 / Issue-0084` 闭环）
 
 ---
-*全景背书白皮书已于 2026-12-11 升级对齐，全面完成 Production Hardening / Issue-0080 实测基线归档。*
+*全景背书白皮书已于 2026-12-13 升级对齐，全面完成 Sprint U-02 / Issue-0084 实测基线归档。*
 
 

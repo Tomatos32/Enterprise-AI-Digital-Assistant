@@ -52,6 +52,7 @@
           :key="msg.id"
           :message="msg"
           @approvalAction="submitApprovalAction"
+          @ticketConfirmAction="submitTicketConfirmAction"
           @feedback="(targetMsg, payload) => handleMessageFeedback(targetMsg, payload, idx)"
         />
       </div>
@@ -96,7 +97,7 @@
 </template>
 
 <script setup>
-import { ref, nextTick, watch, onMounted } from 'vue';
+import { ref, nextTick, watch, onMounted, onBeforeUnmount } from 'vue';
 import { Bot, ArrowDown, ArrowUpRight } from 'lucide-vue-next';
 import { useChatStream } from '../composables/useChatStream';
 import { useChatStore } from '../stores/chatStore';
@@ -118,6 +119,7 @@ const {
   sendMessage,
   abortChat,
   submitApprovalAction,
+  submitTicketConfirmAction,
   submitMessageFeedback,
 } = useChatStream();
 
@@ -137,6 +139,9 @@ let lastSyncedSessionId = '';
 const syncActiveSessionMessages = async (sessionId) => {
   if (!sessionId) return;
   if (lastSyncedSessionId === sessionId && messages.value.length > 0) return;
+  if (lastSyncedSessionId && lastSyncedSessionId !== sessionId) {
+    chatStore.syncSessionRuntimeMessages(lastSyncedSessionId, messages.value);
+  }
   lastSyncedSessionId = sessionId;
   currentThreadId.value = sessionId;
   isStreaming.value = false;
@@ -145,6 +150,12 @@ const syncActiveSessionMessages = async (sessionId) => {
   messages.value = history || [];
   autoScrollToBottom();
 };
+
+onBeforeUnmount(() => {
+  if (lastSyncedSessionId) {
+    chatStore.syncSessionRuntimeMessages(lastSyncedSessionId, messages.value);
+  }
+});
 
 watch(
   () => chatStore.activeSessionId,

@@ -48,7 +48,7 @@ logs/
 *.env.*
 
 # Design reference templates (local agent reference only)
-awesome-design-md-main/**/*.md
+awesome-design-md-main/
 
 # Interview_Prep Folder
 interview-briefs/

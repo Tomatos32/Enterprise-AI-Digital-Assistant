@@ -12,8 +12,217 @@ export const useChatStore = defineStore('chat', () => {
   const isOnline = ref(true);
   const selectedMode = ref('general'); // Default enterprise general assistant mode
   const pendingApprovalsCount = ref(0);
+  const sessionTicketDrafts = ref({});
   let inFlightFetch = null;
   let inFlightOwner = '';
+
+  const cloneDraftState = (data) => {
+    if (!data || typeof data !== 'object') return null;
+    try {
+      return JSON.parse(JSON.stringify(data));
+    } catch {
+      return { ...data };
+    }
+  };
+
+  const upsertSessionTicketDraft = (sessionId, draftData, meta = {}) => {
+    const sid = String(sessionId || '').trim();
+    if (!sid || !draftData || typeof draftData !== 'object') return;
+    const owner = authStore.currentUsername || '';
+    const existingBucket = sessionTicketDrafts.value[sid];
+    const entries =
+      existingBucket && existingBucket.owner === owner && Array.isArray(existingBucket.entries)
+        ? [...existingBucket.entries]
+        : [];
+
+    const cacheKey = String(
+      draftData._cacheKey || meta.cacheKey || meta.messageId || draftData.thread_id || `draft_${Date.now()}`
+    ).trim();
+    const clonedDraft = cloneDraftState(draftData);
+    clonedDraft._cacheKey = cacheKey;
+
+    const entry = {
+      key: cacheKey,
+      messageId: String(meta.messageId || ''),
+      dbMessageId: String(meta.dbMessageId || ''),
+      content: String(meta.content || clonedDraft.resultMessage || ''),
+      thought: String(meta.thought || ''),
+      thoughtTitle: String(meta.thoughtTitle || ''),
+      durationSeconds: meta.durationSeconds,
+      nodeSteps: Array.isArray(meta.nodeSteps) ? [...meta.nodeSteps] : [],
+      sources: Array.isArray(meta.sources) ? cloneDraftState(meta.sources) : [],
+      toolLogs: Array.isArray(meta.toolLogs) ? cloneDraftState(meta.toolLogs) : [],
+      timestamp: meta.timestamp || new Date().toLocaleTimeString(),
+      draftData: clonedDraft,
+      updatedAt: Date.now(),
+    };
+
+    const existingIdx = entries.findIndex(
+      (item) =>
+        item.key === cacheKey ||
+        (entry.messageId && item.messageId === entry.messageId) ||
+        (entry.dbMessageId && item.dbMessageId === entry.dbMessageId)
+    );
+    if (existingIdx !== -1) {
+      entries[existingIdx] = { ...entries[existingIdx], ...entry };
+    } else {
+      entries.push(entry);
+    }
+
+    sessionTicketDrafts.value = {
+      ...sessionTicketDrafts.value,
+      [sid]: {
+        owner,
+        entries,
+      },
+    };
+  };
+
+  const getSessionTicketDrafts = (sessionId) => {
+    const sid = String(sessionId || '').trim();
+    if (!sid) return [];
+    const bucket = sessionTicketDrafts.value[sid];
+    if (!bucket) return [];
+    if (bucket.owner && authStore.currentUsername && bucket.owner !== authStore.currentUsername) {
+      return [];
+    }
+    return Array.isArray(bucket.entries) ? bucket.entries : [];
+  };
+
+  const getSessionTicketDraft = (sessionId) => {
+    const entries = getSessionTicketDrafts(sessionId);
+    return entries.length > 0 ? entries[entries.length - 1] : null;
+  };
+
+  const clearSessionTicketDraft = (sessionId) => {
+    const sid = String(sessionId || '').trim();
+    if (!sid || !sessionTicketDrafts.value[sid]) return;
+    const next = { ...sessionTicketDrafts.value };
+    delete next[sid];
+    sessionTicketDrafts.value = next;
+  };
+
+  const syncSessionRuntimeMessages = (sessionId, runtimeMessages = []) => {
+    const sid = String(sessionId || '').trim();
+    if (!sid || !Array.isArray(runtimeMessages)) return;
+    const target = sessions.value.find((s) => s.id === sid);
+    if (target) {
+      target.messages = [...runtimeMessages];
+    }
+    for (const msg of runtimeMessages) {
+      if (msg && msg.ticketDraftData) {
+        upsertSessionTicketDraft(sid, msg.ticketDraftData, {
+          cacheKey: msg.ticketDraftData._cacheKey || msg.id,
+          messageId: String(msg.id || '').startsWith('db_msg_') ? '' : String(msg.id || ''),
+          dbMessageId: String(msg.id || '').startsWith('db_msg_')
+            ? String(msg.id || '')
+            : String(msg.dbMessageId || ''),
+          content: msg.content,
+          thought: msg.thought,
+          thoughtTitle: msg.thoughtTitle,
+          durationSeconds: msg.durationSeconds,
+          nodeSteps: msg.nodeSteps,
+          sources: msg.sources,
+          toolLogs: msg.toolLogs,
+          timestamp: msg.timestamp,
+        });
+      }
+    }
+  };
+
+  const reconcileSessionDraftMessages = (sessionId, baseMessages = []) => {
+    const list = Array.isArray(baseMessages) ? [...baseMessages] : [];
+    const entries = getSessionTicketDrafts(sessionId);
+    if (entries.length === 0) return list;
+
+    for (const entry of entries) {
+      if (!entry || !entry.draftData) continue;
+      const key = entry.key;
+      const alreadyAttached = list.some(
+        (m) =>
+          m &&
+          m.ticketDraftData &&
+          ((key && m.ticketDraftData._cacheKey === key) ||
+            (entry.dbMessageId && m.id === entry.dbMessageId))
+      );
+      if (alreadyAttached) continue;
+
+      const draftClone = cloneDraftState(entry.draftData);
+      draftClone._cacheKey = key;
+
+      if (draftClone.status === 'PENDING') {
+        list.push({
+          id: entry.messageId || `draft_msg_${draftClone.thread_id || Date.now()}`,
+          sender: 'ai',
+          role: 'assistant',
+          content: entry.content || '',
+          thought: entry.thought || '',
+          thoughtTitle: entry.thoughtTitle || '',
+          durationSeconds: entry.durationSeconds,
+          nodeSteps: Array.isArray(entry.nodeSteps) ? [...entry.nodeSteps] : [],
+          sources: Array.isArray(entry.sources) ? cloneDraftState(entry.sources) : [],
+          toolLogs: Array.isArray(entry.toolLogs) ? cloneDraftState(entry.toolLogs) : [],
+          ticketDraftData: draftClone,
+          ticketConfirmSubmitting: false,
+          ticketConfirmError: '',
+          completed: true,
+          isStreaming: false,
+          timestamp: entry.timestamp || new Date().toLocaleTimeString(),
+        });
+        continue;
+      }
+
+      // CONFIRMED or CANCELLED: bind to matching DB assistant message without overwriting an already-bound bubble
+      const snippet = String(draftClone.resultMessage || entry.content || '').trim().slice(0, 14);
+      let targetIdx = -1;
+      for (let i = list.length - 1; i >= 0; i -= 1) {
+        const candidate = list[i];
+        if (
+          candidate &&
+          (candidate.role === 'assistant' || candidate.sender === 'ai') &&
+          !candidate.ticketDraftData
+        ) {
+          if (snippet && candidate.content && candidate.content.includes(snippet)) {
+            targetIdx = i;
+            break;
+          }
+          if (targetIdx === -1) {
+            targetIdx = i;
+          }
+        }
+      }
+
+      if (targetIdx !== -1) {
+        entry.dbMessageId = String(list[targetIdx].id || '');
+        list[targetIdx] = {
+          ...list[targetIdx],
+          ticketDraftData: draftClone,
+          ticketConfirmSubmitting: false,
+          ticketConfirmError: '',
+        };
+      } else {
+        list.push({
+          id: entry.messageId || `draft_msg_${draftClone.thread_id || Date.now()}`,
+          sender: 'ai',
+          role: 'assistant',
+          content: entry.content || draftClone.resultMessage || '',
+          thought: entry.thought || '',
+          thoughtTitle: entry.thoughtTitle || '',
+          durationSeconds: entry.durationSeconds,
+          nodeSteps: Array.isArray(entry.nodeSteps) ? [...entry.nodeSteps] : [],
+          sources: Array.isArray(entry.sources) ? cloneDraftState(entry.sources) : [],
+          toolLogs: Array.isArray(entry.toolLogs) ? cloneDraftState(entry.toolLogs) : [],
+          ticketDraftData: draftClone,
+          ticketConfirmSubmitting: false,
+          ticketConfirmError: '',
+          completed: true,
+          isStreaming: false,
+          timestamp: entry.timestamp || new Date().toLocaleTimeString(),
+        });
+      }
+    }
+    return list;
+  };
 
   const getStorageKey = () => `${STORAGE_PREFIX}${authStore.currentUsername || 'guest'}`;
 
@@ -143,6 +352,7 @@ export const useChatStore = defineStore('chat', () => {
     }
 
     sessions.value.splice(idx, 1);
+    clearSessionTicketDraft(sessionId);
     if (activeSessionId.value === sessionId) {
       if (sessions.value.length > 0) {
         activeSessionId.value = sessions.value[0].id;
@@ -224,10 +434,11 @@ export const useChatStore = defineStore('chat', () => {
               timestamp: new Date(m.created_at).toLocaleTimeString(),
             };
           });
+          const reconciled = reconcileSessionDraftMessages(sessionId, formatted);
           if (targetSession) {
-            targetSession.messages = formatted;
+            targetSession.messages = reconciled;
           }
-          return formatted;
+          return reconciled;
         }
       } else if (res.status === 401) {
         authStore.handleUnauthorized();
@@ -255,12 +466,15 @@ export const useChatStore = defineStore('chat', () => {
         } catch {
           // ignore offline fallback
         }
-        return targetSession ? targetSession.messages : [];
+        return reconcileSessionDraftMessages(
+          targetSession ? targetSession.id : sessionId,
+          targetSession ? targetSession.messages : []
+        );
       }
     } catch (e) {
       console.warn(`[ChatStore] loadSessionMessages failed for ${sessionId}:`, e);
     }
-    return targetSession ? targetSession.messages : [];
+    return reconcileSessionDraftMessages(sessionId, targetSession ? targetSession.messages : []);
   };
 
   const initSessions = () => {
@@ -359,6 +573,7 @@ export const useChatStore = defineStore('chat', () => {
   const handleIdentityChange = async () => {
     sessions.value = [];
     activeSessionId.value = '';
+    sessionTicketDrafts.value = {};
     if (authStore.isAuthenticated) {
       await fetchSessions();
     }
@@ -390,6 +605,7 @@ export const useChatStore = defineStore('chat', () => {
     isOnline,
     selectedMode,
     pendingApprovalsCount,
+    sessionTicketDrafts,
     todaySessions,
     yesterdaySessions,
     previous7DaysSessions,
@@ -399,6 +615,11 @@ export const useChatStore = defineStore('chat', () => {
     deleteSession,
     renameSession,
     addMessageToActiveSession,
+    upsertSessionTicketDraft,
+    getSessionTicketDraft,
+    getSessionTicketDrafts,
+    clearSessionTicketDraft,
+    syncSessionRuntimeMessages,
     initSessions,
     loadSessionMessages,
     fetchSessions,

@@ -79,10 +79,26 @@
             <span>正在生成回复...</span>
           </div>
 
+          <div
+            v-else-if="message.ticketDraftData?.status === 'PENDING'"
+            class="text-xs sm:text-sm text-text-main leading-relaxed"
+          >
+            已为您整理好以下工单草稿，请核对信息后确认提交：
+          </div>
+
           <div v-if="message.interruptData" class="mt-3">
             <ApprovalCard
               :approvalData="message.interruptData"
               @action="(id, act, cmt) => $emit('approvalAction', id, act, cmt)"
+            />
+          </div>
+
+          <div v-if="message.ticketDraftData" class="mt-3">
+            <TicketDraftCard
+              :draft-data="message.ticketDraftData"
+              :submitting="Boolean(message.ticketConfirmSubmitting)"
+              :error-message="message.ticketConfirmError || ''"
+              @submit="(payload) => $emit('ticketConfirmAction', message, payload)"
             />
           </div>
         </div>
@@ -221,6 +237,7 @@ import {
 } from 'lucide-vue-next';
 import ThoughtBadge from './ThoughtBadge.vue';
 import ApprovalCard from '../ApprovalCard.vue';
+import TicketDraftCard from './TicketDraftCard.vue';
 import { renderMarkdown } from '../../utils/markdown';
 import { usePreferencesStore } from '../../stores/preferencesStore';
 
@@ -231,7 +248,7 @@ const props = defineProps({
   },
 });
 
-const emit = defineEmits(['approvalAction', 'feedback']);
+const emit = defineEmits(['approvalAction', 'ticketConfirmAction', 'feedback']);
 
 const preferencesStore = usePreferencesStore();
 const copied = ref(false);
