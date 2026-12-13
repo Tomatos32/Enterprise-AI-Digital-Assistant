@@ -1,15 +1,17 @@
 """Human-in-the-Loop Approval Node with Semantic Slot Validation, Interrupt & Real DB Saga."""
 
 import asyncio
+import json
 import random
 import sys
 from datetime import datetime
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 import uuid
 
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.types import interrupt
 
+from backend.adapters.factory import get_oa_adapter
 from backend.core.saga_orchestrator import (
     SagaExecutionError,
     compensate_rejected_approval,
@@ -19,6 +21,11 @@ import backend.db.session as db_session
 from backend.graph.state import AgentState
 from backend.models.approval import Approval
 from backend.tools.impl import create_purchase
+from backend.tools.impl.ticket_tools import (
+    adistill_ticket_drafts,
+    build_ticket_draft_confirm_payload,
+    normalize_ticket_draft,
+)
 from backend.tools.slot_extractor import (
     APPROVAL_THRESHOLD_RMB,
     extract_slots_for_tool,
@@ -327,4 +334,186 @@ async def approval_node(state: AgentState) -> Dict[str, Any]:
         "messages": [AIMessage(content=ai_text)],
         "metadata": metadata,
         "current_step": "approval_completed",
+    }
+
+
+async def ticket_confirm_node(state: AgentState) -> Dict[str, Any]:
+    """
+    Human-in-the-Loop Ticket Draft Confirmation Node.
+    Pauses via LangGraph interrupt() before any MySQL Ticket writes, emits structured
+    `ticket_draft_confirm` payload, and upon Command(resume=...) either cancels cleanly
+    (zero DB writes) or creates the confirmed/edited tickets bound to the authenticated user.
+    """
+    metadata = dict(state.get("metadata") or {})
+    messages = list(state.get("messages") or [])
+    thread_id = str(metadata.get("thread_id") or "")
+    session_id = str(state.get("session_id") or metadata.get("session_id") or "")
+
+    raw_drafts = list(state.get("ticket_drafts") or metadata.get("ticket_drafts") or [])
+    if not raw_drafts:
+        last_human_q = ""
+        for msg in reversed(messages):
+            if isinstance(msg, HumanMessage):
+                last_human_q = str(getattr(msg, "content", "") or "").strip()
+                break
+        distilled = await adistill_ticket_drafts(
+            query=last_human_q or "工单协同办理",
+            messages=messages,
+            metadata=metadata,
+        )
+        raw_drafts = list(distilled.get("drafts") or [])
+        if not raw_drafts and last_human_q:
+            raw_drafts = [{"title": last_human_q[:32], "description": last_human_q}]
+
+    drafts = [normalize_ticket_draft(d, draft_index=idx) for idx, d in enumerate(raw_drafts, 1)]
+    interrupt_payload = build_ticket_draft_confirm_payload(
+        drafts=drafts,
+        thread_id=thread_id,
+        session_id=session_id,
+    )
+
+    # Zero DB writes before user confirmation
+    resume_data = interrupt(interrupt_payload)
+
+    action = "confirm"
+    edited_drafts: Any = None
+    comment = ""
+    resume_auth_user: Dict[str, Any] = {}
+    if isinstance(resume_data, dict):
+        action = str(resume_data.get("action") or "confirm").strip().lower()
+        edited_drafts = resume_data.get("drafts")
+        comment = str(resume_data.get("comment") or "").strip()
+        if isinstance(resume_data.get("_auth_user"), dict):
+            resume_auth_user = resume_data["_auth_user"]
+    elif isinstance(resume_data, str):
+        action = resume_data.strip().lower()
+
+    if action == "approve":
+        action = "confirm"
+    elif action == "reject":
+        action = "cancel"
+
+    metadata.pop("escalate_to_ticket_confirm", None)
+    call_ids = list(metadata.pop("ticket_confirm_call_ids", None) or [])
+
+    if action == "cancel":
+        had_prior_tools = bool(metadata.get("tool_executed"))
+        metadata["tool_executed"] = had_prior_tools
+        metadata["ticket_confirm_cancelled"] = True
+        metadata["ticket_confirm_result"] = {
+            "status": "CANCELLED",
+            "action": "cancel",
+            "count": 0,
+            "tickets": [],
+            "comment": comment,
+        }
+        metadata["agent_draft_answer"] = (
+            "已为您取消工单提交，未创建任何工单记录。"
+            if had_prior_tools
+            else "好的，已为您取消本次工单草稿，未创建任何工单记录。如有其他需要随时告诉我。"
+        )
+        return {
+            "ticket_drafts": [],
+            "metadata": metadata,
+            "current_step": "ticket_confirm_cancelled",
+        }
+
+    target_raw = edited_drafts if (isinstance(edited_drafts, list) and len(edited_drafts) > 0) else drafts
+    final_drafts = [normalize_ticket_draft(d, draft_index=idx) for idx, d in enumerate(target_raw, 1)]
+
+    state_uid = str(state.get("user_id") or "").strip()
+    raw_meta_app = metadata.get("ticket_applicant")
+    meta_app: Dict[str, Any] = raw_meta_app if isinstance(raw_meta_app, dict) else {}
+    meta_uid = str(meta_app.get("applicant_username") or metadata.get("applicant_username") or "").strip()
+    auth_uid = str(resume_auth_user.get("username") or "").strip()
+    applicant_username = (
+        state_uid
+        if (state_uid and state_uid != "u_ws_default")
+        else (
+            meta_uid
+            if (meta_uid and meta_uid != "u_ws_default")
+            else (auth_uid if (auth_uid and auth_uid != "u_ws_default") else None)
+        )
+    )
+    applicant_name = (
+        str(
+            meta_app.get("applicant_name")
+            or metadata.get("display_name")
+            or metadata.get("applicant_name")
+            or resume_auth_user.get("display_name")
+            or ""
+        ).strip()
+        or None
+    )
+    applicant_department = (
+        str(
+            meta_app.get("applicant_department")
+            or metadata.get("department")
+            or metadata.get("applicant_department")
+            or resume_auth_user.get("department")
+            or ""
+        ).strip()
+        or None
+    )
+
+    oa_adapter = get_oa_adapter()
+    created_tickets: List[Dict[str, Any]] = []
+    created_tool_messages: List[ToolMessage] = []
+    for idx, draft in enumerate(final_drafts):
+        res = await oa_adapter.acreate_ticket(
+            title=draft["title"],
+            description=draft["description"],
+            priority=draft["priority"],
+            department=draft["department"],
+            ticket_type=draft["ticket_type"],
+            requires_approval=draft["requires_approval"],
+            applicant_username=applicant_username,
+            applicant_name=applicant_name,
+            applicant_department=applicant_department,
+        )
+        created_tickets.append(res)
+        call_id = (
+            str(call_ids[idx])
+            if idx < len(call_ids)
+            else f"call_create_ticket_confirm_{idx + 1}"
+        )
+        created_tool_messages.append(
+            ToolMessage(
+                content=json.dumps(res, ensure_ascii=False),
+                tool_call_id=call_id,
+                name="create_ticket",
+            )
+        )
+
+    canonical_action = "edit" if action == "edit" else "confirm"
+    metadata["tool_executed"] = True
+    metadata["tool_output"] = (
+        json.dumps(created_tickets[0], ensure_ascii=False)
+        if len(created_tickets) == 1
+        else json.dumps(created_tickets, ensure_ascii=False)
+    )
+    metadata["ticket_confirm_result"] = {
+        "status": "SUCCESS",
+        "action": canonical_action,
+        "count": len(created_tickets),
+        "tickets": created_tickets,
+        "comment": comment,
+    }
+    metadata["ticket_drafts"] = final_drafts
+    metadata.pop("ticket_confirm_cancelled", None)
+    metadata.pop("agent_draft_answer", None)
+    if final_drafts:
+        extracted = {
+            k: final_drafts[0][k]
+            for k in ("title", "description", "priority", "department", "ticket_type", "requires_approval")
+        }
+        if applicant_username:
+            extracted["applicant_username"] = applicant_username
+        metadata["extracted_tool_args"] = extracted
+
+    return {
+        "messages": created_tool_messages,
+        "ticket_drafts": final_drafts,
+        "metadata": metadata,
+        "current_step": "ticket_confirm_completed",
     }

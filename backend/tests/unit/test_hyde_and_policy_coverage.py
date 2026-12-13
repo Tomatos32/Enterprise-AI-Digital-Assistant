@@ -487,8 +487,12 @@ async def test_kb_wide_six_domain_paraphrased_policy_recall(
 )
 async def test_fuzzy_incident_routing_and_ticket_creation_e2e(
     isolated_sqlite_db,
+    monkeypatch: pytest.MonkeyPatch,
     query: str,
 ) -> None:
+    import importlib
+
+    approval_node_module = importlib.import_module("backend.graph.nodes.approval_node")
     routed = await router_node({"messages": [HumanMessage(content=query)]})
     assert routed["intent"] == "tool"
     assert routed["metadata"].get("tool_hint") == "create_ticket"
@@ -500,8 +504,20 @@ async def test_fuzzy_incident_routing_and_ticket_creation_e2e(
             "metadata": routed["metadata"],
         }
     )
-    assert tool_res["metadata"].get("tool_executed") is True
+    assert tool_res["metadata"].get("escalate_to_ticket_confirm") is True
+    assert tool_res["metadata"].get("tool_executed") is False
     assert tool_res["metadata"].get("slot_clarification_needed") is not True
+    assert isolated_sqlite_db.query(Ticket).count() == 0
+
+    monkeypatch.setattr(approval_node_module, "interrupt", lambda payload: {"action": "confirm"})
+    confirm_res = await approval_node_module.ticket_confirm_node(
+        {
+            "messages": [HumanMessage(content=query)],
+            "ticket_drafts": tool_res["ticket_drafts"],
+            "metadata": tool_res["metadata"],
+        }
+    )
+    assert confirm_res["metadata"].get("tool_executed") is True
     tickets = isolated_sqlite_db.query(Ticket).all()
     assert len(tickets) == 1
     assert tickets[0].department == "IT"
@@ -509,14 +525,14 @@ async def test_fuzzy_incident_routing_and_ticket_creation_e2e(
 
     gen_res = await generate_node(
         {
-            "messages": [HumanMessage(content=query), *tool_res["messages"]],
+            "messages": [HumanMessage(content=query), *confirm_res["messages"]],
             "intent": "tool",
-            "context": tool_res.get("context", []),
-            "metadata": tool_res["metadata"],
+            "context": [],
+            "metadata": confirm_res["metadata"],
         }
     )
     assert tickets[0].ticket_id.startswith("TICK-")
-    assert tickets[0].ticket_id in str(tool_res["messages"][0].content)
+    assert tickets[0].ticket_id in str(confirm_res["messages"][0].content)
     final_reply = gen_res["messages"][-1].content
     assert tickets[0].ticket_id not in final_reply
     for forbidden in ("Ticket ID", "Asset Ticket ID", "P2", "P3", "SLA", "[Tool Answer]", "执行结果汇报", "系统操作记录"):

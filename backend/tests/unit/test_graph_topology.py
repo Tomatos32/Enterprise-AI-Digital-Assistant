@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 from langchain_core.documents import Document
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langgraph.types import Command
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -132,7 +133,7 @@ async def test_retrieve_branch_trajectory():
 
 @pytest.mark.asyncio
 async def test_tool_branch_trajectory():
-    """Tests full execution trajectory for Tool intent branch: START -> router -> tool -> generate -> END."""
+    """Tests full execution trajectory for create_ticket: pause at ticket_confirm -> resume -> generate -> END."""
     initial_state: AgentState = {
         "messages": [HumanMessage(content="帮忙创建工单，提交硬件申请发邮件通知")],
         "user_id": "u_tool",
@@ -142,7 +143,16 @@ async def test_tool_branch_trajectory():
     }
     config = {"configurable": {"thread_id": "thread_tool_branch"}}
 
-    result = await graph.ainvoke(initial_state, config=config)
+    try:
+        await graph.ainvoke(initial_state, config=config)
+    except Exception:
+        pass
+
+    paused = graph.get_state(config)
+    assert paused is not None
+    assert paused.next == ("ticket_confirm",)
+
+    result = await graph.ainvoke(Command(resume={"action": "confirm"}), config=config)
 
     assert result is not None
     assert result["intent"] == "tool"

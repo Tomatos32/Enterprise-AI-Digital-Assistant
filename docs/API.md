@@ -192,17 +192,21 @@
 > **数据源与快捷指令元数据契约 (`Issue-0060`)**：
 > - `metadata.data_source_id`：支持 `kb_all`（全量企业规章制度库 -> `retrieve`）、`db_mysql`（MySQL 业务台账 -> `tool`）、`erp_sap`（ERP 采购与供应链 -> 按制度咨询/审批/库存动态分流），向后兼容仅传 `metadata.data_source` 名称。
 > - `metadata.slash_command`：支持 `/kb`（制度检索）、`/audit`（无提交意图时为角色感知只读待审查询，仅 `manager`/`admin` 可阅全局队列，普通员工与未认证调用严格 fail-closed 拦截；含采购提交意图时路由至 `approval`）、`/help`（功能与快捷指令指引）、`/ticket`（快速建单）。
-> - **内部路由、改写、语义抽槽与上下文摘要事件隔离及流式标签净化 (`Issue-0060` ~ `Issue-0062`, `Issue-0074`, `Issue-0081`)**：LangGraph 混合认知路由器 (`router`)、多轮上下文 Query 改写器 (`retrieve`)、双层语义槽位提取器 (`tool` / `approval`)、ReAct 规划器 (`agent`) 与超窗历史异步摘要器 (`context_window.asummarize_overflow_frames`) 的轻量非思考 LLM 调用均已与客户端事件流完全隔离（`callbacks=[]` + `langgraph_node in ("router", "retrieve", "tool", "approval")` / `langgraph_node == "agent"` / `"internal_router"` / `"internal_rewriter"` / `"internal_slot_extractor"` / `"internal_hyde"` / `"internal_agent"` / `"internal_summarizer"` 过滤），绝不向用户流推送内部 JSON，亦不污染 TTFT 首字延迟指标。流式输出侧经 `StreamingAnswerTagFilter`（串联于 `StreamingSanitizer(window_size=32)` 之前）实时剥离跨 chunk 的 `[RAG/Tool/Chat Answer]:`、`2. [RAG Answer]:`、`[人机协同审批结果]`、`【依据制度】` 行及公文模板前缀（普通文本首字零额外缓冲延迟，非标签方括号如 `[100元]` 完整保留）。前端不再注入演示用硬编码 `purchase_args`；缺失必填业务参数时后端执行零落库、零 `interrupt()` 自然语言澄清追问，并在下一轮消息中跨轮合并补齐槽位及动态重判 5,000 元审批门槛。
-> - **持久化 Thread 续聊与 WS HITL Resume (`Issue-0073`)**：服务端在收到普通对话帧时通过 `_get_graph_state()`（`await graph.aget_state(config)`）探测 `lg_checkpoints` 持久化状态；若同一 `thread_id` 已有历史检查点且未处于挂起状态，仅向图注入增量消息 `[HumanMessage(content=user_message)]` 避免重复拼接历史。若处于 HITL 审批挂起态，客户端可发送恢复帧：
+> - **内部路由、改写、语义抽槽与上下文摘要事件隔离及流式标签净化 (`Issue-0060` ~ `Issue-0062`, `Issue-0074`, `Issue-0081`, `Issue-0083`)**：LangGraph 混合认知路由器 (`router`)、多轮上下文 Query 改写器 (`retrieve`)、双层语义槽位提取器 (`tool` / `approval` / `ticket_confirm`)、ReAct 规划器 (`agent`) 与超窗历史异步摘要器 (`context_window.asummarize_overflow_frames`) 的轻量非思考 LLM 调用均已与客户端事件流完全隔离（`callbacks=[]` + `langgraph_node in ("router", "retrieve", "tool", "approval")` / `langgraph_node in ("agent", "ticket_confirm")` / `"internal_router"` / `"internal_rewriter"` / `"internal_slot_extractor"` / `"internal_ticket_draft"` / `"internal_hyde"` / `"internal_agent"` / `"internal_summarizer"` 过滤），绝不向用户流推送内部 JSON，亦不污染 TTFT 首字延迟指标。流式输出侧经 `StreamingAnswerTagFilter`（串联于 `StreamingSanitizer(window_size=32)` 之前）实时剥离跨 chunk 的 `[RAG/Tool/Chat Answer]:`、`2. [RAG Answer]:`、`[人机协同审批结果]`、`【依据制度】` 行及公文模板前缀（普通文本首字零额外缓冲延迟，非标签方括号如 `[100元]` 完整保留）。前端不再注入演示用硬编码 `purchase_args`；缺失必填业务参数时后端执行零落库、零 `interrupt()` 自然语言澄清追问，并在下一轮消息中跨轮合并补齐槽位及动态重判 5,000 元审批门槛。
+> - **持久化 Thread 续聊与 WS HITL Resume (`Issue-0073` / `Issue-0083`)**：服务端在收到普通对话帧时通过 `_get_graph_state()`（`await graph.aget_state(config)`）探测 `lg_checkpoints` 持久化状态；若同一 `thread_id` 已有历史检查点且未处于挂起状态，仅向图注入增量消息 `[HumanMessage(content=user_message)]` 避免重复拼接历史。若处于大额采购审批挂起态 (`approval`) 或工单草稿确认挂起态 (`ticket_confirm`)，客户端可发送恢复帧：
 >   ```json
 >   {
 >     "type": "resume",
 >     "thread_id": "ws_thread_c1",
 >     "session_id": "s_ws_c1",
->     "resume": { "action": "approve" }
+>     "resume": {
+>       "action": "confirm",
+>       "drafts": [],
+>       "comment": ""
+>     }
 >   }
 >   ```
->   服务端将其转换为 `Command(resume=...)` 从持久化检查点精确续跑（跨服务重启保持有效）。
+>   其中大额采购审批支持 `action: "approve" | "reject"`，工单草稿确认支持 `action: "confirm" | "edit" | "cancel"`（`edit` 时附带修改后的 `drafts` 数组）；服务端将其转换为 `Command(resume=...)` 从持久化检查点精确续跑（跨服务重启保持有效），并校验会话归属权（越权返回 `{"type": "error", "status": 403}`）。
 
 ##### 2. 服务端实时推送事件序列 (Server Message Payloads)
 
@@ -287,6 +291,69 @@
     "approval_id": 182,
     "ticket_id": 10092,
     "message": "由于采购总金额(13,500元)超限，此任务已被挂起，正在向您的主管[张经理]发起审批申请。审批通过后，我将在此为您继续执行。"
+  }
+  ```
+
+- **工单草稿 HITL 确认挂起事件 (Event: `ticket_draft_confirm`, `Issue-0083`)**
+  > 当 LangGraph 在 `ticket_confirm` 节点挂起 `interrupt()` 时下发；用户确认提交前，服务端不向 MySQL `tickets` 表写入任何记录。客户端可据此渲染可编辑单卡或多张复合拆单卡片，再经 `POST /api/v1/tickets/confirm` 或 WS `{type: "resume"}` 唤醒恢复。
+  ```json
+  {
+    "type": "ticket_draft_confirm",
+    "thread_id": "ws_thread_c1",
+    "session_id": "s_ws_c1",
+    "drafts": [
+      {
+        "draft_id": "draft_1",
+        "title": "备用显示器借用申请",
+        "description": "申请借用备用显示器，请目标部门主管审批并协助安排设备领用。",
+        "department": "IT",
+        "department_name": "IT运维部",
+        "ticket_type": "ASSET_LOAN",
+        "ticket_type_label": "设备借用",
+        "priority": "P2",
+        "requires_approval": true,
+        "response_sla": "< 1 小时",
+        "resolution_sla": "< 8 小时",
+        "sla_action": "分配至值班工程师工单池",
+        "sla": {
+          "response_sla": "< 1 小时",
+          "resolution_sla": "< 8 小时",
+          "action": "分配至值班工程师工单池"
+        }
+      }
+    ],
+    "editable_fields": ["title", "description", "department", "ticket_type", "priority"],
+    "sla_metadata": {},
+    "department_options": [{ "code": "IT", "name": "IT运维部" }],
+    "ticket_type_options": [
+      { "code": "ASSET_LOAN", "label": "设备借用", "requires_approval": true }
+    ],
+    "priority_options": ["P0", "P1", "P2", "P3", "P4"]
+  }
+  ```
+
+- **工单创建完成实时通知事件 (Event: `ticket_created`, `Issue-0083`)**
+  > 当 `POST /api/v1/tickets/confirm`（`confirm`/`edit`）或 WS `resume` 成功落库创建工单后，由 `notify_ticket_created_realtime()` 推送至绑定该 `thread_id`/`user_id` 的活跃 WebSocket 连接。`message` 经过脱敏清洗，绝不包含 `TICK-` 内部编号、`P0-P4` 优先级或 `SLA` 明细（工单明细由 `tickets[]` 结构化承载）。
+  ```json
+  {
+    "type": "ticket_created",
+    "thread_id": "ws_thread_c1",
+    "session_id": "s_ws_c1",
+    "count": 1,
+    "tickets": [
+      {
+        "ticket_id": "TICK-20261211-1001",
+        "title": "备用显示器借用申请",
+        "department": "IT",
+        "department_name": "IT运维部",
+        "ticket_type": "ASSET_LOAN",
+        "ticket_type_label": "设备借用",
+        "priority": "P2",
+        "status": "PENDING_APPROVAL",
+        "requires_approval": true
+      }
+    ],
+    "message": "已为您提交工单申请，您可以在「工单中心」随时查看进展。"
   }
   ```
 
@@ -1024,6 +1091,53 @@
     "previous_status": "PENDING_APPROVAL",
     "current_status": "APPROVED",
     "data": { "...": "更新后的完整 TicketItem（含最新 workflow_logs 与 allowed_actions）" }
+  }
+  ```
+
+#### 2.10.6 确认、修改或取消工单草稿（HITL Resume，`Issue-0083`）
+- **接口路径**：`POST /tickets/confirm`（完整路径：`POST /api/v1/tickets/confirm`）
+- **鉴权与归属要求**：强制要求已认证用户（未认证返回 `401`）。校验 `state_snapshot.next == ("ticket_confirm",)`（未找到草稿返回 `404`，非确认阶段返回 `400`）；非 `admin` 用户严禁跨人操作其他用户的 `thread_id` 或 `ChatSession`（越权返回 `403`）。
+- **功能描述**：通过 `Command(resume=...)` 恢复挂起中的 `ticket_confirm` 状态机：
+  - `action="cancel"`：0 写入 MySQL `tickets`，持久化自然语言取消回执并返回 `count=0`、`tickets=[]`。
+  - `action="confirm"` / `"edit"`：校验 `department`、`ticket_type`、`priority` 均取值于 `backend/core/departments.py` 规范集合（非法值、空标题/超 200 字、空描述或 `edit` 空草稿列表均返回 `400`），按当前认证用户身份真实落库创建 1 至 N 张工单，持久化去噪后的助手 `ChatMessage`（绝不含 `TICK-`、`P0-P4` 或 `SLA` 字样），推送 WS `ticket_created` 实时事件并异步非致命触发 `ticket.created` Webhook。
+- **请求 Body (JSON)**:
+  ```json
+  {
+    "thread_id": "ws_thread_c1",
+    "action": "edit",
+    "drafts": [
+      {
+        "draft_id": "draft_1",
+        "title": "备用显示器借用申请",
+        "description": "主显示器故障，申请临时借用一台备用显示器保障日常办公。",
+        "department": "IT",
+        "ticket_type": "ASSET_LOAN",
+        "priority": "P2",
+        "requires_approval": true
+      }
+    ],
+    "comment": "确认提交"
+  }
+  ```
+- **响应 Data**:
+  ```json
+  {
+    "status": "SUCCESS",
+    "action": "edit",
+    "thread_id": "ws_thread_c1",
+    "message": "已为您提交备用显示器借用申请。您可以在「工单中心」随时查看最新进度。",
+    "count": 1,
+    "tickets": [
+      {
+        "ticket_id": "TICK-20261211-1001",
+        "title": "备用显示器借用申请",
+        "department": "IT",
+        "ticket_type": "ASSET_LOAN",
+        "priority": "P2",
+        "status": "PENDING_APPROVAL"
+      }
+    ],
+    "realtime_notified": true
   }
   ```
 

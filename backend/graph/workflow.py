@@ -19,6 +19,7 @@ from backend.graph.nodes import (
     agent_node,
     tool_node,
     approval_node,
+    ticket_confirm_node,
     generate_node,
 )
 from backend.graph.nodes.generate_node import (
@@ -66,6 +67,8 @@ def route_after_agent(state: AgentState) -> str:
     metadata = state.get("metadata") or {}
     if metadata.get("escalate_to_approval"):
         return "approval"
+    if metadata.get("escalate_to_ticket_confirm"):
+        return "ticket_confirm"
     if metadata.get("react_halted") or not metadata.get("react_active"):
         return "generate"
     messages = state.get("messages") or []
@@ -76,10 +79,12 @@ def route_after_agent(state: AgentState) -> str:
 
 
 def route_after_tool(state: AgentState) -> str:
-    """Conditional post-tool edge handling >5,000 RMB approval escalation and cyclic ReAct continuation."""
+    """Conditional post-tool edge handling >5,000 RMB approval escalation, ticket confirm HITL & ReAct continuation."""
     metadata = state.get("metadata") or {}
     if metadata.get("escalate_to_approval"):
         return "approval"
+    if metadata.get("escalate_to_ticket_confirm"):
+        return "ticket_confirm"
     if metadata.get("react_halted"):
         return "generate"
     if state.get("intent") == "agent" or metadata.get("react_active"):
@@ -93,9 +98,10 @@ def build_graph(checkpointer: Optional[BaseCheckpointSaver[Any]] = None):
     Topology:
       START -> router -> (retrieve | tool | approval | agent | generate)
       retrieve -> (retrieve [<=1 retry] | tool | approval | agent | generate)
-      agent -> (tool | approval | generate)
-      tool -> (approval | agent | generate)
+      agent -> (tool | approval | ticket_confirm | generate)
+      tool -> (approval | ticket_confirm | agent | generate)
       approval -> generate -> END
+      ticket_confirm -> generate -> END
     """
     builder = StateGraph(AgentState)
 
@@ -105,6 +111,7 @@ def build_graph(checkpointer: Optional[BaseCheckpointSaver[Any]] = None):
     builder.add_node("agent", agent_node)
     builder.add_node("tool", tool_node)
     builder.add_node("approval", approval_node)
+    builder.add_node("ticket_confirm", ticket_confirm_node)
     builder.add_node("generate", generate_node)
 
     # 2. Set Entry Point and Conditional Edges
@@ -140,6 +147,7 @@ def build_graph(checkpointer: Optional[BaseCheckpointSaver[Any]] = None):
         {
             "tool": "tool",
             "approval": "approval",
+            "ticket_confirm": "ticket_confirm",
             "generate": "generate",
         },
     )
@@ -149,6 +157,7 @@ def build_graph(checkpointer: Optional[BaseCheckpointSaver[Any]] = None):
         route_after_tool,
         {
             "approval": "approval",
+            "ticket_confirm": "ticket_confirm",
             "agent": "agent",
             "generate": "generate",
         },
@@ -156,6 +165,7 @@ def build_graph(checkpointer: Optional[BaseCheckpointSaver[Any]] = None):
 
     # 3. Direct Edges
     builder.add_edge("approval", "generate")
+    builder.add_edge("ticket_confirm", "generate")
     builder.add_edge("generate", END)
 
     # 4. Add Persistent Checkpointer for Human-In-The-Loop & Cross-Restart Thread Persistence

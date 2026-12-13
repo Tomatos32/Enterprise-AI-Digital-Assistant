@@ -24,3 +24,4 @@ class AgentState(TypedDict, total=False):
     tool_retry_count: int
     retrieval_retry_count: int
     conversation_summary: str
+    ticket_drafts: list[dict[str, Any]]

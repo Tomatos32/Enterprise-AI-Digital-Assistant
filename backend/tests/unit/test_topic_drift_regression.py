@@ -13,6 +13,7 @@ from typing import Any, Dict, List
 import pytest
 from langchain_core.documents import Document
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
+from langgraph.types import Command
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -164,17 +165,37 @@ async def test_thinking_process_3turn_drift_offline_e2e(
         assert forbidden not in reply2, f"Turn 2 leaked '{forbidden}': {reply2}"
     assert any(kw in reply2 for kw in ("报修", "工单", "备用"))
 
-    # Turn 3: Elliptical borrow + network repair -> create_ticket without UI/UX or fake stock pollution
-    res3 = await local_graph.ainvoke(
-        {
-            "messages": [HumanMessage(content="我想借用一台，并且申请修复我工位的网络")],
-            "user_id": "emp_design_lin",
-            "session_id": "sess_thinking_0082",
-            "context": [],
-            "metadata": dict(user_meta),
-        },
-        config=cfg,
-    )
+    # Turn 3: Elliptical borrow + network repair -> pauses at ticket_confirm with 2 clean drafts, 0 DB writes
+    try:
+        await local_graph.ainvoke(
+            {
+                "messages": [HumanMessage(content="我想借用一台，并且申请修复我工位的网络")],
+                "user_id": "emp_design_lin",
+                "session_id": "sess_thinking_0082",
+                "context": [],
+                "metadata": dict(user_meta),
+            },
+            config=cfg,
+        )
+    except Exception:
+        pass
+
+    snap3 = local_graph.get_state(cfg)
+    assert snap3 is not None
+    assert snap3.next == ("ticket_confirm",)
+    assert db.query(Ticket).count() == 0
+    drafts3 = snap3.values.get("ticket_drafts") or []
+    assert len(drafts3) == 2
+    assert drafts3[0]["ticket_type"] == "ASSET_LOAN"
+    assert "显示器" in drafts3[0]["title"]
+    assert drafts3[0]["title"] != "借用一台"
+    assert drafts3[1]["ticket_type"] == "REPAIR"
+    assert "网络" in drafts3[1]["title"]
+    drafts_dump = json.dumps(drafts3, ensure_ascii=False)
+    for forbidden_draft in ("UI/UX", "UI工程师", "Pro Display XDR", "Mac Studio"):
+        assert forbidden_draft not in drafts_dump
+
+    res3 = await local_graph.ainvoke(Command(resume={"action": "confirm"}), config=cfg)
     assert res3["intent"] == "tool"
     assert res3["metadata"]["tool_hint"] == "create_ticket"
     assert res3["metadata"]["topic_drift_detected"] is True
@@ -184,10 +205,10 @@ async def test_thinking_process_3turn_drift_offline_e2e(
     assert res3["metadata"]["answer_kind"] == "tool"
 
     tickets = db.query(Ticket).all()
-    assert len(tickets) == 1
-    assert tickets[0].department == "IT"
-    assert tickets[0].applicant_name == "林小晴"
-    assert "UI/UX" not in (tickets[0].description or "")
+    assert len(tickets) == 2
+    assert all(t.department == "IT" for t in tickets)
+    assert all(t.applicant_name == "林小晴" for t in tickets)
+    assert all("UI/UX" not in (t.description or "") for t in tickets)
 
     reply3 = str(res3["messages"][-1].content)
     assert "工单中心" in reply3
@@ -301,16 +322,21 @@ async def test_thinking_process_3turn_mocked_llm_prompt_isolation_and_ws_no_leak
         },
         config=cfg,
     )
-    await local_graph.ainvoke(
-        {
-            "messages": [HumanMessage(content="我想借用一台，并且申请修复我工位的网络")],
-            "user_id": "emp_design_lin",
-            "session_id": "sess_mock_0082",
-            "context": [],
-            "metadata": dict(user_meta),
-        },
-        config=cfg,
-    )
+    try:
+        await local_graph.ainvoke(
+            {
+                "messages": [HumanMessage(content="我想借用一台，并且申请修复我工位的网络")],
+                "user_id": "emp_design_lin",
+                "session_id": "sess_mock_0082",
+                "context": [],
+                "metadata": dict(user_meta),
+            },
+            config=cfg,
+        )
+    except Exception:
+        pass
+    assert local_graph.get_state(cfg).next == ("ticket_confirm",)
+    await local_graph.ainvoke(Command(resume={"action": "confirm"}), config=cfg)
 
     assert len(captured_chat_prompts) == 3
 

@@ -10,6 +10,7 @@ from langchain_core.messages import ToolMessage
 
 from backend.core.config import settings
 from backend.graph.state import AgentState
+from backend.tools.impl.ticket_tools import normalize_ticket_draft
 from backend.tools.registry import ToolArgumentError, registry
 from backend.tools.slot_extractor import (
     APPROVAL_THRESHOLD_RMB,
@@ -73,6 +74,10 @@ def _resolve_target_tool(query: str, tool_hint: str) -> str:
             "借备用机",
             "借用电脑",
             "借用笔记本",
+            "借显示器",
+            "修工位",
+            "修网络",
+            "修电脑",
             "在职证明",
             "收入证明",
             "补打卡",
@@ -191,6 +196,9 @@ async def tool_node(state: AgentState) -> Dict[str, Any]:
 
         ordered_msgs: List[ToolMessage | None] = [None] * len(combined_calls)
         executable: List[Tuple[int, str, str, Dict[str, Any]]] = []
+        pending_ticket_drafts: List[Dict[str, Any]] = []
+        ticket_call_ids: List[str] = []
+        ticket_applicant_info: Dict[str, Any] = {}
         already_approved = bool(metadata.get("approval_executed") or metadata.get("approved_purchase"))
 
         for idx, call in enumerate(combined_calls):
@@ -284,6 +292,22 @@ async def tool_node(state: AgentState) -> Dict[str, Any]:
                     )
                     continue
 
+            if tool_name == "create_ticket":
+                draft = normalize_ticket_draft(
+                    canonical_args,
+                    draft_index=len(pending_ticket_drafts) + 1,
+                )
+                pending_ticket_drafts.append(draft)
+                ticket_call_ids.append(call_id)
+                ticket_applicant_info = {
+                    k: canonical_args[k]
+                    for k in ("applicant_username", "applicant_name", "applicant_department")
+                    if canonical_args.get(k)
+                }
+                metadata["escalate_to_ticket_confirm"] = True
+                metadata["extracted_tool_args"] = dict(canonical_args)
+                continue
+
             executable.append((idx, call_id, tool_name, canonical_args))
 
         if executable:
@@ -317,13 +341,26 @@ async def tool_node(state: AgentState) -> Dict[str, Any]:
         if new_messages and not metadata.get("tool_output"):
             metadata["tool_output"] = str(new_messages[-1].content)
 
+        if pending_ticket_drafts:
+            metadata["ticket_drafts"] = pending_ticket_drafts
+            metadata["ticket_confirm_call_ids"] = ticket_call_ids
+            if ticket_applicant_info:
+                metadata["ticket_applicant"] = ticket_applicant_info
+
+        current_step = (
+            "escalated_to_approval"
+            if metadata.get("escalate_to_approval")
+            else ("escalated_to_ticket_confirm" if metadata.get("escalate_to_ticket_confirm") else "tool_executed")
+        )
         result_state: Dict[str, Any] = {
             "messages": new_messages,
             "metadata": metadata,
             "tool_call_hashes": new_hashes,
             "tool_retry_count": tool_retry_count,
-            "current_step": "escalated_to_approval" if metadata.get("escalate_to_approval") else "tool_executed",
+            "current_step": current_step,
         }
+        if pending_ticket_drafts:
+            result_state["ticket_drafts"] = pending_ticket_drafts
         if context_docs:
             result_state["context"] = context_docs
         return result_state
@@ -396,24 +433,48 @@ async def tool_node(state: AgentState) -> Dict[str, Any]:
                 "current_step": "escalated_to_approval",
             }
 
-    # 2C. Execute tool with verified semantic slots only
+    # 2C. Execute tool with verified semantic slots only (intercept create_ticket for HITL confirm)
     exec_args = {
         k: v
         for k, v in extraction.slots.items()
         if not k.startswith("_") and k != "total_price" and v is not None
     }
     if tool_name == "create_ticket":
+        raw_drafts = extraction.slots.get("_drafts")
+        if isinstance(raw_drafts, list) and raw_drafts:
+            drafts = [normalize_ticket_draft(d, draft_index=idx) for idx, d in enumerate(raw_drafts, 1)]
+        else:
+            drafts = [normalize_ticket_draft(exec_args, draft_index=1)]
+
+        applicant_info: Dict[str, str] = {}
         meta_uid = str(metadata.get("applicant_username") or "").strip()
         if state_uid and state_uid != "u_ws_default":
+            applicant_info["applicant_username"] = state_uid
             exec_args["applicant_username"] = state_uid
-        elif meta_uid and meta_uid != "u_ws_default" and "applicant_username" not in exec_args:
+        elif meta_uid and meta_uid != "u_ws_default":
+            applicant_info["applicant_username"] = meta_uid
             exec_args["applicant_username"] = meta_uid
         raw_name = str(metadata.get("display_name") or metadata.get("applicant_name") or "").strip()
-        if raw_name and "applicant_name" not in exec_args:
-            exec_args["applicant_name"] = raw_name
+        if raw_name:
+            applicant_info["applicant_name"] = raw_name
+            exec_args.setdefault("applicant_name", raw_name)
         raw_dept = str(metadata.get("department") or metadata.get("applicant_department") or "").strip()
-        if raw_dept and "applicant_department" not in exec_args:
-            exec_args["applicant_department"] = raw_dept
+        if raw_dept:
+            applicant_info["applicant_department"] = raw_dept
+            exec_args.setdefault("applicant_department", raw_dept)
+
+        metadata["tool_executed"] = False
+        metadata["escalate_to_ticket_confirm"] = True
+        metadata["ticket_drafts"] = drafts
+        if applicant_info:
+            metadata["ticket_applicant"] = applicant_info
+        metadata["extracted_tool_args"] = exec_args
+        metadata.pop("escalate_to_approval", None)
+        return {
+            "ticket_drafts": drafts,
+            "metadata": metadata,
+            "current_step": "escalated_to_ticket_confirm",
+        }
     elif tool_name in ("grant_system_permission", "submit_reimbursement"):
         meta_uid = str(metadata.get("applicant_username") or metadata.get("username") or "").strip()
         if state_uid and state_uid != "u_ws_default":

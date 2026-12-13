@@ -153,6 +153,14 @@ def _build_agent_prompt_result(state: AgentState, metadata: Dict[str, Any]) -> A
 
     filtered_messages = [*filtered_prior, *active_msgs] if last_human_idx >= 0 else messages
     agent_meta = dict(metadata)
+    for stale_flag in (
+        "escalate_to_ticket_confirm",
+        "ticket_confirm_cancelled",
+        "ticket_confirm_result",
+        "ticket_drafts",
+        "slot_clarification_needed",
+    ):
+        agent_meta.pop(stale_flag, None)
     agent_meta["intent"] = intent or "agent"
     if secondary_intent:
         agent_meta["secondary_intent"] = secondary_intent
@@ -187,6 +195,10 @@ async def agent_node(state: AgentState) -> Dict[str, Any]:
     timeout_sec = max(
         0.5, float(raw_timeout if raw_timeout is not None else getattr(settings, "AGENT_LLM_TIMEOUT", 15.0))
     )
+
+    if metadata.get("escalate_to_ticket_confirm"):
+        metadata["react_active"] = False
+        return {"metadata": metadata, "current_step": "escalated_to_ticket_confirm"}
 
     if metadata.get("react_halted"):
         metadata["react_active"] = False

@@ -15,7 +15,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langgraph.errors import GraphInterrupt
 from langgraph.types import Command
 
-from backend.core.context_window import strip_internal_answer_tags
+from backend.core.context_window import strip_internal_answer_tags, strip_tool_receipt_noise
 from backend.core.exceptions import AuthenticationError
 from backend.core.guardrails import StreamingSanitizer, sanitize_text, validate_input
 from backend.core.metrics import record_ttft, set_active_ws_connections
@@ -29,6 +29,7 @@ from backend.core.telemetry import (
     set_trace_context,
     update_turn_trace_message_id,
 )
+from backend.api.v1.workflow import dispatch_webhook_async
 from backend.db.session import SessionLocal, session_scope
 from backend.graph.nodes.generate_node import (
     _is_low_confidence_context,
@@ -37,6 +38,7 @@ from backend.graph.nodes.generate_node import (
 )
 from backend.graph.workflow import build_trace_run_config, graph
 from backend.models.chat import ChatMessage, ChatSession
+from backend.tools.impl.ticket_tools import build_ticket_draft_confirm_payload
 
 logger = logging.getLogger(__name__)
 
@@ -44,28 +46,115 @@ router = APIRouter(prefix="", tags=["WebSocket Chat"])
 
 
 class ConnectionManager:
-    """Manages active WebSocket connections."""
+    """Manages active WebSocket connections with thread_id and user_id bindings."""
 
     def __init__(self):
         self.active_connections: Dict[str, WebSocket] = {}
+        self.connection_users: Dict[str, str] = {}
+        self.user_connections: Dict[str, set[str]] = {}
+        self.thread_connections: Dict[str, set[str]] = {}
+        self.connection_threads: Dict[str, set[str]] = {}
 
     async def connect(self, client_id: str, websocket: WebSocket):
         await websocket.accept()
         self.active_connections[client_id] = websocket
         set_active_ws_connections(len(self.active_connections))
 
+    def bind_connection(
+        self,
+        client_id: str,
+        *,
+        user_id: Optional[str] = None,
+        thread_id: Optional[str] = None,
+    ) -> None:
+        if client_id not in self.active_connections:
+            return
+        clean_uid = str(user_id or "").strip()
+        if clean_uid and clean_uid != "u_ws_default":
+            prev_uid = self.connection_users.get(client_id)
+            if prev_uid and prev_uid != clean_uid:
+                prev_set = self.user_connections.get(prev_uid)
+                if prev_set:
+                    prev_set.discard(client_id)
+                    if not prev_set:
+                        self.user_connections.pop(prev_uid, None)
+            self.connection_users[client_id] = clean_uid
+            self.user_connections.setdefault(clean_uid, set()).add(client_id)
+
+        clean_tid = str(thread_id or "").strip()
+        if clean_tid:
+            self.thread_connections.setdefault(clean_tid, set()).add(client_id)
+            self.connection_threads.setdefault(client_id, set()).add(clean_tid)
+
     def disconnect(self, client_id: str, websocket: Optional[WebSocket] = None):
         if client_id in self.active_connections:
             if websocket is None or self.active_connections.get(client_id) is websocket:
                 del self.active_connections[client_id]
+                uid = self.connection_users.pop(client_id, None)
+                if uid and uid in self.user_connections:
+                    self.user_connections[uid].discard(client_id)
+                    if not self.user_connections[uid]:
+                        self.user_connections.pop(uid, None)
+                for tid in self.connection_threads.pop(client_id, set()):
+                    t_set = self.thread_connections.get(tid)
+                    if t_set:
+                        t_set.discard(client_id)
+                        if not t_set:
+                            self.thread_connections.pop(tid, None)
                 set_active_ws_connections(len(self.active_connections))
 
     async def send_json(self, client_id: str, message: dict):
         if client_id in self.active_connections:
             await self.active_connections[client_id].send_text(json.dumps(message, ensure_ascii=False))
 
+    async def send_to_clients(self, client_ids: List[str], message: dict) -> int:
+        sent_count = 0
+        for cid in client_ids:
+            ws = self.active_connections.get(cid)
+            if ws is None:
+                continue
+            if await safe_send_json(ws, message):
+                sent_count += 1
+        return sent_count
+
 
 manager = ConnectionManager()
+
+
+async def notify_ticket_created_realtime(
+    *,
+    thread_id: str,
+    session_id: str,
+    tickets: List[Dict[str, Any]],
+    message: str,
+    user_id: Optional[str] = None,
+) -> bool:
+    """Broadcasts a sanitized `ticket_created` event to active WS clients for the thread/user."""
+    clean_msg = strip_tool_receipt_noise(
+        strip_internal_answer_tags(sanitize_text(str(message or ""))),
+        include_sla_priority=True,
+    )
+    if not clean_msg:
+        clean_msg = "已为您提交工单申请，您可以在「工单中心」随时查看进展。"
+
+    payload = {
+        "type": "ticket_created",
+        "thread_id": str(thread_id or ""),
+        "session_id": str(session_id or ""),
+        "count": len(tickets),
+        "tickets": list(tickets),
+        "message": clean_msg,
+    }
+    target_cids: set[str] = set()
+    clean_tid = str(thread_id or "").strip()
+    if clean_tid:
+        target_cids.update(manager.thread_connections.get(clean_tid, set()))
+    clean_uid = str(user_id or "").strip()
+    if clean_uid and clean_uid != "u_ws_default":
+        target_cids.update(manager.user_connections.get(clean_uid, set()))
+    if not target_cids:
+        return False
+    return (await manager.send_to_clients(sorted(target_cids), payload)) > 0
 
 
 def _ensure_session_and_record_user_message(
@@ -533,6 +622,7 @@ async def process_ws_chat_stream(
     thread_id = data.get("thread_id", f"ws_thread_{client_id}")
     user_id = authenticated_user.username if authenticated_user else data.get("user_id", "u_ws_default")
     session_id = data.get("session_id", f"s_ws_{client_id}")
+    manager.bind_connection(client_id, user_id=user_id, thread_id=thread_id)
     trace_id = str(data.get("trace_id") or "").strip() or uuid.uuid4().hex
     set_trace_context(trace_id=trace_id)
 
@@ -576,6 +666,22 @@ async def process_ws_chat_stream(
         )
         graph_input: Any
         if is_resume_request:
+            if authenticated_user is not None and authenticated_user.role.value != "admin":
+                snap_check = await _get_graph_state(config)
+                snap_vals = snap_check.values if (snap_check and getattr(snap_check, "values", None)) else {}
+                snap_uid = str(snap_vals.get("user_id") or "").strip()
+                if snap_uid and snap_uid != "u_ws_default" and snap_uid != authenticated_user.username:
+                    await safe_send_json(
+                        websocket,
+                        {
+                            "type": "error",
+                            "status": 403,
+                            "thread_id": thread_id,
+                            "session_id": session_id,
+                            "message": "无权操作或确认其他用户的会话线程",
+                        },
+                    )
+                    return
             resume_payload = data.get("resume")
             if resume_payload is None:
                 resume_payload = {"action": str(data.get("action") or "approve")}
@@ -629,6 +735,7 @@ async def process_ws_chat_stream(
                 "intent": "",
                 "secondary_intent": "",
                 "context": [],
+                "ticket_drafts": [],
                 "metadata": metadata,
             }
 
@@ -658,13 +765,14 @@ async def process_ws_chat_stream(
                 name = event.get("name", "")
 
                 # 1. Node Execution Transition Events
-                if kind == "on_chain_start" and name in ["router", "retrieve", "agent", "tool", "approval", "generate"]:
+                if kind == "on_chain_start" and name in ["router", "retrieve", "agent", "tool", "approval", "ticket_confirm", "generate"]:
                     step_mapping = {
                         "router": "意图理解与业务范畴分析",
                         "retrieve": "调取企业规章与制度知识库",
                         "agent": "规划多步协同与工具调度",
                         "tool": "核验业务系统实时数据",
                         "approval": "生成人机协同审批确认单据",
+                        "ticket_confirm": "整理工单草稿并等待您的确认",
                         "generate": "依据核验条款组织回复建议",
                     }
                     title = step_mapping.get(name, f"正在执行 {name} 节点...")
@@ -752,10 +860,11 @@ async def process_ws_chat_stream(
                     event_tags = event.get("tags") or []
                     if (
                         event_meta.get("langgraph_node") in ("router", "retrieve", "tool", "approval")
-                        or event_meta.get("langgraph_node") == "agent"
+                        or event_meta.get("langgraph_node") in ("agent", "ticket_confirm")
                         or "internal_router" in event_tags
                         or "internal_rewriter" in event_tags
                         or "internal_slot_extractor" in event_tags
+                        or "internal_ticket_draft" in event_tags
                         or "internal_hyde" in event_tags
                         or "internal_agent" in event_tags
                         or "internal_summarizer" in event_tags
@@ -916,6 +1025,27 @@ async def process_ws_chat_stream(
                     "approval_data": interrupt_val,
                 },
             )
+        elif state_snapshot and state_snapshot.next == ("ticket_confirm",):
+            ticket_interrupt_val: Any = {}
+            if state_snapshot.tasks and state_snapshot.tasks[0].interrupts:
+                ticket_interrupt_val = state_snapshot.tasks[0].interrupts[0].value
+            if isinstance(ticket_interrupt_val, dict):
+                confirm_payload = dict(ticket_interrupt_val)
+            else:
+                raw_drafts = list((state_snapshot.values or {}).get("ticket_drafts") or [])
+                confirm_payload = build_ticket_draft_confirm_payload(
+                    drafts=raw_drafts,
+                    thread_id=thread_id,
+                    session_id=session_id,
+                )
+            confirm_payload["type"] = "ticket_draft_confirm"
+            confirm_payload["thread_id"] = thread_id
+            confirm_payload["session_id"] = session_id
+
+            if trace_handler is not None:
+                trace_handler.finalize(prompt=user_message or "ticket_draft_confirm", intent="tool", status="OK")
+
+            await safe_send_json(websocket, confirm_payload)
         else:
             # State completed
             final_values = state_snapshot.values if state_snapshot else {}
@@ -980,6 +1110,50 @@ async def process_ws_chat_stream(
                 complete_payload["answer_kind"] = answer_kind
             await safe_send_json(websocket, complete_payload)
 
+            confirm_res = final_meta.get("ticket_confirm_result")
+            if (
+                is_resume_request
+                and isinstance(confirm_res, dict)
+                and confirm_res.get("status") == "SUCCESS"
+                and isinstance(confirm_res.get("tickets"), list)
+                and confirm_res["tickets"]
+            ):
+                created_list = list(confirm_res["tickets"])
+                notified = await notify_ticket_created_realtime(
+                    thread_id=thread_id,
+                    session_id=session_id,
+                    tickets=created_list,
+                    message=sanitized_answer,
+                    user_id=user_id,
+                )
+                if not notified:
+                    clean_ticket_msg = strip_tool_receipt_noise(sanitized_answer, include_sla_priority=True)
+                    await safe_send_json(
+                        websocket,
+                        {
+                            "type": "ticket_created",
+                            "thread_id": thread_id,
+                            "session_id": session_id,
+                            "count": len(created_list),
+                            "tickets": created_list,
+                            "message": clean_ticket_msg or "已为您提交工单申请，您可以在「工单中心」随时查看进展。",
+                        },
+                    )
+                try:
+                    await dispatch_webhook_async(
+                        event_type="ticket.created",
+                        data={
+                            "thread_id": thread_id,
+                            "session_id": session_id,
+                            "count": len(created_list),
+                            "tickets": created_list,
+                            "applicant_username": user_id,
+                        },
+                        notify_wecom=True,
+                    )
+                except Exception:
+                    pass
+
             # Post-stream async reference-free faithfulness evaluation (zero TTFT impact)
             ctx_texts = [
                 str(doc.get("content") or "")
@@ -1039,6 +1213,8 @@ async def websocket_chat_endpoint(
         return
 
     await manager.connect(client_id, websocket)
+    if authenticated_user is not None:
+        manager.bind_connection(client_id, user_id=authenticated_user.username)
     active_stream_task: Optional[asyncio.Task] = None
     try:
         while True:
@@ -1051,6 +1227,8 @@ async def websocket_chat_endpoint(
 
             # 1. Heartbeat ping: instant pong response without invoking LLM
             if data.get("type") == "ping":
+                if data.get("thread_id"):
+                    manager.bind_connection(client_id, thread_id=str(data.get("thread_id")))
                 await safe_send_json(websocket, {"type": "pong", "timestamp": data.get("timestamp")})
                 continue
 
@@ -1061,6 +1239,7 @@ async def websocket_chat_endpoint(
                 continue
 
             thread_id = data.get("thread_id", f"ws_thread_{client_id}")
+            manager.bind_connection(client_id, thread_id=thread_id)
 
             # 3. If previous generation task is still running, safely cancel it before starting new one
             if active_stream_task and not active_stream_task.done():

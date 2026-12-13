@@ -1,17 +1,26 @@
 """Closed-Loop Multi-Department Service Ticket REST API Router."""
 
+import asyncio
+from contextlib import nullcontext
 import json
 import random
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, ContextManager, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from langgraph.types import Command
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from backend.api.v1.chat_ws import notify_ticket_created_realtime
+from backend.api.v1.workflow import dispatch_webhook_async
+from backend.core.context_window import strip_internal_answer_tags, strip_tool_receipt_noise
 from backend.core.departments import (
     CANONICAL_DEPARTMENTS,
+    DEPARTMENT_ALIASES,
+    TICKET_SLA_METRICS,
     TICKET_STATUS_LABELS,
+    TICKET_TYPE_REGISTRY,
     build_initial_workflow_logs,
     default_requires_approval,
     get_department_name,
@@ -23,9 +32,12 @@ from backend.core.departments import (
     resolve_ticket_creation_fields,
 )
 from backend.core.exceptions import PermissionDeniedError
-from backend.core.rbac import RoleEnum, UserPayload, get_optional_current_user
+from backend.core.guardrails import sanitize_text
+from backend.core.rbac import RoleEnum, UserPayload, get_current_user, get_optional_current_user
 from backend.db.seed import seed_demo_users
-from backend.db.session import get_db
+from backend.db.session import get_db, get_static_pool_lock
+from backend.graph.workflow import graph
+from backend.models.chat import ChatMessage, ChatSession
 from backend.models.ticket import Ticket
 from backend.models.user import User
 
@@ -63,6 +75,23 @@ class TicketActionPayload(BaseModel):
     action: str = Field(..., description="流转动作: approve|reject|start|resolve|close|reopen|cancel")
     comment: str = Field("", description="处理意见或验收备注")
     assignee_username: Optional[str] = Field(None, description="指定处理人账号")
+
+
+class TicketDraftEditItem(BaseModel):
+    draft_id: Optional[str] = None
+    title: str = ""
+    description: str = ""
+    department: str = "IT"
+    ticket_type: str = "GENERAL"
+    priority: str = "P3"
+    requires_approval: Optional[bool] = None
+
+
+class TicketConfirmPayload(BaseModel):
+    thread_id: str = ""
+    action: str = ""
+    drafts: Optional[List[TicketDraftEditItem]] = None
+    comment: Optional[str] = ""
 
 
 def _format_dt(dt: Optional[datetime]) -> Optional[str]:
@@ -377,6 +406,217 @@ def get_ticket_stats(
             "active_count": active_count,
             "by_department": by_department,
         },
+    }
+
+
+def _validate_confirm_payload(req: TicketConfirmPayload) -> Tuple[str, str, Optional[List[Dict[str, Any]]]]:
+    thread_id = (req.thread_id or "").strip()
+    if not thread_id:
+        raise HTTPException(status_code=400, detail="thread_id 不能为空")
+    act = (req.action or "").strip().lower()
+    if act not in ("confirm", "edit", "cancel"):
+        raise HTTPException(status_code=400, detail=f"不支持的确认动作 '{req.action}'，仅支持 confirm / edit / cancel")
+    if act == "cancel":
+        return thread_id, act, None
+
+    if req.drafts is None:
+        if act == "edit":
+            raise HTTPException(status_code=400, detail="edit 操作必须提供修改后的 drafts 列表")
+        return thread_id, act, None
+
+    if act == "edit" and len(req.drafts) == 0:
+        raise HTTPException(status_code=400, detail="编辑确认时至少需要保留一张有效工单草稿")
+
+    validated_drafts: List[Dict[str, Any]] = []
+    for idx, d in enumerate(req.drafts, 1):
+        title = (d.title or "").strip()
+        desc = (d.description or "").strip()
+        if not title or len(title) > 200:
+            raise HTTPException(status_code=400, detail=f"第 {idx} 张工单草稿标题不能为空且不得超过 200 字")
+        if not desc:
+            raise HTTPException(status_code=400, detail=f"第 {idx} 张工单草稿详细描述不能为空")
+
+        dept_raw = (d.department or "").strip()
+        if (
+            dept_raw.upper() not in CANONICAL_DEPARTMENTS
+            and dept_raw not in DEPARTMENT_ALIASES
+            and dept_raw.upper() not in DEPARTMENT_ALIASES
+        ):
+            raise HTTPException(status_code=400, detail=f"无效的受理部门 '{d.department}'")
+        dept_code = normalize_department_code(dept_raw)
+
+        type_raw = (d.ticket_type or "").strip().upper()
+        if type_raw not in TICKET_TYPE_REGISTRY:
+            raise HTTPException(status_code=400, detail=f"无效的工单类型 '{d.ticket_type}'")
+
+        prio_raw = (d.priority or "").strip().upper()
+        if prio_raw not in TICKET_SLA_METRICS:
+            raise HTTPException(status_code=400, detail=f"无效的工单优先级 '{d.priority}'")
+
+        req_app = bool(d.requires_approval) if d.requires_approval is not None else default_requires_approval(type_raw)
+        validated_drafts.append(
+            {
+                "draft_id": (d.draft_id or f"draft_{idx}").strip() or f"draft_{idx}",
+                "title": title,
+                "description": desc,
+                "department": dept_code,
+                "ticket_type": type_raw,
+                "priority": prio_raw,
+                "requires_approval": req_app,
+            }
+        )
+    return thread_id, act, validated_drafts
+
+
+def _load_chat_session_owner(db: Session, session_id: str) -> Optional[str]:
+    pool_lock: ContextManager[Any] = get_static_pool_lock(db.get_bind()) or nullcontext()
+    with pool_lock:
+        sess = (
+            db.query(ChatSession)
+            .filter(ChatSession.session_id == session_id, ChatSession.is_deleted == False)  # noqa: E712
+            .first()
+        )
+        return str(sess.user_id) if sess is not None else None
+
+
+def _persist_confirm_chat_message(db: Session, session_id: str, user_id: str, message: str) -> None:
+    if not session_id or not message:
+        return
+    pool_lock: ContextManager[Any] = get_static_pool_lock(db.get_bind()) or nullcontext()
+    with pool_lock:
+        sess = (
+            db.query(ChatSession)
+            .filter(ChatSession.session_id == session_id, ChatSession.is_deleted == False)  # noqa: E712
+            .first()
+        )
+        now_utc = datetime.utcnow()
+        if sess is None:
+            sess = ChatSession(
+                session_id=session_id,
+                user_id=user_id,
+                title="工单确认协同",
+                created_at=now_utc,
+                updated_at=now_utc,
+            )
+            db.add(sess)
+            db.flush()
+        else:
+            sess.updated_at = now_utc
+        db.add(
+            ChatMessage(
+                session_id=session_id,
+                role="assistant",
+                content=message,
+                created_at=now_utc,
+            )
+        )
+        db.commit()
+
+
+@router.post("/confirm")
+async def confirm_ticket_drafts(
+    req: TicketConfirmPayload,
+    db: Session = Depends(get_db),
+    current_user: UserPayload = Depends(get_current_user),
+) -> Dict[str, Any]:
+    """Resumes LangGraph `ticket_confirm` interrupt to confirm, edit, or cancel ticket drafts."""
+    thread_id, act, validated_drafts = _validate_confirm_payload(req)
+    config = {"configurable": {"thread_id": thread_id}}
+
+    state_snapshot = (
+        await graph.aget_state(config)
+        if hasattr(graph, "aget_state")
+        else await asyncio.to_thread(graph.get_state, config)
+    )
+    if state_snapshot is None or not getattr(state_snapshot, "values", None):
+        raise HTTPException(status_code=404, detail=f"未找到会话线程 '{thread_id}' 的待确认工单草稿")
+    if getattr(state_snapshot, "next", None) != ("ticket_confirm",):
+        raise HTTPException(status_code=400, detail=f"会话线程 '{thread_id}' 当前不处于工单确认阶段")
+
+    values = state_snapshot.values or {}
+    snap_uid = str(values.get("user_id") or "").strip()
+    raw_snap_meta = values.get("metadata")
+    snap_meta: Dict[str, Any] = raw_snap_meta if isinstance(raw_snap_meta, dict) else {}
+    eff_session_id = str(values.get("session_id") or snap_meta.get("session_id") or thread_id).strip()
+
+    if current_user.role != RoleEnum.ADMIN:
+        if snap_uid and snap_uid != "u_ws_default" and snap_uid != current_user.username:
+            raise PermissionDeniedError("当前身份无权确认或取消其他用户的工单草稿")
+        db_owner = await asyncio.to_thread(_load_chat_session_owner, db, eff_session_id)
+        if db_owner and db_owner != "u_ws_default" and db_owner != current_user.username:
+            raise PermissionDeniedError("当前身份无权确认或取消其他用户的工单草稿")
+
+    resume_payload: Dict[str, Any] = {
+        "action": act,
+        "comment": (req.comment or "").strip(),
+        "_auth_user": {
+            "username": current_user.username,
+            "display_name": current_user.display_name,
+            "department": current_user.department,
+        },
+    }
+    if validated_drafts is not None:
+        resume_payload["drafts"] = validated_drafts
+
+    graph_res = await graph.ainvoke(Command(resume=resume_payload), config=config)
+    raw_res_meta = graph_res.get("metadata") if isinstance(graph_res, dict) else None
+    res_meta: Dict[str, Any] = raw_res_meta if isinstance(raw_res_meta, dict) else {}
+    raw_confirm_res = res_meta.get("ticket_confirm_result")
+    confirm_res: Dict[str, Any] = raw_confirm_res if isinstance(raw_confirm_res, dict) else {}
+    created_tickets = list(confirm_res.get("tickets") or [])
+
+    res_messages = (graph_res or {}).get("messages") if isinstance(graph_res, dict) else []
+    raw_reply = str(res_messages[-1].content) if res_messages else ""
+    clean_message = strip_tool_receipt_noise(
+        strip_internal_answer_tags(sanitize_text(raw_reply)),
+        include_sla_priority=True,
+    )
+    if not clean_message:
+        clean_message = (
+            "好的，已为您取消本次工单草稿，未创建任何工单记录。"
+            if act == "cancel"
+            else "已为您提交工单申请，您可以在「工单中心」随时查看进展。"
+        )
+    if act != "cancel" and "工单中心" not in clean_message:
+        base = clean_message.rstrip()
+        if base and base[-1] not in "。！？.!?":
+            base += "。"
+        clean_message = f"{base}您可以在「工单中心」随时查看最新进度。"
+
+    await asyncio.to_thread(_persist_confirm_chat_message, db, eff_session_id, current_user.username, clean_message)
+
+    realtime_notified = False
+    if act != "cancel" and created_tickets:
+        realtime_notified = await notify_ticket_created_realtime(
+            thread_id=thread_id,
+            session_id=eff_session_id,
+            tickets=created_tickets,
+            message=clean_message,
+            user_id=current_user.username,
+        )
+        try:
+            await dispatch_webhook_async(
+                event_type="ticket.created",
+                data={
+                    "thread_id": thread_id,
+                    "session_id": eff_session_id,
+                    "count": len(created_tickets),
+                    "tickets": created_tickets,
+                    "applicant_username": current_user.username,
+                },
+                notify_wecom=True,
+            )
+        except Exception:
+            pass
+
+    return {
+        "status": "SUCCESS",
+        "action": act,
+        "thread_id": thread_id,
+        "message": clean_message,
+        "count": len(created_tickets),
+        "tickets": created_tickets,
+        "realtime_notified": realtime_notified,
     }
 
 

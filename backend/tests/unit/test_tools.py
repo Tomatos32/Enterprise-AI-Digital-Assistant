@@ -1,12 +1,14 @@
 """Unit Tests for ToolRegistry, 5 Core Enterprise Tools, and LangGraph Tool Node Integration."""
 
 import asyncio
+import importlib
 import json
 import sys
 import time
 import pytest
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import HumanMessage, AIMessage, ToolMessage
+from langgraph.types import Command
 from backend.core.llm import (
     LocalEnterpriseChatModel,
     NativeOllamaChatModel,
@@ -25,6 +27,7 @@ from backend.tools.impl import (
     grant_system_permission,
     submit_reimbursement,
 )
+from backend.graph.nodes.approval_node import ticket_confirm_node
 from backend.graph.nodes.tool_node import tool_node
 from backend.graph.workflow import graph
 from backend.graph.state import AgentState
@@ -138,30 +141,59 @@ def test_search_knowledge_base_tool():
 
 
 @pytest.mark.asyncio
-async def test_tool_node_executes_tool_calls_and_returns_tool_messages():
-    """Tests LangGraph tool_node handling tool_calls and returning ToolMessage."""
+async def test_tool_node_executes_tool_calls_and_returns_tool_messages(monkeypatch):
+    """Tests tool_node executes immediate tools and intercepts create_ticket until confirm."""
+    approval_node_module = importlib.import_module("backend.graph.nodes.approval_node")
+
+    inv_msg = AIMessage(
+        content="",
+        tool_calls=[
+            {
+                "name": "query_inventory",
+                "args": {"item_name": "MacBook Pro"},
+                "id": "call_inv_9918",
+            }
+        ],
+    )
+    inv_res = await tool_node({"messages": [inv_msg], "user_id": "u_tool", "session_id": "s_tool", "metadata": {}})
+    assert inv_res["current_step"] == "tool_executed"
+    assert isinstance(inv_res["messages"][0], ToolMessage)
+    assert inv_res["messages"][0].tool_call_id == "call_inv_9918"
+
     ai_msg = AIMessage(
         content="",
         tool_calls=[
             {
                 "name": "create_ticket",
                 "args": {"title": "紧急P1网络中断", "description": "核心网关拥堵", "priority": "P1"},
-                "id": "call_ticket_9918"
+                "id": "call_ticket_9918",
             }
-        ]
+        ],
     )
     state: AgentState = {
         "messages": [ai_msg],
         "user_id": "u_tool",
         "session_id": "s_tool",
-        "metadata": {}
+        "metadata": {},
     }
 
     result = await tool_node(state)
-    assert result["current_step"] == "tool_executed"
-    assert len(result["messages"]) == 1
+    assert result["current_step"] == "escalated_to_ticket_confirm"
+    assert result["metadata"].get("escalate_to_ticket_confirm") is True
+    assert result["metadata"].get("tool_executed") is False
+    assert len(result["ticket_drafts"]) == 1
 
-    tool_msg = result["messages"][0]
+    monkeypatch.setattr(approval_node_module, "interrupt", lambda payload: {"action": "confirm"})
+    confirm_state: AgentState = {
+        "messages": [ai_msg],
+        "user_id": "u_tool",
+        "session_id": "s_tool",
+        "ticket_drafts": result["ticket_drafts"],
+        "metadata": result["metadata"],
+    }
+    confirm_res = await ticket_confirm_node(confirm_state)
+    assert confirm_res["current_step"] == "ticket_confirm_completed"
+    tool_msg = confirm_res["messages"][0]
     assert isinstance(tool_msg, ToolMessage)
     assert tool_msg.tool_call_id == "call_ticket_9918"
     assert tool_msg.name == "create_ticket"
@@ -170,7 +202,7 @@ async def test_tool_node_executes_tool_calls_and_returns_tool_messages():
 
 @pytest.mark.asyncio
 async def test_langgraph_full_tool_execution_trajectory():
-    """Tests full LangGraph execution for tool queries: START -> router -> tool -> generate -> END."""
+    """Tests full LangGraph execution for create_ticket: pause at ticket_confirm -> resume -> generate -> END."""
     initial_state: AgentState = {
         "messages": [HumanMessage(content="帮我创建工单，申请设备硬件故障排查")],
         "user_id": "u_flow",
@@ -180,7 +212,17 @@ async def test_langgraph_full_tool_execution_trajectory():
     }
     config = {"configurable": {"thread_id": "thread_tool_full"}}
 
-    result = await graph.ainvoke(initial_state, config=config)
+    try:
+        await graph.ainvoke(initial_state, config=config)
+    except Exception:
+        pass
+
+    paused = graph.get_state(config)
+    assert paused is not None
+    assert paused.next == ("ticket_confirm",)
+    assert paused.values.get("metadata", {}).get("tool_executed") is False
+
+    result = await graph.ainvoke(Command(resume={"action": "confirm"}), config=config)
 
     assert result is not None
     assert result["intent"] == "tool"
@@ -402,15 +444,23 @@ async def test_tool_node_concurrent_asyncio_gather(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_tool_node_enforces_authenticated_user_id_on_create_ticket(monkeypatch):
-    """Ensures authenticated state['user_id'] overrides LLM-supplied applicant_username in ReAct tool_calls."""
+    """Ensures authenticated state['user_id'] overrides spoofed applicant_username on pause and confirm."""
+    approval_node_module = importlib.import_module("backend.graph.nodes.approval_node")
+
     captured = {}
 
-    async def _capture_execute(tool_name, args):
-        captured["tool_name"] = tool_name
-        captured["args"] = dict(args)
-        return {"status": "SUCCESS", "ticket_id": "TICK-RBAC-001", "priority": "P2"}
+    class _SpyOAAdapter:
+        async def acreate_ticket(self, **kwargs):
+            captured["args"] = dict(kwargs)
+            return {"status": "SUCCESS", "ticket_id": "TICK-RBAC-001", "priority": "P2"}
 
-    monkeypatch.setattr(registry, "execute_tool", _capture_execute)
+    async def _forbid_exec(*args, **kwargs):
+        raise AssertionError("create_ticket must not execute in tool_node before user confirm")
+
+    monkeypatch.setattr(registry, "execute_tool", _forbid_exec)
+    monkeypatch.setattr(approval_node_module, "get_oa_adapter", lambda: _SpyOAAdapter())
+    monkeypatch.setattr(approval_node_module, "interrupt", lambda payload: {"action": "confirm"})
+
     spoofed_msg = AIMessage(
         content="",
         tool_calls=[
@@ -426,14 +476,24 @@ async def test_tool_node_enforces_authenticated_user_id_on_create_ticket(monkeyp
             }
         ],
     )
-    await tool_node(
+    tool_res = await tool_node(
         {
             "messages": [HumanMessage(content="创建VPN工单"), spoofed_msg],
             "user_id": "emp_zhangwei",
             "metadata": {},
         }
     )
-    assert captured["tool_name"] == "create_ticket"
+    assert tool_res["metadata"]["escalate_to_ticket_confirm"] is True
+    assert tool_res["metadata"]["extracted_tool_args"]["applicant_username"] == "emp_zhangwei"
+
+    await ticket_confirm_node(
+        {
+            "messages": [HumanMessage(content="创建VPN工单"), spoofed_msg],
+            "user_id": "emp_zhangwei",
+            "ticket_drafts": tool_res["ticket_drafts"],
+            "metadata": tool_res["metadata"],
+        }
+    )
     assert captured["args"]["applicant_username"] == "emp_zhangwei"
 
 

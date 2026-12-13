@@ -12,13 +12,14 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, System
 import backend.db.session as db_session
 from backend.adapters.factory import get_hr_adapter
 from backend.core.config import settings
-from backend.core.departments import DEPARTMENT_ALIASES, TICKET_TYPE_REGISTRY, USER_DEPARTMENT_ALIASES, default_requires_approval, normalize_department_code
+from backend.core.departments import DEPARTMENT_ALIASES, USER_DEPARTMENT_ALIASES
 from backend.core.http_pool import close_if_not_pooled
 from backend.core.llm import get_slot_extractor_llm
 from backend.core.metrics import record_slot_extraction_event
 from backend.core.resilience import async_retry_with_backoff
 from backend.models.inventory import Inventory
 from backend.models.user import User
+from backend.tools.impl.ticket_tools import adistill_ticket_drafts, normalize_ticket_draft
 
 logger = logging.getLogger(__name__)
 APPROVAL_THRESHOLD_RMB = 5000.0
@@ -240,35 +241,6 @@ def _extract_inventory_slots(turns: Sequence[str], *, is_followup: bool = False)
     dept = _extract_department("\n".join(t for t in turns if t))
     item = _find_item_in_turns(turns, (r"(?:查(?:询|一下|下)?|看看|有没有|还剩(?:多少)?|还有(?:多少|几[台个把张套])?)\s*([A-Za-z0-9一-龥 ._-]{2,24}?)\s*(?:的)?(?:库存|余量|现货|备货|还有吗|还剩)",), dept, stock_first=True, is_followup=is_followup)
     return {**({"category": dept} if dept else {}), **({"item_name": item} if item else {})}
-_TICKET_DEPT_CUES = {"SECURITY": (("信息安全与合规部", 3), ("信息安全", 2), ("安全合规", 2), ("安全审查", 2), ("数据导出", 2), ("脱敏", 2), ("高危权限", 2), ("开源商用", 2), ("安全漏洞", 2), ("弱口令", 2), ("安全报备", 2)), "FINANCE": (("财务部", 3), ("财务特批", 2), ("报销特批", 2), ("超标住宿", 2), ("超标报销", 2), ("住宿超标", 2), ("费用特批", 2), ("差旅特批", 2), ("预算调整", 2), ("报销", 1), ("超标", 1), ("发票", 1), ("财务", 1)), "PROCUREMENT": (("采购管理部", 3), ("到货验收", 2), ("采购验收", 2), ("资产入库", 2), ("固定资产入库", 2), ("供应商准入", 2), ("验收", 1), ("采购", 1)), "CS": (("客户服务部", 3), ("售后升级", 2), ("客户售后", 2), ("客户投诉", 2), ("客诉", 2), ("退款补偿", 2), ("vip客户", 2), ("赔偿", 1), ("客服", 1)), "HR": (("行政人事部", 3), ("人力资源部", 3), ("在职证明", 2), ("收入证明", 2), ("离职证明", 2), ("补打卡", 2), ("补卡", 2), ("考勤修正", 2), ("工牌补办", 2), ("人事工单", 2), ("行政工单", 2), ("门禁", 1), ("考勤", 1)), "IT": (("it运维部", 3), ("备用机", 2), ("设备借用", 2), ("故障报修", 2), ("网络", 1), ("vpn", 1), ("电脑", 1), ("wifi", 1), ("wi-fi", 1), ("蓝屏", 1), ("闪退", 1), ("卡顿", 1), ("很卡", 1), ("掉线", 1), ("it", 1))}
-_PRIORITY_RULES = (("P0", ("全网瘫痪", "生产宕机", "全面中断", "核心崩溃", "灾难")), ("P1", ("紧急", "加急", "宕机", "瘫痪", "崩溃", "断网", "连不上", "无法登录", "核心网络", "502", "500")), ("P2", ("故障", "异常", "打不开", "报错", "卡顿", "很卡", "网络卡", "网速慢", "掉线", "丢包", "延迟", "无线网", "wifi", "wi-fi", "蓝屏", "坏了", "闪退", "死机", "排查")), ("P4", ("咨询", "建议")))
-_REPAIR_CUES = ("报修", "报障", "故障", "蓝屏", "黑屏", "死机", "闪退", "卡顿", "很卡", "掉线", "断网", "连不上", "报错", "无法登录", "延迟")
-_DEPT_DEFAULT_TICKET = {"FINANCE": "FINANCE_REQUEST", "SECURITY": "SECURITY_REVIEW", "PROCUREMENT": "PROCUREMENT_SERVICE", "HR": "HR_SERVICE", "CS": "CS_SUPPORT", "IT": "GENERAL"}
-def _infer_ticket_type_and_approval(text: str, dept: str) -> Tuple[str, bool]:
-    low = text.lower()
-    if any(k in low for k in ("借用", "租借", "外借", "借一台", "借个", "备用机")) and not any(r in low for r in _REPAIR_CUES):
-        return "ASSET_LOAN", True
-    if dept == "IT" and any(r in low for r in _REPAIR_CUES):
-        return "REPAIR", False
-    tt = _DEPT_DEFAULT_TICKET.get(dept, "GENERAL")
-    return tt, default_requires_approval(tt)
-def _strip_ticket_boilerplate(text: str) -> str:
-    c = re.sub(r"^(?:请帮我|麻烦帮我|帮我|请|麻烦|我要|我想|需要|给我|赶紧|立刻|马上)+", "", re.sub(r"^/ticket\b\s*", "", text.strip(), flags=re.I)).strip()
-    c = re.sub(r"^(?:创建|新建|提交|发起|提个|提一个|开个|开一个|拉个|拉一个|建个|建一个|报一个|申请|登记|提)\s*(?:一个|一份|个|张)?\s*(?:IT|HR|运维|人事|行政|财务|安全|合规|客服|售后|采购|设备|借用|报修|故障|服务|支持|特批|验收)?\s*(?:工单|报修单|借用单|特批单|报修|ticket)\s*", "", c, flags=re.I).strip()
-    c = re.sub(r"[，,、\s]*(?:(?:请|麻烦|帮我|帮忙|给\s*IT|找\s*IT|联系\s*IT|联系运维|提个工单|建个工单)\s*(?:报备|报修|报障|反馈|上报|登记|处理|排查|看)?|(?:报备|报障|反馈|上报|登记))(?:一下|下|吧|呢|啊|哦)*[。！？!?\s]*$", "", re.sub(r"^(?:报备|反馈|上报|登记)(?:一下|下|吧|呢|啊|哦)*", "", c).strip(), flags=re.I)
-    return re.sub(r"^(?:一下|下|吧|呢|啊|哦)+$", "", c.strip(" ，,：:。!！\t\n")).strip()
-def _extract_ticket_slots(turns: Sequence[str]) -> Dict[str, Any]:
-    parts = [core for t in turns if len(core := _strip_ticket_boilerplate(t)) >= 2 and core not in {"工单", "报修", "报备", "报障", "反馈", "上报", "登记", "问题", "求助", "处理一下", "故障", "找IT", "联系IT"}]
-    if not parts:
-        return {}
-    raw, low = "\n".join(turns), "\n".join(turns).lower()
-    first = re.split(r"[。！？!?\n；;，,]+", parts[0])[0].strip()
-    title = re.sub(r"^(?:申请|反馈|反映|报告|说明|情况是|问题是|标题[:：]?|主题[:：]?)", "", first).strip() or first
-    priority = pm.group(1).upper() if (pm := re.search(r"\b(P[0-4])\b", raw, re.I)) else next((p for p, cues in _PRIORITY_RULES if any(k in low for k in cues)), "P3")
-    scores = {d: sum(w for kw, w in cues if kw in low) for d, cues in _TICKET_DEPT_CUES.items()}
-    dept = max(("SECURITY", "FINANCE", "PROCUREMENT", "CS", "HR", "IT"), key=lambda d: scores[d]) if any(scores.values()) else "IT"
-    tt, req_app = _infer_ticket_type_and_approval(raw, dept)
-    return {"title": title[:32], "description": "；".join(dict.fromkeys(parts)), "priority": priority, "department": dept, "ticket_type": tt, "requires_approval": req_app}
 
 def _extract_email_slots(turns: Sequence[str], *, is_followup: bool = False) -> Dict[str, Any]:
     combined, slots = "\n".join(t for t in turns if t), {}
@@ -354,7 +326,7 @@ def _extract_reimbursement_slots(turns: Sequence[str], *, is_followup: bool = Fa
     nat = [] if rm else [c for t in turns if len(c := re.sub(r"^(?:请问|请帮我|麻烦帮我|麻烦|帮我|请|我要|我想|需要|提交|申请|办理|登记|一笔|费用报销|报销单|报销|的)+", "", re.sub(r"(?:金额|报销(?:金额)?|共|共计)\s*(?:为|是|:|：)?\s*[￥¥]?\s*\d+(?:\.\d{1,2})?\s*(?:元|块钱|块|rmb)?|[￥¥]?\s*\d+(?:\.\d{1,2})?\s*(?:元|块钱|块|rmb)", "", _RECEIPT_RE.sub(" ", _DATE_RE.sub(" ", t)), flags=re.I)).strip(" ，,。；;！？!?:：的")) >= 3 and c not in cat_stops]
     reason = rm.group(1).strip() if rm else ("；".join(dict.fromkeys(nat))[:200] if nat else None)
     return {k: v for k, v in (("category", cat), ("amount", amts[-1] if amts else None), ("reason", reason), ("expense_date", exp_date), ("receipt_no", rec_no)) if v is not None}
-_LLM_SCHEMAS = {"create_purchase": '{"item_name":string|null,"quantity":int|null,"unit_price":number|null,"total_price":number|null,"department":string|null,"reason":string|null}', "approval": '{"item_name":string|null,"quantity":int|null,"unit_price":number|null,"total_price":number|null,"department":string|null,"reason":string|null}', "create_ticket": '{"title":string|null,"description":string|null,"priority":"P0"|"P1"|"P2"|"P3"|"P4"|null,"department":"IT"|"HR"|"PROCUREMENT"|"FINANCE"|"SECURITY"|"CS"|null,"ticket_type":string|null}', "send_email": '{"to_email":string|null,"recipient_name":string|null,"recipient_department":string|null,"subject":string|null,"body":string|null}', "query_employee": '{"name":string|null,"department":string|null}', "query_inventory": '{"item_name":string|null,"category":string|null}', "search_knowledge_base": '{"query":string|null,"category":string|null}', "grant_system_permission": '{"system_name":string|null,"permission_level":"read"|"write"|"admin"|null,"reason":string|null,"duration_days":int|null}', "submit_reimbursement": '{"category":string|null,"amount":number|null,"reason":string|null,"expense_date":string|null,"receipt_no":string|null}'}
+_LLM_SCHEMAS = {"create_purchase": '{"item_name":string|null,"quantity":int|null,"unit_price":number|null,"total_price":number|null,"department":string|null,"reason":string|null}', "approval": '{"item_name":string|null,"quantity":int|null,"unit_price":number|null,"total_price":number|null,"department":string|null,"reason":string|null}', "send_email": '{"to_email":string|null,"recipient_name":string|null,"recipient_department":string|null,"subject":string|null,"body":string|null}', "query_employee": '{"name":string|null,"department":string|null}', "query_inventory": '{"item_name":string|null,"category":string|null}', "search_knowledge_base": '{"query":string|null,"category":string|null}', "grant_system_permission": '{"system_name":string|null,"permission_level":"read"|"write"|"admin"|null,"reason":string|null,"duration_days":int|null}', "submit_reimbursement": '{"category":string|null,"amount":number|null,"reason":string|null,"expense_date":string|null,"receipt_no":string|null}'}
 async def _invoke_slot_extractor_llm(prompt_messages: List[BaseMessage], timeout_sec: float) -> Optional[str]:
     if (llm := get_slot_extractor_llm(timeout_sec=timeout_sec, max_tokens=360)) is None:
         return None
@@ -390,15 +362,6 @@ def _merge_llm_slots_safely(tool_name: str, det: Dict[str, Any], llm_p: Dict[str
         for k in ("department", "reason"):
             if not merged.get(k) and (v := str(llm_p.get(k) or "").strip()) and (k != "department" or v in combined) and v not in ("硬件升级需求", "办公设备采购"):
                 merged[k] = v
-    elif tool_name == "create_ticket" and any(len(_strip_ticket_boilerplate(t)) >= 2 for t in turns):
-        _pick_valid(merged, "title", llm_p.get("title"), lambda ct: len(ct) >= 2 and ct not in ("客服支持工单", "工单", "问题", "报修"), limit=32)
-        _pick_valid(merged, "description", llm_p.get("description"), lambda cd: len(cd) >= 2)
-        if "priority" not in merged and (cp := str(llm_p.get("priority") or "").strip().upper()) in ("P0", "P1", "P2", "P3", "P4"):
-            merged["priority"] = cp
-        if "department" not in merged and (cd2 := str(llm_p.get("department") or "").strip()):
-            merged["department"] = normalize_department_code(cd2)
-        if "ticket_type" not in merged and (ct2 := str(llm_p.get("ticket_type") or "").strip().upper()) in TICKET_TYPE_REGISTRY:
-            merged["ticket_type"], merged["requires_approval"] = ct2, default_requires_approval(ct2)
     elif tool_name == "send_email":
         _pick_valid(merged, "to_email", llm_p.get("to_email"), lambda ce: bool(_EMAIL_RE.fullmatch(ce)) and ce in combined)
         if not merged.get("to_email"):
@@ -463,19 +426,6 @@ def _validate_and_build_clarification(tool_name: str, raw_slots: Dict[str, Any],
             lines.append("- **邮件主题与正文**：请说明本次邮件的主题及需要传达的具体内容")
         known_e = ([("收件人：" + (f"{rec_name} ({slots['to_email']})" if rec_name and resolved_hr else str(slots["to_email"])))] if slots.get("to_email") else []) + ([f"主题：{slots['subject']}"] if slots.get("subject") else [])
         clar = _fmt_clar(hdr, known_e, lines, "补充后我将立即为您发送。")
-    elif tool_name == "create_ticket":
-        title, desc = str(slots.get("title") or "").strip(), str(slots.get("description") or "").strip()
-        if not (missing := [k for k, v in (("title", title), ("description", desc)) if not v]):
-            dept, rt = normalize_department_code(slots.get("department"), default="IT"), str(slots.get("ticket_type") or "").strip().upper()
-            tt, inf_req = (rt, default_requires_approval(rt)) if rt in TICKET_TYPE_REGISTRY else _infer_ticket_type_and_approval(f"{title} {desc}", dept)
-            clean_t: Dict[str, Any] = {"title": title, "description": desc, "priority": str(slots.get("priority") or "P3").upper(), "department": dept, "ticket_type": tt, "requires_approval": bool(slots["requires_approval"]) if slots.get("requires_approval") is not None else inf_req}
-            if uid := next((u for u in (str(metadata.get("_authenticated_user_id") or metadata.get("user_id") or "").strip(), str(slots.get("applicant_username") or metadata.get("applicant_username") or metadata.get("username") or "").strip()) if u and u != "u_ws_default"), ""):
-                clean_t["applicant_username"] = uid
-            for dst, keys in (("applicant_name", ("display_name", "applicant_name")), ("applicant_department", ("department", "applicant_department"))):
-                if val := next((str(v).strip() for v in (metadata.get(keys[0]), slots.get(dst), metadata.get(keys[1])) if v and str(v).strip()), ""):
-                    clean_t[dst] = val
-            return SlotExtractionResult(tool_name, clean_t, [], "", extraction_method, False, [], merged_from_history)
-        clar = "为确保工单准确派发与处理，请补充以下信息：\n\n- **问题主题与详细描述**：请简要说明具体故障现象、设备借用需求或业务办理事项\n- **紧急程度与受理部门**（可选，如 P1 紧急 / P2 重要 / P3 一般，支持 IT、行政人事、采购、财务、安全、客服六大部门，未说明时将按内容自动归口）\n\n回复后我将立即为您创建工单并返回流转状态与 SLA 承诺。"
     elif tool_name == "grant_system_permission":
         sys_n, lvl, rsn = str(slots.get("system_name") or "").strip(), _norm_perm_level(slots.get("permission_level")), str(slots.get("reason") or "").strip()
         if lvl:
@@ -505,9 +455,48 @@ def _validate_and_build_clarification(tool_name: str, raw_slots: Dict[str, Any],
         pub.update({k: slots[k] for k in ("_recipient_name", "_recipient_department") if slots.get(k)})
     return SlotExtractionResult(tool_name, pub, missing, clar, extraction_method, resolved_hr, hr_cands, merged_from_history)
 
+def _resolve_ticket_turns(query: str, messages: Sequence[BaseMessage], metadata: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], List[str], bool]:
+    meta = dict(metadata or {})
+    ctx = detect_pending_clarification_context(messages, meta, current_query=query)
+    same = bool(ctx and _same_tool(str(ctx["pending_tool"]), "create_ticket"))
+    prior_turns = list(ctx.get("prior_user_turns") or []) if same and ctx else []
+    merged = bool(prior_turns or (same and ctx and ctx.get("pending_slots")))
+    turns = [t for t in prior_turns if t and t.strip()]
+    if query and query.strip() and (not turns or turns[-1] != query.strip()):
+        turns.append(query.strip())
+    return meta, turns or [query], merged
+
+
+async def extract_ticket_drafts(query: str, messages: Sequence[BaseMessage], metadata: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Thin delegation to multi-turn ticket draft distiller with normalized drafts[] output."""
+    meta, turns, merged = _resolve_ticket_turns(query, messages, metadata)
+    return await adistill_ticket_drafts(query=query, messages=messages, metadata=meta, turns=turns, is_followup=merged)
+
+
 async def extract_slots_for_tool(tool_name: str, query: str, messages: Sequence[BaseMessage], metadata: Optional[Dict[str, Any]] = None) -> SlotExtractionResult:
     """Extracts and validates semantic slots for a business tool or approval node."""
     meta = dict(metadata or {})
+    if tool_name == "create_ticket":
+        _, turns, merged = _resolve_ticket_turns(query, messages, meta)
+        distill = await adistill_ticket_drafts(query=query, messages=messages, metadata=meta, turns=turns, is_followup=merged)
+        drafts = list(distill.get("drafts") or [])
+        if not distill.get("is_complete") or not drafts:
+            res = SlotExtractionResult("create_ticket", {}, list(distill.get("missing_slots") or ["title", "description"]), str(distill.get("clarification_question") or ""), str(distill.get("extraction_method") or "local_fallback"), False, [], bool(distill.get("merged_from_history")))
+        else:
+            p = normalize_ticket_draft(drafts[0], draft_index=1)
+            clean_t: Dict[str, Any] = {k: p[k] for k in ("title", "description", "priority", "department", "ticket_type", "requires_approval")}
+            if uid := next((u for u in (str(meta.get("_authenticated_user_id") or meta.get("user_id") or "").strip(), str(meta.get("applicant_username") or meta.get("username") or "").strip()) if u and u != "u_ws_default"), ""):
+                clean_t["applicant_username"] = uid
+            for dst, keys in (("applicant_name", ("display_name", "applicant_name")), ("applicant_department", ("department", "applicant_department"))):
+                if val := next((str(v).strip() for v in (meta.get(keys[0]), meta.get(keys[1])) if v and str(v).strip()), ""):
+                    clean_t[dst] = val
+            clean_t["_drafts"] = drafts
+            res = SlotExtractionResult("create_ticket", clean_t, [], "", str(distill.get("extraction_method") or "local_fallback"), False, [], bool(distill.get("merged_from_history")))
+        try:
+            record_slot_extraction_event(is_complete=res.is_complete, extraction_method=res.extraction_method, merged_from_history=res.merged_from_history)
+        except Exception:
+            pass
+        return res
     ctx = detect_pending_clarification_context(messages, meta, current_query=query)
     same = bool(ctx and _same_tool(str(ctx["pending_tool"]), tool_name))
     prior_turns = list(ctx.get("prior_user_turns") or []) if same and ctx else []
@@ -517,7 +506,7 @@ async def extract_slots_for_tool(tool_name: str, query: str, messages: Sequence[
     if query and query.strip() and (not turns or turns[-1] != query.strip()):
         turns.append(query.strip())
     turns = turns or [query]
-    extractors = {"create_purchase": lambda: _extract_purchase_slots(turns, meta), "approval": lambda: _extract_purchase_slots(turns, meta), "create_ticket": lambda: _extract_ticket_slots(turns), "send_email": lambda: _extract_email_slots(turns, is_followup=merged), "query_employee": lambda: _extract_employee_slots(turns, is_followup=merged), "query_inventory": lambda: _extract_inventory_slots(turns, is_followup=merged), "search_knowledge_base": lambda: _extract_kb_slots(turns), "grant_system_permission": lambda: _extract_permission_slots(turns, is_followup=merged), "submit_reimbursement": lambda: _extract_reimbursement_slots(turns, is_followup=merged)}
+    extractors = {"create_purchase": lambda: _extract_purchase_slots(turns, meta), "approval": lambda: _extract_purchase_slots(turns, meta), "send_email": lambda: _extract_email_slots(turns, is_followup=merged), "query_employee": lambda: _extract_employee_slots(turns, is_followup=merged), "query_inventory": lambda: _extract_inventory_slots(turns, is_followup=merged), "search_knowledge_base": lambda: _extract_kb_slots(turns), "grant_system_permission": lambda: _extract_permission_slots(turns, is_followup=merged), "submit_reimbursement": lambda: _extract_reimbursement_slots(turns, is_followup=merged)}
     det_slots = extractors[tool_name]() if tool_name in extractors else {}
     for k, v in pending_slots.items():
         if v is not None:

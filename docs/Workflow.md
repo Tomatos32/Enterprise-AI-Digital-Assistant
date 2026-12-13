@@ -11,9 +11,9 @@
 
 ---
 
-## 2. 状态机全生命周期设计 (`Issue-0072` 环状 ReAct 拓扑)
+## 2. 状态机全生命周期设计 (`Issue-0072` 环状 ReAct 拓扑 + `Issue-0083` 工单草稿 HITL)
 
-大模型数字员工的整个运转周期由 `router`、`retrieve`、`agent`、`tool`、`approval`、`generate` 六大状态节点构成（见 `backend/graph/workflow.py`），其迁移状态路径如下图所示：
+大模型数字员工的整个运转周期由 `router`、`retrieve`、`agent`、`tool`、`approval`、`ticket_confirm`、`generate` 七大状态节点构成（见 `backend/graph/workflow.py`），其迁移状态路径如下图所示：
 
 ```mermaid
 stateDiagram-v2
@@ -43,13 +43,16 @@ stateDiagram-v2
 
     Agent --> Tool : bind_tools 产生 tool_calls (未超预算)
     Agent --> Approval : escalate_to_approval
+    Agent --> TicketConfirm : escalate_to_ticket_confirm
     Agent --> Generate : 完成总结或触发 MAX_STEPS / MAX_TOKEN_BUDGET
 
     Tool --> Approval : create_purchase > 5000 元
+    Tool --> TicketConfirm : create_ticket 提炼草稿等待确认 (0 写入)
     Tool --> Agent : ReAct 循环继续或 Exception Grounding 自愈 (<= 2 次)
     Tool --> Generate : 快速单工具完成或触发 MD5 熔断 / 校验耗尽
 
     Approval --> Generate : 主管审批通过并恢复状态 (Resume)
+    TicketConfirm --> Generate : 用户确认/编辑落库或取消后恢复 (Resume)
     Generate --> [*] : WebSocket 流式输出结束
 ```
 
@@ -79,13 +82,16 @@ graph TD
 
     AgentNode -- "tool_calls 且未超限" --> ToolNode
     AgentNode -- "escalate_to_approval" --> ApprovalNode
+    AgentNode -- "escalate_to_ticket_confirm" --> TicketConfirmNode["ticket_confirm_node (工单草稿 HITL interrupt)"]
     AgentNode -- "完成 / MAX_STEPS / MAX_TOKEN_BUDGET" --> GenerateNode
 
     ToolNode -- "金额 > 5000 元" --> ApprovalNode
+    ToolNode -- "create_ticket 草稿待确认" --> TicketConfirmNode
     ToolNode -- "react_active / 自愈 <= 2 次" --> AgentNode
     ToolNode -- "单工具完成 / MD5 熔断 / 校验耗尽" --> GenerateNode
 
     ApprovalNode --> GenerateNode
+    TicketConfirmNode --> GenerateNode
     GenerateNode --> END(("结束"))
 ```
 
@@ -108,7 +114,7 @@ graph TD
 - **核心护栏**：
   - **参数自愈与非阻塞并发**：调用 `json-repair` + 8 工具 Pydantic v2 `args_schema` 校验参数；若参数缺失或格式有误，通过 `Exception Grounding` 将结构化模式反馈给 `agent_node` 重试（最多 `TOOL_MAX_RETRIES=2` 次）；`ToolRegistry.execute_tool` 优先执行原生 `async_func` 或经 `asyncio.to_thread` 卸载同步 DB/适配器调用，保障 `asyncio.gather` 全链路不阻塞事件循环。
   - **防死循环熔断**：对规范化 `(tool_name, args)` 计算 MD5 并记录于 `tool_call_hashes`，重复调用立即触发 `CIRCUIT_BREAKER` 熔断终止循环。
-  - **权限与审批门禁**：`create_ticket`、`grant_system_permission`、`submit_reimbursement` 强制绑定认证态 `state_uid`；`create_purchase` 若 `quantity * unit_price <= 5000.0` 元直接原子扣减库存并写 `purchases`，超过 `5000.0` 元（`APPROVAL_THRESHOLD_RMB = 5000.0`）则触发 `escalate_to_approval=True` 转入 `approval_node` 挂起 `interrupt()`。
+  - **权限与审批门禁**：`create_ticket`、`grant_system_permission`、`submit_reimbursement` 强制绑定认证态 `state_uid`；`create_ticket` 经 `adistill_ticket_drafts()` 结合过滤后近轮上下文提炼 1~N 张规范工单草稿（不直接写入 MySQL），置 `metadata["escalate_to_ticket_confirm"] = True` 并转入 `ticket_confirm_node` 挂起等待用户确认（同批其余非工单工具正常执行且不重复回放）；`create_purchase` 若 `quantity * unit_price <= 5000.0` 元直接原子扣减库存并写 `purchases`，超过 `5000.0` 元（`APPROVAL_THRESHOLD_RMB = 5000.0`）则触发 `escalate_to_approval=True` 转入 `approval_node` 挂起 `interrupt()`。
 
 #### 5. 生成与上下文工程节点 (`generate_node` + `context_window.py`)
 - **Prefix Cache 与原子窗口**：通过 `build_generate_prompt_messages()` 严格将 `STATIC_GENERATE_SYSTEM_PROMPT` 置于 `messages[0]`，将检索制度依据（`Issue-0069` 低置信度先走工程层硬拒答）、工具输出（`trim_tool_output` 限长）、用户信息、当前日期、`conversation_summary` 及审批/草稿后置入 `[动态上下文]`，并以 `tiktoken` `AtomicTurnFrame` 保证多轮工具调用帧整体保留或淘汰（零孤立 `ToolMessage`）。
@@ -147,6 +153,10 @@ graph TD
    result = await graph.ainvoke(Command(resume={"action": act}), config=config)
    ```
 4. **闭环执行与真实 MySQL Saga 补偿**：`approval_node` 收到 `resume={"action": "approve"}` 后经 `asyncio.to_thread` 执行 `execute_procurement_saga()`（原子扣减 `inventories.stock`、创建 `Ticket` 与 `workflow_logs`、写入 `Purchase` 并回填 `Approval.purchase_id`/`ticket_id`；任一步骤失败则执行 LIFO 逆序补偿恢复库存并标记 `FAILED`）；若收到 `reject`，则执行幂等 `compensate_rejected_approval()` 置为 `REJECTED`（仅当存在已关联单据时补偿），随后交由 `generate_node` 生成最终答复。
+
+### 4.4 工单草稿提炼与 HITL 确认节点 (`Issue-0083`)
+- **草稿提炼与拆单 (`backend/tools/impl/ticket_tools.py`)**：`tool_node` 拦截 `create_ticket` 后调用 `adistill_ticket_drafts()`（先经 `filter_history_for_turn()` 隔离假设性/漂移历史，再调用非思考 `get_slot_extractor_llm` 并在超时/异常时确定性回落 `local_fallback`），将省略指代补全为完整语义标题与描述，并把复合诉求（如“借显示器 + 修工位网络”）拆分为多张草稿写入 `AgentState.ticket_drafts`。
+- **挂起与恢复 (`ticket_confirm_node`)**：`ticket_confirm_node` 调用 `interrupt(build_ticket_draft_confirm_payload(...))` 暂停状态机；`chat_ws.py` 检测 `state_snapshot.next == ("ticket_confirm",)` 后向前端下发 `ticket_draft_confirm` 事件（此时 MySQL `tickets` 零写入）。用户通过 `POST /api/v1/tickets/confirm` 或 WS `{type: "resume"}` 提交 `confirm` / `edit` / `cancel` 后，由 `Command(resume=...)` 唤醒：`cancel` 执行 0 写入并返回取消文案；`confirm`/`edit` 绑定认证用户逐条调用 `get_oa_adapter().acreate_ticket(...)` 落库，经 `generate_node` 输出简洁人话回执并下发 `ticket_created` 实时通知与非致命 `ticket.created` Webhook。
 
 ---
 

@@ -1755,6 +1755,68 @@
         }
       }
     },
+    "/api/v1/tickets/confirm": {
+      "post": {
+        "tags": [
+          "Service Tickets"
+        ],
+        "summary": "Confirm Ticket Drafts",
+        "description": "Resumes LangGraph `ticket_confirm` interrupt to confirm, edit, or cancel ticket drafts.",
+        "operationId": "confirm_ticket_drafts_api_v1_tickets_confirm_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TicketConfirmPayload"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Confirm Ticket Drafts Api V1 Tickets Confirm Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/tickets/{ticket_id}": {
       "get": {
         "tags": [
@@ -3658,6 +3720,48 @@
         ],
         "title": "TicketActionPayload"
       },
+      "TicketConfirmPayload": {
+        "properties": {
+          "thread_id": {
+            "type": "string",
+            "title": "Thread Id",
+            "default": ""
+          },
+          "action": {
+            "type": "string",
+            "title": "Action",
+            "default": ""
+          },
+          "drafts": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/TicketDraftEditItem"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Drafts"
+          },
+          "comment": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Comment",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "TicketConfirmPayload"
+      },
       "TicketCreatePayload": {
         "properties": {
           "title": {
@@ -3817,6 +3921,59 @@
           "description"
         ],
         "title": "TicketCreateRequest"
+      },
+      "TicketDraftEditItem": {
+        "properties": {
+          "draft_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Draft Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title",
+            "default": ""
+          },
+          "description": {
+            "type": "string",
+            "title": "Description",
+            "default": ""
+          },
+          "department": {
+            "type": "string",
+            "title": "Department",
+            "default": "IT"
+          },
+          "ticket_type": {
+            "type": "string",
+            "title": "Ticket Type",
+            "default": "GENERAL"
+          },
+          "priority": {
+            "type": "string",
+            "title": "Priority",
+            "default": "P3"
+          },
+          "requires_approval": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requires Approval"
+          }
+        },
+        "type": "object",
+        "title": "TicketDraftEditItem"
       },
       "ValidationError": {
         "properties": {

@@ -384,8 +384,12 @@ async def test_policy_inquiries_remain_retrieve_under_not_is_policy_guard(policy
 
 
 @pytest.mark.asyncio
-async def test_chat_tool_node_ticket_persists_with_applicant_for_ticket_center(client: TestClient):
-    """Tests Chat AI tool_node create_ticket persists authenticated applicant and shows in /api/v1/tickets."""
+async def test_chat_tool_node_ticket_persists_with_applicant_for_ticket_center(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Tests Chat AI tool_node intercepts create_ticket (0 DB writes) and persists after confirm."""
+    approval_node_module = importlib.import_module("backend.graph.nodes.approval_node")
     query = "帮我申请借用一台IT备用机，出差用3天"
     state: AgentState = {
         "messages": [HumanMessage(content=query)],
@@ -397,8 +401,26 @@ async def test_chat_tool_node_ticket_persists_with_applicant_for_ticket_center(c
         },
     }
     out = await tool_node(state)
-    assert out["current_step"] == "tool_executed"
-    assert out["metadata"]["tool_executed"] is True
+    assert out["current_step"] == "escalated_to_ticket_confirm"
+    assert out["metadata"]["escalate_to_ticket_confirm"] is True
+    assert out["metadata"]["tool_executed"] is False
+
+    db = TestingSessionLocal()
+    try:
+        assert db.query(Ticket).count() == 0
+    finally:
+        db.close()
+
+    monkeypatch.setattr(approval_node_module, "interrupt", lambda payload: {"action": "confirm"})
+    confirm_out = await approval_node_module.ticket_confirm_node(
+        {
+            "messages": state["messages"],
+            "user_id": "emp_rd",
+            "ticket_drafts": out["ticket_drafts"],
+            "metadata": out["metadata"],
+        }
+    )
+    assert confirm_out["metadata"]["tool_executed"] is True
 
     db = TestingSessionLocal()
     try:
@@ -436,6 +458,7 @@ async def test_authenticated_user_id_overrides_spoofed_metadata_applicant_userna
     monkeypatch: pytest.MonkeyPatch,
 ):
     """Prevents WS clients from spoofing metadata.applicant_username over authenticated state.user_id."""
+    approval_node_module = importlib.import_module("backend.graph.nodes.approval_node")
     ticket_query = "帮我申请借用一台IT备用机，出差用3天"
     spoofed_ticket_state: AgentState = {
         "messages": [HumanMessage(content=ticket_query)],
@@ -448,10 +471,20 @@ async def test_authenticated_user_id_overrides_spoofed_metadata_applicant_userna
         },
     }
     out = await tool_node(spoofed_ticket_state)
-    assert out["current_step"] == "tool_executed"
+    assert out["current_step"] == "escalated_to_ticket_confirm"
     assert out["metadata"]["extracted_tool_args"]["applicant_username"] == "emp_rd"
 
-    approval_node_module = importlib.import_module("backend.graph.nodes.approval_node")
+    monkeypatch.setattr(approval_node_module, "interrupt", lambda payload: {"action": "confirm"})
+    confirm_out = await approval_node_module.ticket_confirm_node(
+        {
+            "messages": spoofed_ticket_state["messages"],
+            "user_id": "emp_rd",
+            "ticket_drafts": out["ticket_drafts"],
+            "metadata": out["metadata"],
+        }
+    )
+    assert confirm_out["metadata"]["tool_executed"] is True
+
     monkeypatch.setattr(approval_node_module, "interrupt", lambda payload: {"action": "reject"})
     spoofed_approval_state: AgentState = {
         "messages": [HumanMessage(content="申请采购 1 台工作站，单价 12000 元")],
