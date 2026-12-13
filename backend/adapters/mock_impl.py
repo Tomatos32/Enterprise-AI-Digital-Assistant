@@ -19,6 +19,7 @@ from backend.adapters.base import (
 from backend.core.departments import (
     TICKET_STATUS_LABELS,
     build_initial_workflow_logs,
+    compute_ticket_sla_fields,
     get_department_name,
     get_ticket_type_meta,
     resolve_ticket_creation_fields,
@@ -518,6 +519,12 @@ class MockOAAdapter(BaseOAAdapter):
                     "resolution_sla": t_obj.resolution_sla,
                     "action_taken": t_obj.action_taken,
                     "created_at": t_obj.created_at.strftime("%Y-%m-%d %H:%M:%S"),
+                    **compute_ticket_sla_fields(
+                        priority=t_obj.priority,
+                        status=t_obj.status,
+                        created_at=t_obj.created_at,
+                        started_at=getattr(t_obj, "started_at", None),
+                    ),
                 }
         except Exception:
             pass
@@ -551,6 +558,12 @@ class MockOAAdapter(BaseOAAdapter):
             "resolution_sla": sla["resolution_sla"],
             "action_taken": sla["action"],
             "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            **compute_ticket_sla_fields(
+                priority=p_code,
+                status=initial_status,
+                created_at=now_utc,
+                started_at=None,
+            ),
         }
 
     def send_email(self, to_email: str, subject: str, body: str) -> Dict[str, Any]:

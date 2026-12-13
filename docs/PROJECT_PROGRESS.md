@@ -12,7 +12,7 @@
 【Demo 底座与控制面闭环 (Issue-0001~0067)】  ████████████████████████████ 100% (已归档 · 466 tests)
 【生产级深度改造 P-01~P-03 (Issue-0068~0078)】████████████████████████████ 100% (已归档 · 11/11 APPROVED)
 【Production Hardening (Issue-0079~0080)】   ████████████████████████████ 100% (已归档 · 554/555 full + 14/14 isolated)
-【体验自然化与工单交互深化 (Issue-0081~0085)】 ██████████████████████░░░░░░  80% (当前主线 4/5 · Issue-0081~0084 APPROVED 100/100)
+【体验自然化与工单交互深化 (Issue-0081~0085)】 ████████████████████████████ 100% (Sprint U-01~U-02 全部闭环 · Issue-0081~0084 100/100, Issue-0085 95/100)
 ```
 
 | 阶段 | Issue 范围 | 已闭环交付核心成果（浓缩） |
@@ -46,9 +46,9 @@ Sprint U-01 (对话自然化、多轮抗偏移与工单 HITL 后端协议 · P0)
       └──► Issue-0082 [DONE · 多轮意图偏移防混淆、禁止无关并行拼接与角色/库存反幻觉]
                └──► Issue-0083 [DONE · 多轮工单草稿智能提炼、复合诉求拆单与 HITL 暂停确认协议]
 
-Sprint U-02 (生成式 UI 确认卡片与工单中心 SLA/通知动效 · P1)
+Sprint U-02 (生成式 UI 确认卡片与工单中心 SLA/通知动效 · P1 · 100% CLOSED)
       ├──► Issue-0084 [DONE · 对话内 HITL 工单确认卡片：@vue-bits/Stepper + SpotlightCard]
-      └──► Issue-0085 [工单中心 SLA 倒计时(Counter/CometDial)、流转 Stepper 与 Sidebar BellToggle/SwipeToast]
+      └──► Issue-0085 [DONE · 工单中心 SLA 倒计时(Counter/CometDial)、流转 Stepper 与 Sidebar BellToggle/SwipeToast]
 ```
 
 ### 3.1 Sprint U-01：对话体验自然化、多轮纠偏与工单 HITL 协议（P0）
@@ -64,7 +64,7 @@ Sprint U-02 (生成式 UI 确认卡片与工单中心 SLA/通知动效 · P1)
 | Issue | 优先级 | 核心目标 | 具体改动位置 | 具体改动趋势与验收口径 | 状态 |
 | :--- | :---: | :--- | :--- | :--- | :---: |
 | **Issue-0084** | `P1` | **对话内工单 HITL 确认卡片 (`Stepper` + `SpotlightCard`)** | `frontend/src/components/ui/{SpotlightCard,Stepper}.vue`（`@vue-bits` MCP 引入）, `frontend/src/api/tickets.js`, `frontend/src/components/chat/TicketDraftCard.vue`(新增), `frontend/src/components/chat/{MessageItem,ChatContainer}.vue`, `frontend/src/composables/useChatStream.js`, `frontend/src/stores/chatStore.js` | ① 引入 `@vue-bits/SpotlightCard` 与 `@vue-bits/Stepper` 并规范化为纯 JS Vue 3.4（`ref(null)` 替代 `useTemplateRef`，保留 `export const Step` 与动态步数夹紧），适配暖白/曜黑双主题语义令牌并新建 `confirmTicketDrafts` REST 客户端；② 升级 `useChatStream.js` 与 `chatStore.js` 打通 `ticket_draft_confirm` 流锁释放、`ticket_created` 跨会话隔离与按 `ticket_id` 幂等合并及 `sessionTicketDrafts` 切会话恢复；③ 落地 `TicketDraftCard.vue`（单单行内/弹窗编辑 + 多单 `Stepper` 逐张核对/移除/批量提交 + 提交后收敛只读回执隐藏内部标识与 `/tickets` 直达按钮），实测 `vite build` `7,931 modules` (`0` errors, `7.74s`)、`verify_frontend_dejargon.py` (`56` files, `0` violations, `0` emojis)、定向 `7 passed` / 全仓 `581 passed, 0 failed`，`APPROVED 100/100`。 | `[DONE]` |
-| **Issue-0085** | `P1` | **工单中心 SLA 倒计时、流转 `Stepper` 与侧栏 `BellToggle` 通知动效** | `frontend/src/components/ui/{Counter,CometDial,BellToggle,SwipeToast,SwipeRow}.vue`（`@vue-bits` MCP 引入）, `frontend/src/views/TicketCenterView.vue`, `frontend/src/components/layout/{Sidebar,MobileDrawer}.vue`, `frontend/src/stores/{ticketStore,preferencesStore}.js`, `frontend/src/App.vue`, `backend/api/v1/tickets.py` | ① `tickets.py` 补充返回标准 `sla_response_deadline` / `sla_resolve_deadline` 与 `sla_total_seconds`；`TicketCenterView.vue` 为进行中工单接入 `@vue-bits/Counter` 实时倒计时与不可交互态 `@vue-bits/CometDial` SLA 进度环（区分响应/解决与超时态），并用 `@vue-bits/Stepper`（`indicator`）可视化展示完整流转步骤（提交 → 审批 → 受理 → 验收 → 闭环，兼容驳回/重开）；② `Sidebar.vue` / `MobileDrawer.vue` 的「工单协同中心」融合 `@vue-bits/BellToggle` 切换勿扰/公开状态（持久化于 `preferencesStore`）：勿扰态仅显示未读角标数字，公开态额外触发 `@vue-bits/SwipeToast` 浮层提示并结合 `@vue-bits/SwipeRow` 支持滑动已读与快捷跳转工单详情。 | `[TODO]` |
+| **Issue-0085** | `P1` | **工单中心 SLA 倒计时、流转 `Stepper` 与侧栏 `BellToggle` 通知动效** | `backend/core/departments.py`, `backend/api/v1/tickets.py`, `backend/adapters/mock_impl.py`, `backend/tests/unit/test_ticket_closed_loop.py`, `frontend/src/components/ui/{Counter,CometDial,BellToggle,SwipeToast,SwipeRow}.vue`, `frontend/src/stores/{preferencesStore,ticketStore}.js`, `frontend/src/composables/useChatStream.js`, `frontend/src/components/layout/{Sidebar,MobileDrawer}.vue`, `frontend/src/views/TicketCenterView.vue`, `frontend/src/App.vue` | ① 后端新增 `TICKET_SLA_DURATIONS` 与 `compute_ticket_sla_fields()`，在 `_serialize_ticket` 与 `MockOAAdapter.create_ticket` 统一返回 UTC `Z` `sla_response_deadline` / `sla_resolve_deadline` / `sla_server_now` 与 `sla_total_seconds` / `sla_stage` / `sla_is_overdue`（零 ORM 变更、无 8h 时区偏移）；② 引入 5 个 `@vue-bits` 纯 JS Vue 3.4 组件适配双主题与无障碍，在 `TicketCenterView.vue` 落地共享 1s 定时器对齐的 `<Counter>` 倒计时、只读 `<CometDial :readonly="true">` SLA 进度环、终态收起及 `@vue-bits/Stepper`（`indicator`）全流转与免审批视图，支持 `?ticket_id=` 跳转定位核销；③ 打通 `preferencesStore.ticketNotifyPublic` 持久化、`Sidebar`/`MobileDrawer` 防冒泡 `<BellToggle>` 与未读角标、`ticketStore` 静默基线增量比对与 `App.vue` 公开态 `SwipeToast` + `SwipeRow` 左滑已读动效（定向 `45 passed`、全仓 `601 passed, 0 failed`、`ruff` 0 errors、`mypy` 修改文件 0 errors、`vite build` `7,937` modules / `0` errors / `8.38s`、`verify_frontend_dejargon.py` `61` files `0` violations / `0` emojis、`APPROVED 95/100`，Sprint U-02 100% 闭环）。 | `[DONE]` |
 
 ---
 

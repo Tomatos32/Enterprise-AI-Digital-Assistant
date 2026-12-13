@@ -22,6 +22,7 @@ from backend.core.departments import (
     TICKET_STATUS_LABELS,
     TICKET_TYPE_REGISTRY,
     build_initial_workflow_logs,
+    compute_ticket_sla_fields,
     default_requires_approval,
     get_department_name,
     get_ticket_type_meta,
@@ -179,10 +180,17 @@ def _serialize_ticket(ticket: Ticket, current_user: Optional[UserPayload] = None
     t_type = normalize_ticket_type(getattr(ticket, "ticket_type", None), department=dept_code)
     type_meta = get_ticket_type_meta(t_type)
     status_upper = str(ticket.status or "OPEN").upper()
+    priority_upper = str(ticket.priority or "P3").upper()
     req_approval_raw = getattr(ticket, "requires_approval", None)
     req_approval = bool(req_approval_raw) if req_approval_raw is not None else default_requires_approval(t_type)
     created_str = _format_dt(ticket.created_at) or datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
     updated_str = _format_dt(getattr(ticket, "updated_at", None)) or created_str
+    sla_fields = compute_ticket_sla_fields(
+        priority=priority_upper,
+        status=status_upper,
+        created_at=getattr(ticket, "created_at", None),
+        started_at=getattr(ticket, "started_at", None),
+    )
 
     return {
         "ticket_id": ticket.ticket_id,
@@ -191,7 +199,7 @@ def _serialize_ticket(ticket: Ticket, current_user: Optional[UserPayload] = None
         "ticket_type": t_type,
         "ticket_type_label": type_meta["label"],
         "requires_approval": req_approval,
-        "priority": str(ticket.priority or "P3").upper(),
+        "priority": priority_upper,
         "department": dept_code,
         "department_name": get_department_name(dept_code),
         "status": status_upper,
@@ -216,6 +224,7 @@ def _serialize_ticket(ticket: Ticket, current_user: Optional[UserPayload] = None
         "closed_at": _format_dt(getattr(ticket, "closed_at", None)),
         "created_at": created_str,
         "updated_at": updated_str,
+        **sla_fields,
     }
 
 

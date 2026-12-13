@@ -1,8 +1,8 @@
 """Canonical 6-Department Registry, Ticket Types, Status Labels & SLA Metadata."""
 
 import json
-from datetime import datetime
-from typing import Any, Dict, List, Optional, Tuple
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional, Tuple, overload
 
 
 CANONICAL_DEPARTMENTS: Dict[str, Dict[str, Any]] = {
@@ -210,6 +210,19 @@ TICKET_SLA_METRICS: Dict[str, Dict[str, str]] = {
 }
 
 
+TICKET_SLA_DURATIONS: Dict[str, Dict[str, int]] = {
+    "P0": {"response": 300, "resolve": 1800},
+    "P1": {"response": 900, "resolve": 7200},
+    "P2": {"response": 3600, "resolve": 28800},
+    "P3": {"response": 14400, "resolve": 86400},
+    "P4": {"response": 28800, "resolve": 172800},
+}
+
+_SLA_COMPLETED_STATUSES = {"RESOLVED", "CLOSED", "REJECTED", "DONE", "COMPLETED"}
+_SLA_RESOLVED_COMPLETION_STATUSES = {"RESOLVED", "CLOSED", "DONE", "COMPLETED"}
+_SLA_RESOLVE_STAGE_STATUSES = {"IN_PROGRESS", "REOPENED"}
+
+
 _DEPARTMENT_TO_DEFAULT_TYPE: Dict[str, str] = {
     "IT": "GENERAL",
     "HR": "HR_SERVICE",
@@ -361,3 +374,92 @@ def build_initial_workflow_logs(
         }
     ]
     return json.dumps(logs, ensure_ascii=False)
+
+
+def get_ticket_sla_durations(priority: Optional[str] = "P3") -> Dict[str, int]:
+    """Returns SLA response and resolve durations in seconds for a priority (fallback P3)."""
+    p_code = str(priority or "P3").strip().upper()
+    if p_code not in TICKET_SLA_DURATIONS:
+        p_code = "P3"
+    return dict(TICKET_SLA_DURATIONS[p_code])
+
+
+def _ensure_utc_datetime(dt: datetime) -> datetime:
+    """Treats naive datetimes as UTC and converts aware datetimes to UTC."""
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+@overload
+def format_utc_iso(dt: datetime) -> str: ...
+
+
+@overload
+def format_utc_iso(dt: None) -> None: ...
+
+
+@overload
+def format_utc_iso(dt: Optional[datetime]) -> Optional[str]: ...
+
+
+def format_utc_iso(dt: Optional[datetime]) -> Optional[str]:
+    """Formats a datetime as UTC ISO-8601 with trailing Z, eliminating local timezone skew."""
+    if dt is None:
+        return None
+    return _ensure_utc_datetime(dt).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def compute_ticket_sla_fields(
+    priority: Optional[str],
+    status: Optional[str],
+    created_at: Optional[datetime],
+    started_at: Optional[datetime] = None,
+    now_utc: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    """Computes standardized UTC Z SLA deadlines, active stage, total seconds, and overdue flag."""
+    now_dt = _ensure_utc_datetime(now_utc) if now_utc is not None else datetime.now(timezone.utc)
+    created_dt = _ensure_utc_datetime(created_at) if created_at is not None else now_dt
+    started_dt = _ensure_utc_datetime(started_at) if started_at is not None else None
+
+    durations = get_ticket_sla_durations(priority)
+    response_seconds = durations["response"]
+    resolve_seconds = durations["resolve"]
+
+    response_deadline_dt = created_dt + timedelta(seconds=response_seconds)
+    resolve_base_dt = started_dt if started_dt is not None else created_dt
+    resolve_deadline_dt = resolve_base_dt + timedelta(seconds=resolve_seconds)
+
+    status_upper = str(status or "OPEN").strip().upper() or "OPEN"
+
+    if status_upper == "CANCELLED":
+        sla_stage = "cancelled"
+        sla_is_overdue = False
+        sla_total_seconds = resolve_seconds if started_dt is not None else response_seconds
+    elif status_upper in _SLA_COMPLETED_STATUSES:
+        sla_stage = "completed"
+        sla_is_overdue = False
+        sla_total_seconds = (
+            resolve_seconds
+            if (started_dt is not None or status_upper in _SLA_RESOLVED_COMPLETION_STATUSES)
+            else response_seconds
+        )
+    elif status_upper in _SLA_RESOLVE_STAGE_STATUSES:
+        sla_stage = "resolve"
+        sla_total_seconds = resolve_seconds
+        sla_is_overdue = now_dt > resolve_deadline_dt
+    else:
+        sla_stage = "response"
+        sla_total_seconds = response_seconds
+        sla_is_overdue = now_dt > response_deadline_dt
+
+    return {
+        "sla_response_deadline": format_utc_iso(response_deadline_dt),
+        "sla_resolve_deadline": format_utc_iso(resolve_deadline_dt),
+        "sla_server_now": format_utc_iso(now_dt),
+        "sla_total_seconds": sla_total_seconds,
+        "sla_response_total_seconds": response_seconds,
+        "sla_resolve_total_seconds": resolve_seconds,
+        "sla_stage": sla_stage,
+        "sla_is_overdue": sla_is_overdue,
+    }

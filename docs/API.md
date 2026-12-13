@@ -1013,13 +1013,27 @@
         "resolved_at": null,
         "closed_at": null,
         "created_at": "2026-12-02 10:00:00",
-        "updated_at": "2026-12-02 10:00:00"
+        "updated_at": "2026-12-02 10:00:00",
+        "sla_response_deadline": "2026-12-02T11:00:00Z",
+        "sla_resolve_deadline": "2026-12-02T18:00:00Z",
+        "sla_server_now": "2026-12-02T10:05:00Z",
+        "sla_total_seconds": 3600,
+        "sla_response_total_seconds": 3600,
+        "sla_resolve_total_seconds": 28800,
+        "sla_stage": "response",
+        "sla_is_overdue": false
       }
     ],
     "departments": [],
     "ticket_types": []
   }
   ```
+
+> **标准 SLA 倒计时基准字段约定 (`Issue-0085`)**：
+> - 上述 8 个 SLA 字段由 `backend/core/departments.py :: compute_ticket_sla_fields()` 统一计算，并在 `GET /api/v1/tickets`、`GET /api/v1/tickets/{ticket_id}`、`POST /api/v1/tickets`、`POST /api/v1/tickets/{ticket_id}/action` 的 `TicketItem` 以及 `MockOAAdapter.create_ticket`（含 WS `ticket_created` 载荷）中保持一致输出（零 ORM 变更）。
+> - **UTC `Z` 时钟对齐**：`sla_response_deadline`、`sla_resolve_deadline` 与 `sla_server_now` 均将数据库 naive UTC 时间戳强制视为 UTC（aware 时间戳归一化至 UTC），统一以 `%Y-%m-%dT%H:%M:%SZ` 输出，消除浏览器 UTC+8 本地解析产生的 8 小时偏移。
+> - **优先级基准秒数 (`TICKET_SLA_DURATIONS`)**：`P0` (`300s / 1800s`)、`P1` (`900s / 7200s`)、`P2` (`3600s / 28800s`)、`P3` (`14400s / 86400s`，未知优先级兜底)、`P4` (`28800s / 172800s`)。
+> - **阶段与超时判定**：`sla_stage` 取值 `response`（响应阶段，如 `PENDING_APPROVAL`/`OPEN`/`APPROVED`）、`resolve`（解决阶段，如 `IN_PROGRESS`/`REOPENED`）、`completed`（终态 `RESOLVED`/`CLOSED`/`REJECTED`）或 `cancelled`（`CANCELLED`）；`sla_total_seconds` 对应当前阶段总秒数，`sla_is_overdue` 标明是否已超过当前阶段截止时间（终态与取消态恒为 `false`）。
 
 #### 2.10.2 获取工单统计看板
 - **接口路径**：`GET /tickets/stats`（完整路径：`GET /api/v1/tickets/stats`）

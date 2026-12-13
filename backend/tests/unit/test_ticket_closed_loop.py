@@ -1,18 +1,28 @@
 """Unit & Integration Tests for 6-Department Closed-Loop Tickets, RBAC & Cognitive Routing."""
 
 import importlib
-import pytest
-from fastapi.testclient import TestClient
-from langchain_core.messages import HumanMessage
+import re
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+import pytest
 from alembic import command
 from alembic.config import Config
+from fastapi.testclient import TestClient
+from langchain_core.messages import HumanMessage
 from sqlalchemy import create_engine, inspect
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 import backend.adapters.mock_impl as mock_impl_module
 import backend.db.session as db_session_module
+from backend.core.departments import (
+    TICKET_SLA_DURATIONS,
+    TICKET_SLA_METRICS,
+    compute_ticket_sla_fields,
+    format_utc_iso,
+    get_ticket_sla_durations,
+)
 from backend.db.session import Base, get_db
 from backend.graph.nodes.router_node import router_node
 from backend.graph.nodes.tool_node import tool_node
@@ -516,3 +526,319 @@ async def test_authenticated_user_id_overrides_spoofed_metadata_applicant_userna
         assert approvals[0].applicant_username == "emp_rd"
     finally:
         db.close()
+
+
+_UTC_ISO_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+
+
+def _parse_utc_z(iso_str: str) -> datetime:
+    assert _UTC_ISO_RE.match(iso_str), f"Expected UTC ISO Z format, got: {iso_str}"
+    return datetime.strptime(iso_str, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize(
+    "priority, expected_response, expected_resolve",
+    [
+        ("P0", 300, 1800),
+        ("P1", 900, 7200),
+        ("P2", 3600, 28800),
+        ("P3", 14400, 86400),
+        ("P4", 28800, 172800),
+        ("p1", 900, 7200),
+        ("UNKNOWN", 14400, 86400),
+        (None, 14400, 86400),
+        ("", 14400, 86400),
+    ],
+)
+def test_sla_durations_and_priority_fallback(
+    priority: str | None,
+    expected_response: int,
+    expected_resolve: int,
+):
+    """Verifies P0-P4 exact SLA second durations and P3 fallback without altering TICKET_SLA_METRICS."""
+    assert set(TICKET_SLA_METRICS.keys()) == {"P0", "P1", "P2", "P3", "P4"}
+    assert set(TICKET_SLA_DURATIONS.keys()) == {"P0", "P1", "P2", "P3", "P4"}
+    durations = get_ticket_sla_durations(priority)
+    assert durations == {"response": expected_response, "resolve": expected_resolve}
+    # Mutating returned dict must not affect module-level registry
+    durations["response"] = -1
+    assert get_ticket_sla_durations(priority)["response"] == expected_response
+
+
+def test_format_utc_iso_naive_and_aware_zero_skew():
+    """Ensures naive datetimes are treated as UTC (zero +8h skew) and aware +08:00 normalizes to UTC Z."""
+    assert format_utc_iso(None) is None
+
+    naive_utc = datetime(2026, 12, 13, 8, 0, 0)
+    assert format_utc_iso(naive_utc) == "2026-12-13T08:00:00Z"
+
+    tz_plus_8 = timezone(timedelta(hours=8))
+    aware_beijing = datetime(2026, 12, 13, 16, 0, 0, tzinfo=tz_plus_8)
+    assert format_utc_iso(aware_beijing) == "2026-12-13T08:00:00Z"
+
+
+@pytest.mark.parametrize(
+    "status",
+    ["PENDING_APPROVAL", "OPEN", "APPROVED", "SUBMITTED", "ASSIGNED", "PENDING_CONFIRM"],
+)
+def test_compute_ticket_sla_fields_response_stage_and_overdue_boundary(status: str):
+    """Covers response-stage statuses and exact deadline vs +1s overdue boundary."""
+    created_naive_utc = datetime(2026, 12, 13, 8, 0, 0)
+    at_deadline = datetime(2026, 12, 13, 12, 0, 0)
+    past_deadline = datetime(2026, 12, 13, 12, 0, 1)
+
+    on_time = compute_ticket_sla_fields(
+        priority="P3",
+        status=status,
+        created_at=created_naive_utc,
+        started_at=None,
+        now_utc=at_deadline,
+    )
+    assert on_time == {
+        "sla_response_deadline": "2026-12-13T12:00:00Z",
+        "sla_resolve_deadline": "2026-12-14T08:00:00Z",
+        "sla_server_now": "2026-12-13T12:00:00Z",
+        "sla_total_seconds": 14400,
+        "sla_response_total_seconds": 14400,
+        "sla_resolve_total_seconds": 86400,
+        "sla_stage": "response",
+        "sla_is_overdue": False,
+    }
+
+    overdue = compute_ticket_sla_fields(
+        priority="P3",
+        status=status,
+        created_at=created_naive_utc,
+        started_at=None,
+        now_utc=past_deadline,
+    )
+    assert overdue["sla_stage"] == "response"
+    assert overdue["sla_is_overdue"] is True
+
+
+@pytest.mark.parametrize("status", ["IN_PROGRESS", "REOPENED"])
+def test_compute_ticket_sla_fields_resolve_stage_uses_started_at(status: str):
+    """Covers resolve-stage statuses using started_at baseline and overdue boundaries."""
+    created_naive_utc = datetime(2026, 12, 13, 8, 0, 0)
+    tz_plus_8 = timezone(timedelta(hours=8))
+    # 16:30+08:00 == 08:30Z; P0 resolve = 1800s -> 09:00:00Z
+    started_beijing = datetime(2026, 12, 13, 16, 30, 0, tzinfo=tz_plus_8)
+
+    at_deadline = compute_ticket_sla_fields(
+        priority="P0",
+        status=status,
+        created_at=created_naive_utc,
+        started_at=started_beijing,
+        now_utc=datetime(2026, 12, 13, 9, 0, 0, tzinfo=timezone.utc),
+    )
+    assert at_deadline == {
+        "sla_response_deadline": "2026-12-13T08:05:00Z",
+        "sla_resolve_deadline": "2026-12-13T09:00:00Z",
+        "sla_server_now": "2026-12-13T09:00:00Z",
+        "sla_total_seconds": 1800,
+        "sla_response_total_seconds": 300,
+        "sla_resolve_total_seconds": 1800,
+        "sla_stage": "resolve",
+        "sla_is_overdue": False,
+    }
+
+    overdue = compute_ticket_sla_fields(
+        priority="P0",
+        status=status,
+        created_at=created_naive_utc,
+        started_at=started_beijing,
+        now_utc=datetime(2026, 12, 13, 9, 0, 1, tzinfo=timezone.utc),
+    )
+    assert overdue["sla_stage"] == "resolve"
+    assert overdue["sla_is_overdue"] is True
+
+    fallback_created = compute_ticket_sla_fields(
+        priority="P0",
+        status=status,
+        created_at=created_naive_utc,
+        started_at=None,
+        now_utc=datetime(2026, 12, 13, 8, 30, 1),
+    )
+    assert fallback_created["sla_resolve_deadline"] == "2026-12-13T08:30:00Z"
+    assert fallback_created["sla_is_overdue"] is True
+
+
+def test_compute_ticket_sla_fields_completed_and_cancelled_stages():
+    """Covers terminal completed/rejected/cancelled stages with sla_is_overdue always False."""
+    created = datetime(2026, 12, 13, 8, 0, 0)
+    started = datetime(2026, 12, 13, 8, 10, 0)
+    far_future = datetime(2026, 12, 20, 0, 0, 0)
+
+    rejected_unstarted = compute_ticket_sla_fields("P1", "REJECTED", created, None, now_utc=far_future)
+    assert rejected_unstarted["sla_stage"] == "completed"
+    assert rejected_unstarted["sla_is_overdue"] is False
+    assert rejected_unstarted["sla_total_seconds"] == 900
+
+    rejected_started = compute_ticket_sla_fields("P1", "REJECTED", created, started, now_utc=far_future)
+    assert rejected_started["sla_stage"] == "completed"
+    assert rejected_started["sla_is_overdue"] is False
+    assert rejected_started["sla_total_seconds"] == 7200
+
+    for st in ("RESOLVED", "CLOSED", "DONE", "COMPLETED"):
+        done_no_start = compute_ticket_sla_fields("P2", st, created, None, now_utc=far_future)
+        assert done_no_start["sla_stage"] == "completed"
+        assert done_no_start["sla_is_overdue"] is False
+        assert done_no_start["sla_total_seconds"] == 28800
+
+    cancelled_unstarted = compute_ticket_sla_fields("P4", "CANCELLED", created, None, now_utc=far_future)
+    assert cancelled_unstarted["sla_stage"] == "cancelled"
+    assert cancelled_unstarted["sla_is_overdue"] is False
+    assert cancelled_unstarted["sla_total_seconds"] == 28800
+
+    cancelled_started = compute_ticket_sla_fields("P4", "CANCELLED", created, started, now_utc=far_future)
+    assert cancelled_started["sla_stage"] == "cancelled"
+    assert cancelled_started["sla_is_overdue"] is False
+    assert cancelled_started["sla_total_seconds"] == 172800
+
+
+def test_ticket_api_and_mock_adapter_expose_sla_utc_contract(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """End-to-end API & MockOAAdapter SLA contract verification across create/list/detail/action."""
+    emp_headers = _auth_header(client, "employee")
+    mgr_it_headers = _auth_header(client, "mgr_it")
+
+    # 1. Create P0 REPAIR ticket (requires_approval=False -> OPEN)
+    create_resp = client.post(
+        "/api/v1/tickets",
+        json={
+            "title": "核心网关异常中断",
+            "description": "办公区外网出口丢包严重",
+            "department": "IT",
+            "ticket_type": "REPAIR",
+            "priority": "P0",
+        },
+        headers=emp_headers,
+    )
+    assert create_resp.status_code == 200
+    t_data = create_resp.json()["data"]
+    ticket_id = t_data["ticket_id"]
+
+    assert t_data["sla_stage"] == "response"
+    assert t_data["sla_total_seconds"] == 300
+    assert t_data["sla_response_total_seconds"] == 300
+    assert t_data["sla_resolve_total_seconds"] == 1800
+    assert t_data["sla_is_overdue"] is False
+    resp_dl = _parse_utc_z(t_data["sla_response_deadline"])
+    res_dl = _parse_utc_z(t_data["sla_resolve_deadline"])
+    _parse_utc_z(t_data["sla_server_now"])
+    assert (res_dl - resp_dl).total_seconds() == 1500
+
+    # 2. Force known naive UTC created_at in DB and verify GET list/detail have zero +8h skew
+    fixed_created = datetime(2026, 12, 13, 8, 0, 0)
+    db = TestingSessionLocal()
+    try:
+        db_ticket = db.query(Ticket).filter(Ticket.ticket_id == ticket_id).first()
+        assert db_ticket is not None
+        db_ticket.created_at = fixed_created
+        db.commit()
+    finally:
+        db.close()
+
+    detail_resp = client.get(f"/api/v1/tickets/{ticket_id}", headers=emp_headers)
+    assert detail_resp.status_code == 200
+    detail_data = detail_resp.json()["data"]
+    assert detail_data["created_at"] == "2026-12-13 08:00:00"
+    assert detail_data["sla_response_deadline"] == "2026-12-13T08:05:00Z"
+    assert detail_data["sla_resolve_deadline"] == "2026-12-13T08:30:00Z"
+    assert detail_data["sla_stage"] == "response"
+
+    list_resp = client.get("/api/v1/tickets", headers=emp_headers)
+    assert list_resp.status_code == 200
+    assert list_resp.json()["data"][0]["sla_response_deadline"] == "2026-12-13T08:05:00Z"
+
+    # 3. Transition start -> resolve -> close -> verify stage progression
+    start_resp = client.post(
+        f"/api/v1/tickets/{ticket_id}/action",
+        json={"action": "start", "comment": "紧急排查中"},
+        headers=mgr_it_headers,
+    )
+    assert start_resp.status_code == 200
+    started_data = start_resp.json()["data"]
+    assert started_data["sla_stage"] == "resolve"
+    assert started_data["sla_total_seconds"] == 1800
+    started_at_utc = datetime.strptime(started_data["started_at"], "%Y-%m-%d %H:%M:%S").replace(
+        tzinfo=timezone.utc
+    )
+    assert _parse_utc_z(started_data["sla_resolve_deadline"]) == started_at_utc + timedelta(seconds=1800)
+
+    resolve_resp = client.post(
+        f"/api/v1/tickets/{ticket_id}/action",
+        json={"action": "resolve", "comment": "链路已恢复"},
+        headers=mgr_it_headers,
+    )
+    assert resolve_resp.status_code == 200
+    assert resolve_resp.json()["data"]["sla_stage"] == "completed"
+    assert resolve_resp.json()["data"]["sla_is_overdue"] is False
+
+    # 4. Cancelled ticket check
+    cancel_create = client.post(
+        "/api/v1/tickets",
+        json={
+            "title": "待取消工单",
+            "description": "重复提单需取消",
+            "department": "IT",
+            "ticket_type": "REPAIR",
+            "priority": "P2",
+        },
+        headers=emp_headers,
+    ).json()["data"]
+    cancel_resp = client.post(
+        f"/api/v1/tickets/{cancel_create['ticket_id']}/action",
+        json={"action": "cancel", "comment": "用户取消"},
+        headers=emp_headers,
+    )
+    assert cancel_resp.status_code == 200
+    assert cancel_resp.json()["data"]["sla_stage"] == "cancelled"
+    assert cancel_resp.json()["data"]["sla_is_overdue"] is False
+    assert cancel_resp.json()["data"]["sla_total_seconds"] == 3600
+
+    # 5. MockOAAdapter.create_ticket DB & fallback paths preserve existing keys and emit SLA contract
+    adapter = mock_impl_module.MockOAAdapter()
+    adapter_res = adapter.create_ticket(
+        title="适配器直建工单",
+        description="验证WS/确认链路SLA字段",
+        priority="P1",
+        department="IT",
+        ticket_type="REPAIR",
+        applicant_username="employee",
+    )
+    assert adapter_res["status"] == "SUCCESS"
+    assert adapter_res["ticket_status"] == "OPEN"
+    assert adapter_res["response_sla"] == "< 15 分钟"
+    assert adapter_res["sla_stage"] == "response"
+    assert adapter_res["sla_total_seconds"] == 900
+    assert adapter_res["sla_response_total_seconds"] == 900
+    assert adapter_res["sla_resolve_total_seconds"] == 7200
+    assert adapter_res["sla_is_overdue"] is False
+    _parse_utc_z(adapter_res["sla_response_deadline"])
+    _parse_utc_z(adapter_res["sla_resolve_deadline"])
+    _parse_utc_z(adapter_res["sla_server_now"])
+
+    # Fallback path when DB session raises
+    def _boom_session():
+        raise RuntimeError("simulated db outage")
+
+    monkeypatch.setattr(mock_impl_module, "SessionLocal", _boom_session)
+    fallback_res = adapter.create_ticket(
+        title="降级路径工单",
+        description="DB异常时降级返回",
+        priority="P4",
+        department="IT",
+        ticket_type="REPAIR",
+    )
+    assert fallback_res["status"] == "SUCCESS"
+    assert fallback_res["ticket_status"] == "OPEN"
+    assert fallback_res["sla_stage"] == "response"
+    assert fallback_res["sla_total_seconds"] == 28800
+    assert fallback_res["sla_response_total_seconds"] == 28800
+    assert fallback_res["sla_resolve_total_seconds"] == 172800
+    _parse_utc_z(fallback_res["sla_response_deadline"])
+    _parse_utc_z(fallback_res["sla_resolve_deadline"])
+    _parse_utc_z(fallback_res["sla_server_now"])

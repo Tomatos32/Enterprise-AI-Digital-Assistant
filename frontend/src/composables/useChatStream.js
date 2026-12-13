@@ -91,6 +91,16 @@ export function useChatStream(clientId = 'vue3_client_stream') {
   };
 
   const handleTicketCreatedEvent = (event) => {
+    const incomingTickets = Array.isArray(event.tickets) ? event.tickets : [];
+    if (incomingTickets.length > 0) {
+      try {
+        const ticketStore = useTicketStore();
+        ticketStore.ingestTicketEvents(incomingTickets, { source: 'ws', notify: true });
+      } catch (e) {
+        console.warn('[ChatStream] Ingest ticket_created event failed:', e);
+      }
+    }
+
     if (isForeignSessionEvent(event)) return;
     const evTid = String(event.thread_id || '').trim();
     const evSid = String(event.session_id || '').trim();
@@ -105,7 +115,6 @@ export function useChatStream(clientId = 'vue3_client_stream') {
     if (!targetMsg || !targetMsg.ticketDraftData) return;
     if (targetMsg.ticketDraftData.status === 'CANCELLED') return;
 
-    const incomingTickets = Array.isArray(event.tickets) ? event.tickets : [];
     targetMsg.ticketDraftData.status = 'CONFIRMED';
     if (!targetMsg.ticketDraftData.action) {
       targetMsg.ticketDraftData.action = 'confirm';
@@ -127,16 +136,7 @@ export function useChatStream(clientId = 'vue3_client_stream') {
       }
     }
     targetMsg.ticketConfirmError = '';
-
-    if (!targetMsg.ticketDraftData._statsRefreshed) {
-      targetMsg.ticketDraftData._statsRefreshed = true;
-      try {
-        const ticketStore = useTicketStore();
-        ticketStore.fetchStats('auto');
-      } catch (e) {
-        console.warn('[ChatStream] Sync to ticketStore failed:', e);
-      }
-    }
+    targetMsg.ticketDraftData._statsRefreshed = true;
     syncDraftMessageToStore(targetMsg);
   };
 
@@ -665,14 +665,15 @@ export function useChatStream(clientId = 'vue3_client_stream') {
       msg.ticketDraftData.submittedAt =
         msg.ticketDraftData.submittedAt || new Date().toLocaleTimeString('zh-CN');
 
+      let confirmedTickets = [];
       if (!isCancel) {
         if (finalAction === 'edit' && Array.isArray(payload.drafts) && payload.drafts.length > 0) {
           msg.ticketDraftData.drafts = payload.drafts.map((d) => ({ ...d }));
         }
-        const incomingTickets = Array.isArray(data.tickets) ? data.tickets : [];
+        confirmedTickets = Array.isArray(data.tickets) ? data.tickets : [];
         msg.ticketDraftData.createdTickets = mergeCreatedTickets(
           msg.ticketDraftData.createdTickets,
-          incomingTickets
+          confirmedTickets
         );
       } else {
         msg.ticketDraftData.createdTickets = [];
@@ -691,7 +692,11 @@ export function useChatStream(clientId = 'vue3_client_stream') {
         msg.ticketDraftData._statsRefreshed = true;
         try {
           const ticketStore = useTicketStore();
-          ticketStore.fetchStats('auto');
+          if (confirmedTickets.length > 0) {
+            ticketStore.ingestTicketEvents(confirmedTickets, { source: 'confirm', notify: true });
+          } else {
+            ticketStore.fetchStats('auto');
+          }
         } catch (e) {
           console.warn('[ChatStream] Sync to ticketStore failed:', e);
         }

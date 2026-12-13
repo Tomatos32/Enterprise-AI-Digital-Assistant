@@ -272,7 +272,13 @@
           <article
             v-for="ticket in ticketStore.tickets"
             :key="ticket.ticket_id"
-            class="rounded-xl bg-bg-card border border-border-card p-4 sm:p-5 space-y-4 transition-colors duration-150"
+            :id="`ticket-card-${ticket.ticket_id}`"
+            class="rounded-xl bg-bg-card border p-4 sm:p-5 space-y-4 transition-all duration-200"
+            :class="
+              highlightedTicketId === ticket.ticket_id
+                ? 'border-border-focus ring-1 ring-border-focus bg-bg-surface/40'
+                : 'border-border-card'
+            "
           >
             <!-- Top Row: ID, Badges & Status -->
             <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
@@ -348,40 +354,159 @@
               </div>
             </div>
 
-            <!-- 4-Stage Closed-Loop Progress Indicator -->
-            <div class="p-3 rounded-lg bg-bg-surface border border-border-subtle">
-              <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                <div
-                  v-for="(stage, idx) in getWorkflowStages(ticket)"
-                  :key="stage.key"
-                  class="flex items-start gap-2 min-w-0"
-                >
-                  <div
-                    class="w-5 h-5 rounded-full border flex items-center justify-center shrink-0 mt-0.5 text-[10px] font-mono"
-                    :class="getStageIconClass(stage.state)"
-                  >
-                    <Check v-if="stage.state === 'done'" class="w-3 h-3" />
-                    <X v-else-if="stage.state === 'rejected'" class="w-3 h-3" />
-                    <Ban v-else-if="stage.state === 'cancelled'" class="w-3 h-3" />
-                    <Clock v-else-if="stage.state === 'active'" class="w-3 h-3" />
-                    <span v-else>{{ idx + 1 }}</span>
-                  </div>
-                  <div class="min-w-0">
-                    <div
-                      class="text-[11px] font-medium truncate"
-                      :class="
-                        stage.state === 'pending' || stage.state === 'skipped'
-                          ? 'text-text-muted'
-                          : 'text-text-main'
-                      "
+            <!-- SLA Real-Time Countdown & CometDial Progress -->
+            <template v-for="sla in [getTicketSlaView(ticket)]" :key="`sla-${ticket.ticket_id}`">
+              <div
+                v-if="!sla.isTerminal"
+                class="p-3 rounded-lg bg-bg-surface border flex items-center justify-between gap-4 flex-wrap"
+                :class="sla.boxClass"
+              >
+                <div class="min-w-0 space-y-1">
+                  <div class="flex items-center gap-2 flex-wrap">
+                    <span
+                      class="inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[11px] font-medium"
+                      :class="sla.toneClass"
                     >
-                      {{ stage.label }}
+                      <Clock class="w-3 h-3" />
+                      <span>{{ sla.stageLabel }}</span>
+                    </span>
+                    <span class="text-[11px] font-medium" :class="sla.isOverdue ? 'text-status-danger' : 'text-text-secondary'">
+                      {{ sla.stateTag }} · 目标 {{ sla.targetSla }}
+                    </span>
+                  </div>
+                  <div class="flex items-center gap-2">
+                    <span class="text-[11px] text-text-muted">
+                      {{ sla.isOverdue ? '已超时时长' : '当前阶段剩余' }}
+                    </span>
+                    <div
+                      class="inline-flex items-center font-mono tabular-nums"
+                      :class="sla.isOverdue ? 'text-status-danger' : 'text-text-main'"
+                      :aria-label="`${sla.stageLabel} ${sla.isOverdue ? '已超时' : '剩余'} ${sla.formatted}`"
+                    >
+                      <span v-if="sla.isOverdue" class="text-sm font-semibold mr-0.5">+</span>
+                      <Counter
+                        :value="sla.hours"
+                        :min-digits="2"
+                        :intro="false"
+                        :duration="0.35"
+                        :motion-blur="false"
+                        :font-size="18"
+                        font-weight="600"
+                      />
+                      <span class="text-sm font-semibold opacity-60 px-0.5">:</span>
+                      <Counter
+                        :value="sla.minutes"
+                        :min-digits="2"
+                        :intro="false"
+                        :duration="0.35"
+                        :motion-blur="false"
+                        :font-size="18"
+                        font-weight="600"
+                      />
+                      <span class="text-sm font-semibold opacity-60 px-0.5">:</span>
+                      <Counter
+                        :value="sla.seconds"
+                        :min-digits="2"
+                        :intro="false"
+                        :duration="0.35"
+                        :motion-blur="false"
+                        :font-size="18"
+                        font-weight="600"
+                      />
                     </div>
-                    <div class="text-[10px] text-text-muted truncate">{{ stage.subLabel }}</div>
                   </div>
                 </div>
+
+                <div class="flex items-center gap-2.5 shrink-0">
+                  <CometDial
+                    :value="sla.percent"
+                    :min="0"
+                    :max="100"
+                    :step="1"
+                    unit="%"
+                    :label="sla.stageLabel"
+                    :readonly="true"
+                    :size="68"
+                    :thickness="6"
+                    :sweep="300"
+                    :comet-width="4"
+                    :comet-reach="90"
+                    :tap-bounce="0"
+                    theme="auto"
+                    :accent="sla.accent"
+                    :ink="sla.ink"
+                  />
+                </div>
               </div>
-            </div>
+
+              <div
+                v-else
+                class="px-3 py-2 rounded-lg bg-bg-surface border border-border-subtle flex items-center justify-between gap-2 flex-wrap text-xs"
+              >
+                <div class="flex items-center gap-2 min-w-0">
+                  <component
+                    :is="sla.icon"
+                    class="w-3.5 h-3.5 shrink-0"
+                    :class="sla.iconClass"
+                  />
+                  <span class="font-medium text-text-main shrink-0">{{ sla.badgeLabel }}</span>
+                  <span class="text-[11px] text-text-muted truncate">{{ sla.summaryText }}</span>
+                </div>
+                <span class="text-[11px] text-text-muted shrink-0">SLA 计时已收起</span>
+              </div>
+            </template>
+
+            <!-- Closed-Loop Workflow Stepper (@vue-bits/Stepper) -->
+            <template v-for="stepperInfo in [getTicketStepperState(ticket)]" :key="`stepper-wrap-${ticket.ticket_id}`">
+              <div class="p-3 rounded-lg bg-bg-surface border border-border-subtle">
+                <Stepper
+                  :key="`stepper-${ticket.ticket_id}-${ticket.requires_approval ? '5' : '4'}`"
+                  :step="stepperInfo.step"
+                  :disable-step-indicators="true"
+                  :show-footer="false"
+                  :frame="false"
+                  transition="none"
+                  theme="auto"
+                  :accent-color="stepperInfo.accentColor"
+                >
+                  <Step
+                    v-for="st in stepperInfo.steps"
+                    :key="st.key"
+                    :title="st.title"
+                    :description="st.detail"
+                    :icon="st.icon"
+                  >
+                    <div class="pt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div class="flex items-center gap-2 min-w-0">
+                        <span
+                          v-if="stepperInfo.branchBadge"
+                          class="inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[11px] font-medium shrink-0"
+                          :class="stepperInfo.branchBadge.cls"
+                        >
+                          <component :is="stepperInfo.branchBadge.icon" class="w-3 h-3" />
+                          <span>{{ stepperInfo.branchBadge.label }}</span>
+                        </span>
+                        <span class="text-text-secondary truncate">{{ st.detail }}</span>
+                      </div>
+                      <span v-if="!ticket.requires_approval" class="text-[11px] text-text-muted shrink-0">
+                        免审批直达受理
+                      </span>
+                    </div>
+                  </Step>
+                  <template #completed>
+                    <div class="pt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span class="inline-flex items-center gap-1.5 font-medium text-status-success">
+                        <CheckCircle2 class="w-3.5 h-3.5" />
+                        <span>全流程已验收闭环归档</span>
+                      </span>
+                      <span class="text-[11px] text-text-muted">
+                        {{ ticket.closed_at ? `闭环时间：${ticket.closed_at}` : '已完成归档' }}
+                      </span>
+                    </div>
+                  </template>
+                </Stepper>
+              </div>
+            </template>
 
             <!-- Metadata Attribution Row -->
             <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-text-muted pt-1">
@@ -791,7 +916,8 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, onMounted, onUnmounted } from 'vue';
+import { ref, computed, watch, onMounted, onUnmounted, nextTick, h } from 'vue';
+import { useRoute } from 'vue-router';
 import {
   Ticket,
   Plus,
@@ -818,6 +944,9 @@ import {
 } from 'lucide-vue-next';
 import { useAuthStore } from '../stores/authStore';
 import { useTicketStore } from '../stores/ticketStore';
+import Counter from '../components/ui/Counter.vue';
+import CometDial from '../components/ui/CometDial.vue';
+import Stepper, { Step } from '../components/ui/Stepper.vue';
 
 const STATUS_OPTIONS = [
   { value: 'PENDING_APPROVAL', label: '待部门审核' },
@@ -853,6 +982,7 @@ const PRIORITY_OPTIONS = [
 
 const authStore = useAuthStore();
 const ticketStore = useTicketStore();
+const route = useRoute();
 
 const activeTab = ref('mine');
 const selectedDepartment = ref('ALL');
@@ -862,6 +992,17 @@ const searchQuery = ref('');
 const feedbackMessage = ref('');
 const expandedLogs = ref({});
 const actionPrompt = ref(null);
+const highlightedTicketId = ref('');
+const nowMs = ref(Date.now());
+const alignedNowMs = computed(() => nowMs.value + (ticketStore.serverClockOffsetMs || 0));
+
+const SLA_FALLBACK_SECONDS = {
+  P0: { response: 300, resolve: 1800 },
+  P1: { response: 900, resolve: 7200 },
+  P2: { response: 3600, resolve: 28800 },
+  P3: { response: 14400, resolve: 86400 },
+  P4: { response: 28800, resolve: 172800 },
+};
 
 const showCreateModal = ref(false);
 const createFormError = ref('');
@@ -874,6 +1015,8 @@ const createForm = ref({
 });
 
 let searchDebounceTimer = null;
+let slaTimer = null;
+let highlightTimer = null;
 
 const roleTabs = computed(() => {
   if (authStore.currentRole === 'admin') {
@@ -948,101 +1091,276 @@ const getPriorityClass = (priority) => {
   return 'bg-bg-surface border-border-subtle text-text-muted';
 };
 
-const getWorkflowStages = (ticket) => {
-  const status = ticket.status;
-  const requiresApproval = Boolean(ticket.requires_approval);
-
-  // Stage 2: 部门审核
-  let stage2State = 'pending';
-  let stage2Sub = '等待核准';
-  if (!requiresApproval) {
-    stage2State = 'skipped';
-    stage2Sub = '免审直办';
-  } else if (status === 'PENDING_APPROVAL') {
-    stage2State = 'active';
-    stage2Sub = '主管审核中';
-  } else if (status === 'REJECTED') {
-    stage2State = 'rejected';
-    stage2Sub = '审核已驳回';
-  } else if (status === 'CANCELLED' && !ticket.approved_at) {
-    stage2State = 'cancelled';
-    stage2Sub = '审批前撤回';
-  } else {
-    stage2State = 'done';
-    stage2Sub = ticket.reviewer_name ? `${ticket.reviewer_name} 已核准` : '审核已通过';
+const parseUtcMs = (raw) => {
+  if (!raw) return Number.NaN;
+  const str = String(raw).trim();
+  if (!str) return Number.NaN;
+  if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(str)) {
+    return Date.parse(`${str.replace(' ', 'T')}Z`);
   }
-
-  // Stage 3: 执行处理
-  let stage3State = 'pending';
-  let stage3Sub = '待部门接单';
-  if (status === 'REJECTED') {
-    stage3State = 'rejected';
-    stage3Sub = '流程已终止';
-  } else if (status === 'CANCELLED') {
-    stage3State = 'cancelled';
-    stage3Sub = '工单已撤回';
-  } else if (status === 'OPEN' || status === 'APPROVED') {
-    stage3State = 'active';
-    stage3Sub = '待开始处理';
-  } else if (status === 'IN_PROGRESS' || status === 'REOPENED') {
-    stage3State = 'active';
-    stage3Sub = status === 'REOPENED' ? '退回重办中' : '执行处理中';
-  } else if (status === 'RESOLVED' || status === 'CLOSED') {
-    stage3State = 'done';
-    stage3Sub = ticket.assignee_name ? `${ticket.assignee_name} 已办结` : '处理已完成';
-  }
-
-  // Stage 4: 闭环归档
-  let stage4State = 'pending';
-  let stage4Sub = '待验收归档';
-  if (status === 'RESOLVED') {
-    stage4State = 'active';
-    stage4Sub = '待发起人验收';
-  } else if (status === 'CLOSED') {
-    stage4State = 'done';
-    stage4Sub = '已确认闭环';
-  } else if (status === 'REJECTED') {
-    stage4State = 'rejected';
-    stage4Sub = '已驳回终止';
-  } else if (status === 'CANCELLED') {
-    stage4State = 'cancelled';
-    stage4Sub = '已撤回取消';
-  }
-
-  return [
-    {
-      key: 'submitted',
-      label: '已提交',
-      subLabel: ticket.created_at ? ticket.created_at.slice(0, 16) : '已受理建单',
-      state: 'done',
-    },
-    {
-      key: 'approval',
-      label: '部门审核',
-      subLabel: stage2Sub,
-      state: stage2State,
-    },
-    {
-      key: 'execution',
-      label: '执行处理',
-      subLabel: stage3Sub,
-      state: stage3State,
-    },
-    {
-      key: 'closed',
-      label: '闭环归档',
-      subLabel: stage4Sub,
-      state: stage4State,
-    },
-  ];
+  return Date.parse(str);
 };
 
-const getStageIconClass = (state) => {
-  if (state === 'done') return 'bg-action-primary border-action-primary text-action-primary-fg';
-  if (state === 'active') return 'bg-bg-card border-border-focus text-text-main';
-  if (state === 'rejected') return 'bg-bg-card border-status-danger text-status-danger';
-  if (state === 'cancelled') return 'bg-bg-card border-border-strong text-text-muted';
-  return 'bg-bg-card border-border-subtle text-text-muted';
+const pad2 = (n) => String(Math.max(0, Math.floor(n))).padStart(2, '0');
+
+const getTicketSlaView = (ticket) => {
+  const statusUpper = String(ticket?.status || 'OPEN').trim().toUpperCase();
+  let stage = String(ticket?.sla_stage || '').trim().toLowerCase();
+  if (!['response', 'resolve', 'completed', 'cancelled'].includes(stage)) {
+    if (statusUpper === 'CANCELLED') stage = 'cancelled';
+    else if (['RESOLVED', 'CLOSED', 'REJECTED', 'DONE', 'COMPLETED'].includes(statusUpper)) stage = 'completed';
+    else if (['IN_PROGRESS', 'REOPENED'].includes(statusUpper)) stage = 'resolve';
+    else stage = 'response';
+  }
+
+  if (stage === 'cancelled' || statusUpper === 'CANCELLED') {
+    return {
+      isTerminal: true,
+      stage: 'cancelled',
+      icon: Ban,
+      iconClass: 'text-text-muted',
+      badgeLabel: '已撤回取消',
+      summaryText: '工单已由申请人撤回，SLA 计时已终止',
+    };
+  }
+
+  if (stage === 'completed' || ['RESOLVED', 'CLOSED', 'REJECTED', 'DONE', 'COMPLETED'].includes(statusUpper)) {
+    if (statusUpper === 'REJECTED') {
+      return {
+        isTerminal: true,
+        stage: 'completed',
+        icon: XCircle,
+        iconClass: 'text-status-danger',
+        badgeLabel: '审核已驳回',
+        summaryText: ticket?.review_comment ? `驳回原因：${ticket.review_comment}` : '审批未通过，工单流程已终止',
+      };
+    }
+    if (statusUpper === 'RESOLVED' || statusUpper === 'PENDING_CONFIRM') {
+      return {
+        isTerminal: true,
+        stage: 'completed',
+        icon: CheckCircle2,
+        iconClass: 'text-status-success',
+        badgeLabel: '已办结待验收',
+        summaryText: `处理阶段已完结（目标响应 ${ticket?.response_sla || '< 4 小时'} · 解决 ${ticket?.resolution_sla || '< 24 小时'}）`,
+      };
+    }
+    return {
+      isTerminal: true,
+      stage: 'completed',
+      icon: CheckCircle2,
+      iconClass: 'text-status-success',
+      badgeLabel: '已闭环归档',
+      summaryText: `SLA 已达标归档（响应 ${ticket?.response_sla || '< 4 小时'} · 解决 ${ticket?.resolution_sla || '< 24 小时'}）`,
+    };
+  }
+
+  const priority = String(ticket?.priority || 'P3').trim().toUpperCase();
+  const fallbackDur = SLA_FALLBACK_SECONDS[priority] || SLA_FALLBACK_SECONDS.P3;
+  const totalSec = Math.max(
+    1,
+    Number(
+      stage === 'resolve'
+        ? ticket?.sla_resolve_total_seconds || ticket?.sla_total_seconds || fallbackDur.resolve
+        : ticket?.sla_response_total_seconds || ticket?.sla_total_seconds || fallbackDur.response
+    )
+  );
+  const rawDeadline = stage === 'resolve' ? ticket?.sla_resolve_deadline : ticket?.sla_response_deadline;
+  let deadlineMs = parseUtcMs(rawDeadline);
+  if (!Number.isFinite(deadlineMs)) {
+    const baseMs = parseUtcMs(stage === 'resolve' ? ticket?.started_at || ticket?.created_at : ticket?.created_at);
+    deadlineMs = (Number.isFinite(baseMs) ? baseMs : alignedNowMs.value) + totalSec * 1000;
+  }
+
+  const diffSec = Math.floor((deadlineMs - alignedNowMs.value) / 1000);
+  const isOverdue = diffSec <= 0;
+  const absSec = Math.abs(diffSec);
+  const hours = Math.floor(absSec / 3600);
+  const minutes = Math.floor((absSec % 3600) / 60);
+  const seconds = absSec % 60;
+  const percent = isOverdue ? 0 : Math.max(0, Math.min(100, Math.round((diffSec / totalSec) * 100)));
+  const formatted = `${pad2(hours)}:${pad2(minutes)}:${pad2(seconds)}`;
+  const targetSla =
+    stage === 'resolve' ? ticket?.resolution_sla || '< 24 小时' : ticket?.response_sla || '< 4 小时';
+
+  if (isOverdue) {
+    return {
+      isTerminal: false,
+      stage,
+      isOverdue: true,
+      hours,
+      minutes,
+      seconds,
+      percent: 0,
+      formatted,
+      targetSla,
+      stageLabel: stage === 'resolve' ? '解决阶段已超时' : '响应阶段已超时',
+      stateTag: '已超时',
+      accent: 'var(--status-danger)',
+      ink: 'var(--status-danger)',
+      toneClass: 'bg-bg-card border-status-danger/45 text-status-danger',
+      boxClass: 'border-status-danger/45',
+    };
+  }
+
+  if (stage === 'resolve') {
+    const nearDeadline = percent <= 20;
+    return {
+      isTerminal: false,
+      stage,
+      isOverdue: false,
+      hours,
+      minutes,
+      seconds,
+      percent,
+      formatted,
+      targetSla,
+      stageLabel: '解决阶段 SLA',
+      stateTag: nearDeadline ? '临近超时' : '处理中',
+      accent: nearDeadline ? 'var(--status-approval)' : 'var(--status-success)',
+      ink: 'var(--text-main)',
+      toneClass: nearDeadline
+        ? 'bg-bg-card border-status-approval/45 text-status-approval'
+        : 'bg-bg-card border-status-success/40 text-status-success',
+      boxClass: 'border-border-subtle',
+    };
+  }
+
+  const nearResponse = percent <= 20;
+  return {
+    isTerminal: false,
+    stage: 'response',
+    isOverdue: false,
+    hours,
+    minutes,
+    seconds,
+    percent,
+    formatted,
+    targetSla,
+    stageLabel: '响应阶段 SLA',
+    stateTag: nearResponse ? '临近超时' : '待响应',
+    accent: nearResponse ? 'var(--status-danger)' : 'var(--status-approval)',
+    ink: 'var(--text-main)',
+    toneClass: nearResponse
+      ? 'bg-bg-card border-status-danger/45 text-status-danger'
+      : 'bg-bg-card border-status-approval/45 text-status-approval',
+    boxClass: 'border-border-subtle',
+  };
+};
+
+const getTicketStepperState = (ticket) => {
+  const s = String(ticket?.status || 'OPEN').trim().toUpperCase();
+  const requiresApproval = Boolean(ticket?.requires_approval);
+  const createdHint = ticket?.created_at ? `提交于 ${String(ticket.created_at).slice(0, 16)}` : '已受理建单';
+  const reviewerHint = ticket?.reviewer_name ? `${ticket.reviewer_name} 已核准` : '主管已核准';
+  const assigneeLabel = ticket?.assignee_name || ticket?.assignee_username || '部门专员';
+
+  let branchBadge = null;
+  let accentColor = undefined;
+  let activeIcon = undefined;
+
+  if (s === 'REOPENED') {
+    branchBadge = {
+      icon: RotateCcw,
+      label: '退回重办',
+      cls: 'bg-bg-card border-status-danger/45 text-status-danger',
+    };
+    activeIcon = h(RotateCcw, { size: 12, strokeWidth: 2.2 });
+  } else if (s === 'REJECTED') {
+    branchBadge = {
+      icon: XCircle,
+      label: '审批已驳回',
+      cls: 'bg-bg-card border-status-danger/45 text-status-danger',
+    };
+    accentColor = 'var(--status-danger)';
+    activeIcon = h(XCircle, { size: 12, strokeWidth: 2.2 });
+  } else if (s === 'CANCELLED') {
+    branchBadge = {
+      icon: Ban,
+      label: '已撤回取消',
+      cls: 'bg-bg-card border-border-strong text-text-muted',
+    };
+    activeIcon = h(Ban, { size: 12, strokeWidth: 2.2 });
+  }
+
+  if (requiresApproval) {
+    let step = 2;
+    if (s === 'SUBMITTED') step = 1;
+    else if (s === 'PENDING_APPROVAL') step = 2;
+    else if (['OPEN', 'APPROVED', 'ASSIGNED', 'IN_PROGRESS', 'REOPENED'].includes(s)) step = 3;
+    else if (['RESOLVED', 'PENDING_CONFIRM'].includes(s)) step = 4;
+    else if (['CLOSED', 'DONE', 'COMPLETED'].includes(s)) step = 6;
+    else if (s === 'REJECTED') step = 2;
+    else if (s === 'CANCELLED') step = ticket?.approved_at || ticket?.started_at ? 3 : 2;
+
+    const approvalDetail =
+      s === 'PENDING_APPROVAL'
+        ? '等待部门主管审核'
+        : s === 'REJECTED'
+          ? ticket?.review_comment || '主管审核未通过，工单已终止'
+          : s === 'CANCELLED' && step === 2
+            ? '审批阶段已由申请人撤回'
+            : reviewerHint;
+
+    const execDetail =
+      s === 'REOPENED'
+        ? `${assigneeLabel} 正在重新核查处理`
+        : s === 'IN_PROGRESS'
+          ? `${assigneeLabel} 正在执行处理`
+          : ['OPEN', 'APPROVED', 'ASSIGNED'].includes(s)
+            ? '待责任部门接单处理'
+            : s === 'CANCELLED' && step === 3
+              ? '办理阶段已由申请人撤回'
+              : `${assigneeLabel} 已处理完成`;
+
+    const confirmDetail = ['RESOLVED', 'PENDING_CONFIRM'].includes(s)
+      ? '处理已完成，待发起人验收确认'
+      : '已验收确认';
+
+    return {
+      step,
+      branchBadge,
+      accentColor,
+      steps: [
+        { key: 'submitted', title: '已提交', detail: createdHint, icon: step === 1 ? activeIcon : undefined },
+        { key: 'approval', title: '主管审批', detail: approvalDetail, icon: step === 2 ? activeIcon : undefined },
+        { key: 'execution', title: '部门受理', detail: execDetail, icon: step === 3 ? activeIcon : undefined },
+        { key: 'confirm', title: '验收确认', detail: confirmDetail, icon: step === 4 ? activeIcon : undefined },
+        { key: 'closed', title: '已闭环', detail: '归档完成', icon: undefined },
+      ],
+    };
+  }
+
+  let step = 2;
+  if (s === 'SUBMITTED') step = 1;
+  else if (['OPEN', 'APPROVED', 'ASSIGNED', 'IN_PROGRESS', 'REOPENED'].includes(s)) step = 2;
+  else if (['RESOLVED', 'PENDING_CONFIRM'].includes(s)) step = 3;
+  else if (['CLOSED', 'DONE', 'COMPLETED'].includes(s)) step = 5;
+  else if (s === 'REJECTED') step = 2;
+  else if (s === 'CANCELLED') step = ticket?.started_at ? 2 : 1;
+
+  const execDetail =
+    s === 'REOPENED'
+      ? `${assigneeLabel} 正在重新核查处理`
+      : s === 'IN_PROGRESS'
+        ? `${assigneeLabel} 正在执行处理`
+        : ['OPEN', 'APPROVED', 'ASSIGNED'].includes(s)
+          ? '免审批工单，待部门接单处理'
+          : s === 'CANCELLED'
+            ? '已由申请人撤回取消'
+            : `${assigneeLabel} 已处理完成`;
+
+  return {
+    step,
+    branchBadge,
+    accentColor,
+    steps: [
+      { key: 'submitted', title: '已提交', detail: createdHint, icon: step === 1 ? activeIcon : undefined },
+      { key: 'execution', title: '部门受理', detail: execDetail, icon: step === 2 ? activeIcon : undefined },
+      { key: 'confirm', title: '验收确认', detail: '等待发起人验收确认', icon: step === 3 ? activeIcon : undefined },
+      { key: 'closed', title: '已闭环', detail: '归档完成', icon: undefined },
+    ],
+  };
 };
 
 const getActionLabel = (actionKey) => ACTION_META[actionKey]?.label || actionKey;
@@ -1240,9 +1558,72 @@ const submitNewTicket = async () => {
   }
 };
 
+const focusTicketFromQuery = async (rawTicketId) => {
+  const targetId = String(rawTicketId || '').trim();
+  if (!targetId || !authStore.isAuthenticated) return;
+
+  ticketStore.markTicketNotificationsRead(targetId);
+
+  if (activeTab.value === 'my_approvals') {
+    activeTab.value = roleTabs.value[0]?.key || 'mine';
+  }
+
+  let found = ticketStore.tickets.some((item) => item.ticket_id === targetId);
+  if (!found) {
+    const hasNarrowingFilter =
+      selectedDepartment.value !== 'ALL' ||
+      selectedStatus.value !== 'ALL' ||
+      selectedType.value !== 'ALL' ||
+      Boolean(searchQuery.value.trim());
+    if (hasNarrowingFilter) {
+      selectedDepartment.value = 'ALL';
+      selectedStatus.value = 'ALL';
+      selectedType.value = 'ALL';
+      searchQuery.value = '';
+    }
+    await fetchTicketList();
+    found = ticketStore.tickets.some((item) => item.ticket_id === targetId);
+  }
+
+  if (!found) {
+    const detail = await ticketStore.fetchTicketDetail(targetId);
+    if (detail && !ticketStore.tickets.some((item) => item.ticket_id === targetId)) {
+      ticketStore.tickets.unshift(detail);
+    }
+  }
+
+  highlightedTicketId.value = targetId;
+  expandedLogs.value = {
+    ...expandedLogs.value,
+    [targetId]: true,
+  };
+
+  await nextTick();
+  if (typeof document !== 'undefined') {
+    const el = document.getElementById(`ticket-card-${targetId}`);
+    if (el && typeof el.scrollIntoView === 'function') {
+      const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+      el.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'center' });
+    }
+  }
+
+  if (highlightTimer) clearTimeout(highlightTimer);
+  highlightTimer = setTimeout(() => {
+    if (highlightedTicketId.value === targetId) {
+      highlightedTicketId.value = '';
+    }
+  }, 4200);
+};
+
 const handleKeydown = (e) => {
   if (e.key === 'Escape' && showCreateModal.value) {
     closeCreateModal();
+  }
+};
+
+const handleSlaVisibilitySync = () => {
+  if (typeof document !== 'undefined' && !document.hidden) {
+    nowMs.value = Date.now();
   }
 };
 
@@ -1264,16 +1645,44 @@ watch(
     actionPrompt.value = null;
     feedbackMessage.value = '';
     await loadCurrentView();
+    if (route.query?.ticket_id) {
+      await focusTicketFromQuery(route.query.ticket_id);
+    }
   },
   { immediate: true }
 );
 
+watch(
+  () => route.query?.ticket_id,
+  async (nextId) => {
+    if (nextId) {
+      await focusTicketFromQuery(nextId);
+    }
+  }
+);
+
 onMounted(() => {
   document.addEventListener('keydown', handleKeydown);
+  document.addEventListener('visibilitychange', handleSlaVisibilitySync);
+  slaTimer = setInterval(() => {
+    nowMs.value = Date.now();
+  }, 1000);
 });
 
 onUnmounted(() => {
   document.removeEventListener('keydown', handleKeydown);
-  if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
+  document.removeEventListener('visibilitychange', handleSlaVisibilitySync);
+  if (searchDebounceTimer) {
+    clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = null;
+  }
+  if (slaTimer) {
+    clearInterval(slaTimer);
+    slaTimer = null;
+  }
+  if (highlightTimer) {
+    clearTimeout(highlightTimer);
+    highlightTimer = null;
+  }
 });
 </script>

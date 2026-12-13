@@ -1,7 +1,7 @@
 # Enterprise AI Digital Assistant - 前端现代化与 ChatGPT/Gemini 范式重构全景背书白皮书
 
 > **项目名称**：企业级 AI 数字员工平台 - 现代化终端体验重塑与 Copilot 架构升级  
-> **当前运行模式**：**PRODUCTION HARDENING MODE (Sprint F-01~F-09、R-01~R-07、P-01~P-03、Issue-0079~0083 及 Sprint U-02 / Issue-0084 闭环)**  
+> **当前运行模式**：**PRODUCTION HARDENING MODE (Sprint F-01~F-09、R-01~R-07、P-01~P-03、Issue-0079~0083 及 Sprint U-02 / Issue-0084~0085 全量闭环)**  
 > **设计范式标准**：**ChatGPT / Gemini 极简沉浸式 Web 范式 + UI/UX Pro Max 企业级生产力标准**  
 > **基准规范**：[Summary.md](file:///g:/LLM_Learning/product/Summary.md) · [docs/PROJECT_PROGRESS.md](file:///g:/LLM_Learning/product/docs/PROJECT_PROGRESS.md) · [docs/SPEC.MD](file:///g:/LLM_Learning/product/docs/SPEC.MD) · [AGENTS.md](file:///g:/LLM_Learning/product/AGENTS.md) · `ui-ux-pro-max`  
 > **系统最后更新**：2026-12-13  
@@ -22,6 +22,7 @@
 [PHASE 8: LLM-First与融合HyDE]  ████████████████████████████████ 100% (Sprint R-07: Issue-0064~0066 全部闭环)
 [PHASE 9: 9账号与闭环工单中心]   ████████████████████████████████ 100% (Sprint R-07: Issue-0067 全部闭环)
 [PHASE 10: 对话内工单HITL确认]   ████████████████████████████████ 100% (Sprint U-02: Issue-0084 全部闭环)
+[PHASE 11: 工单SLA倒计时与通知]   ████████████████████████████████ 100% (Sprint U-02: Issue-0085 全部闭环)
 ====================================================================================================
 ```
 
@@ -727,7 +728,13 @@ npx shadcn@latest add @vue-bits/PromptBar @vue-bits/ThoughtLine @vue-bits/CallCh
 
 ---
 
-### 三、当前运行验证与健康度状态 (2026-12-13 实测基线 · Sprint U-02 / Issue-0084 收官闭环)
+### 三、当前运行验证与健康度状态 (2026-12-13 实测基线 · Sprint U-02 / Issue-0085 收官闭环，Sprint U-01~U-02 全量完成)
+
+- **Issue-0085 工单中心 SLA 倒计时、流转 Stepper 与侧栏通知动效交付清单 (`12` 个前端核心文件 + `4` 个后端/测试文件)**:
+  - `frontend/src/components/ui/{Counter,CometDial,BellToggle,SwipeToast,SwipeRow}.vue` (5 个 `@vue-bits` 组件规范化为纯 JS Vue 3.4：去除 TS 语法与 Vue 3.5 `useTemplateRef`/`useId`、修正 Tailwind 3.4 前置 `!` 修饰符、实现 `CometDial` 严格 `readonly` 非交互展示态与 `role="progressbar"` 100% 对比度、绑定暖白/曜黑双主题语义令牌、支持 `prefers-reduced-motion` 降级与零系统 Emoji，`onUnmounted`/`onBeforeUnmount` 完整清理 `rAF`/定时器/Observer)
+  - `frontend/src/views/TicketCenterView.vue` (接入共享 1s `nowMs` 定时器与 `sla_server_now` 时钟对齐，为进行中工单渲染 `<Counter>` 倒计时与只读 `<CometDial :readonly="true">` 进度环区分响应中/解决中/已超时，终态与已取消工单优雅收起倒计时；使用 `@vue-bits/Stepper` `indicator` 模式渲染完整流转步骤，兼容 `requires_approval: false` 免审批直达及 `REJECTED`/`REOPENED`/`CANCELLED`；支持 `/tickets?ticket_id=` 自动定位、展开、高亮与未读核销)
+  - `frontend/src/components/layout/{Sidebar,MobileDrawer}.vue` (展开与折叠态「工单协同中心」侧栏条目并列挂载 `@vue-bits/BellToggle` 切换勿扰/公开通知，使用 `@click.stop` 防止误触发路由跳转或抽屉收起，并同步展示未读角标)
+  - `frontend/src/stores/preferencesStore.js` & `frontend/src/stores/ticketStore.js` & `frontend/src/composables/useChatStream.js` & `frontend/src/App.vue` (`ticketNotifyPublic` 持久化至 `enterprise_ai_user_prefs_v1`；`ticketStore` 首轮静默建基线 + 增量快照比对 + 跨来源幂等去重 + `handleIdentityChange()` 全量重置；`useChatStream` 注入 WS `ticket_created` 与 REST confirm 工单；`App.vue` 挂载 20s 静默轮询与 `visibilitychange` 并在公开态渲染 `<SwipeToast>` + `<SwipeRow>` 通知栈，支持左滑标为已读与点击跳转 `/tickets?ticket_id=...`，勿扰态不弹出浮层)
 
 - **Issue-0084 对话内工单 HITL 确认卡片交付清单 (`8` 个前端核心文件)**:
   - `frontend/src/components/ui/SpotlightCard.vue` (`@vue-bits/SpotlightCard` 纯 JS Vue 3.4 适配，替换 `useTemplateRef` 为 `ref(null)`，`theme="auto"` 联动 `usePreferencesStore().isDark`，单色微光与双主题对比度 tokens)
@@ -736,19 +743,19 @@ npx shadcn@latest add @vue-bits/PromptBar @vue-bits/ThoughtLine @vue-bits/CallCh
   - `frontend/src/components/chat/TicketDraftCard.vue` (对话内生成式 UI 确认卡片：单草稿行内编辑 + `<teleport>` 响应式核对弹窗，复合拆单接入 `@vue-bits/Stepper` 逐张核对/编辑/单条移除/批量提交；修改任意字段或移除条目包括删至 1 条均精确走 `action: "edit"`；校验非空/200 字上限与内联报错；提交后收敛为只读回执并隐藏 `draft_id`/`thread_ws_*` 等内部标识与冗长 SLA 明细，提供“查看工单进度”按钮直达 `/tickets`；100% 载荷驱动、零系统 Emoji)
   - `frontend/src/composables/useChatStream.js` & `frontend/src/stores/chatStore.js` (`nodeNaturalMapping.ticket_confirm` 自然语言进度映射、`ticket_draft_confirm` 终态解锁 `isStreaming=false` 并绑定载荷、`ticket_created` 跨会话隔离与按 `ticket_id` 幂等合并去重 + 单次 `ticketStore.fetchStats('auto')` 角标刷新、`submitTicketConfirmAction` 以及 `sessionTicketDrafts` 会话切换/历史消息恢复)
   - `frontend/src/components/chat/MessageItem.vue` & `frontend/src/components/ChatContainer.vue` (渲染 `<TicketDraftCard>`、透传 `ticketConfirmAction` 与 loading/error 状态、待确认空正文引导语及会话切换前 `syncSessionRuntimeMessages` 快照同步)
-- **单元测试与静态检查基线**：
-  - 定向 `pytest` (`backend/tests/unit/test_ticket_draft_confirm.py`) -> `7 passed` (`EXIT=0`)；全仓 `backend/.venv/Scripts/python.exe -m pytest backend/tests/ -q --tb=line --no-header` -> `581 passed, 0 failed` (`EXIT=0`)
-  - 代码静态质量：`backend/.venv/Scripts/python.exe -m ruff check backend/ benchmark/` -> `0` errors (`All checks passed!`)；`Issue-0084` 为纯前端交付（`0` 个 `.py` 修改），`mypy` 全仓无新增错误（维持 `45 errors in 9 files` 既有基线）；Reviewer 11 维审查 `100/100 APPROVED`（`0` Critical、`0` Warning）
-- **前端生产构建、SFC 编译与去术语门禁 (`Issue-0084` 实测)**:
-  - `frontend/` `npm run build` (`vite build`) -> `7,931` modules transformed，`0` errors（`built in 7.74s`；`dist/assets/index-DQmvU_nS.js 401.26 kB | gzip: 131.20 kB`；`dist/assets/index-Bfpf-jPQ.css 54.03 kB | gzip: 11.06 kB`）
-  - `scripts/verify_frontend_dejargon.py` -> 扫描 `56` 个前端源文件：`0` Developer Jargon violations、`0` Prohibited Emojis
-  - `@vue/compiler-sfc` 纯 JS Vue 3.4 编译及 UTF-8 无 BOM / 零 TS 语法扫描：`5` 个 Vue SFCs 全部 `OK`（`bom=False`, `0` TS syntax, `0` `useTemplateRef`）
+- **单元测试与静态检查基线 (`Issue-0085` 实测)**:
+  - 定向 `pytest` (`backend/tests/unit/test_ticket_closed_loop.py` + `test_ticket_draft_confirm.py`) -> `45 passed, 0 failed` (`EXIT=0`)；全仓 `backend/.venv/Scripts/python.exe -m pytest backend/tests/ -q --tb=line --no-header` -> `601 passed, 0 failed` (`24 warnings in 279.54s`, `EXIT=0`，`+20` 新增用例，零回归)
+  - 代码静态质量：`backend/.venv/Scripts/python.exe -m ruff check backend/ benchmark/` -> `0` errors (`All checks passed!`)；`mypy` 修改的 3 个 `.py` 文件（`departments.py`, `tickets.py`, `mock_impl.py`）`0` errors，全仓维持 `45 errors in 9 files` 既有基线（`0` 新增错误）；Reviewer 11 维审查 `95/100 APPROVED`（`0` Critical、`1` Warning）
+- **前端生产构建、SFC 编译与去术语门禁 (`Issue-0085` 实测)**:
+  - `frontend/` `npm run build` (`vite build`) -> `7,937` modules transformed，`0` errors（`built in 8.38s`；`dist/assets/index-BkDBTjNd.js 540.45 kB`；`dist/assets/index-DVO8YiGN.css 74.22 kB`）
+  - `scripts/verify_frontend_dejargon.py` -> 扫描 `61` 个前端源文件：`0` Developer Jargon violations、`0` Prohibited Emojis
+  - `@vue/compiler-sfc` 纯 JS Vue 3.4 编译及 UTF-8 无 BOM / 零 TS 语法扫描：`9` 个 Vue SFCs 全部 `OK`（`scriptSetup=js`, `bom=false`, `0` TS syntax）
   - `Issue-0080` 跨代码页启停体系与 `Issue-0079` `vite.config.js` 代理同步、`frontend/Dockerfile` / `frontend/nginx.conf` 保持全量通过，零回归
-- **契约与向量库**：`docs/generated/openapi-spec.json` 保持 `44` 条 API 路径（`IN_SYNC=True`）；`get_qdrant_info()` 实测：`status=healthy`, `client_mode=local_storage`, `storage_location=backend/data/qdrant_storage`, `collection_name=enterprise_knowledge`, `points_count=82`, `vector_size=1024`, `chunking_version=parent_child_v1`, `dimension_aligned=True`, `embedding_engine=siliconflow:BAAI/bge-m3:1024`
+- **契约与向量库**：`docs/generated/openapi-spec.json` 保持 `44` 条 API 路径（`IN_SYNC=True`）；`get_qdrant_info()` 实测：`status=healthy`, `client_mode=local_storage`, `collection_name=enterprise_knowledge`, `points_count=82`, `vector_size=1024`, `embedding_engine=siliconflow:BAAI/bge-m3:1024`
 - **健康探针**：`TestClient(app)` 3x `GET /api/v1/health` 返回 `[200, 200, 200]`
-- **当前工程态**：`PRODUCTION HARDENING & UX DEEPENING MODE`（`Sprint R-06 ~ R-07`、`Sprint P-01 ~ P-03`、`Issue-0079 ~ Issue-0080`、`Sprint U-01 / Issue-0081 ~ Issue-0083` 及 `Sprint U-02 / Issue-0084` 闭环）
+- **当前工程态**：`PRODUCTION HARDENING & UX DEEPENING MODE`（`Sprint R-06 ~ R-07`、`Sprint P-01 ~ P-03`、`Issue-0079 ~ Issue-0080`、`Sprint U-01 / Issue-0081 ~ Issue-0083` 及 `Sprint U-02 / Issue-0084 ~ Issue-0085` 全量闭环）
 
 ---
-*全景背书白皮书已于 2026-12-13 升级对齐，全面完成 Sprint U-02 / Issue-0084 实测基线归档。*
+*全景背书白皮书已于 2026-12-13 升级对齐，全面完成 Sprint U-02 / Issue-0085 实测基线归档。*
 
 

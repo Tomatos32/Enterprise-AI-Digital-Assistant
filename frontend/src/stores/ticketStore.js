@@ -138,7 +138,124 @@ export const useTicketStore = defineStore('ticket', () => {
   const approvalsLoading = ref(false);
   const error = ref('');
 
+  const notifications = ref([]);
+  const activeToastNotification = ref(null);
+  const serverClockOffsetMs = ref(0);
+  const snapshotReady = ref(false);
+  const ticketSnapshotMap = new Map();
+  const seenEventKeys = new Set();
+  let pollInFlight = false;
+  let pollSeq = 0;
+
   const activeCount = computed(() => Number(stats.value?.active_count || 0));
+  const unreadNotifications = computed(() => notifications.value.filter((item) => !item.read));
+  const unreadCount = computed(() => unreadNotifications.value.length);
+
+  const parseUtcDateMs = (raw) => {
+    if (!raw) return Number.NaN;
+    const str = String(raw).trim();
+    if (!str) return Number.NaN;
+    if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(str)) {
+      return Date.parse(`${str.replace(' ', 'T')}Z`);
+    }
+    return Date.parse(str);
+  };
+
+  const syncServerClockFromTickets = (list) => {
+    if (!Array.isArray(list)) return;
+    for (const item of list) {
+      if (item && item.sla_server_now) {
+        const parsed = parseUtcDateMs(item.sla_server_now);
+        if (Number.isFinite(parsed)) {
+          serverClockOffsetMs.value = parsed - Date.now();
+          return;
+        }
+      }
+    }
+  };
+
+  const rememberSeenKey = (key) => {
+    seenEventKeys.add(key);
+    if (seenEventKeys.size > 500) {
+      const oldest = seenEventKeys.values().next().value;
+      if (oldest !== undefined) seenEventKeys.delete(oldest);
+    }
+  };
+
+  const buildSnapshotEntry = (ticket) => ({
+    status: String(ticket?.status || 'OPEN').trim().toUpperCase(),
+    assignee_username: String(ticket?.assignee_username || '').trim(),
+    updated_at: String(ticket?.updated_at || '').trim(),
+  });
+
+  const recordSnapshotOnly = (list) => {
+    if (!Array.isArray(list)) return;
+    for (const item of list) {
+      const ticketId = String(item?.ticket_id || '').trim();
+      if (!ticketId) continue;
+      ticketSnapshotMap.set(ticketId, buildSnapshotEntry(item));
+    }
+    snapshotReady.value = true;
+  };
+
+  const pushNotification = ({
+    dedupKey,
+    ticketId,
+    title,
+    status,
+    statusLabel,
+    departmentName,
+    summary,
+    eventType = 'status_changed',
+  }) => {
+    if (!dedupKey || seenEventKeys.has(dedupKey)) return null;
+    rememberSeenKey(dedupKey);
+    const notif = {
+      id: dedupKey,
+      ticketId: String(ticketId || '').trim(),
+      title: String(title || ticketId || '工单动态').trim(),
+      status: String(status || 'OPEN').trim().toUpperCase(),
+      statusLabel: String(statusLabel || status || '').trim(),
+      departmentName: String(departmentName || '').trim(),
+      summary: String(summary || '').trim(),
+      eventType,
+      createdAt: Date.now(),
+      read: false,
+    };
+    notifications.value = [notif, ...notifications.value].slice(0, 25);
+    activeToastNotification.value = notif;
+    return notif;
+  };
+
+  const markNotificationRead = (notificationId) => {
+    if (!notificationId) return;
+    notifications.value = notifications.value.map((item) =>
+      item.id === notificationId ? { ...item, read: true } : item
+    );
+    if (activeToastNotification.value?.id === notificationId) {
+      activeToastNotification.value = null;
+    }
+  };
+
+  const markTicketNotificationsRead = (ticketId) => {
+    const cleanId = String(ticketId || '').trim();
+    if (!cleanId) return;
+    notifications.value = notifications.value.map((item) =>
+      item.ticketId === cleanId ? { ...item, read: true } : item
+    );
+    if (activeToastNotification.value?.ticketId === cleanId) {
+      activeToastNotification.value = null;
+    }
+  };
+
+  const dismissToast = () => {
+    activeToastNotification.value = null;
+  };
+
+  const clearAllNotifications = () => {
+    notifications.value = notifications.value.map((item) => ({ ...item, read: true }));
+    activeToastNotification.value = null;
+  };
 
   const clearError = () => {
     error.value = '';
@@ -191,6 +308,15 @@ export const useTicketStore = defineStore('ticket', () => {
 
       tickets.value = Array.isArray(json.data) ? json.data : [];
       totalTickets.value = typeof json.total === 'number' ? json.total : tickets.value.length;
+      syncServerClockFromTickets(tickets.value);
+      const isUnfiltered =
+        !filters.q &&
+        (!filters.status || filters.status === 'ALL') &&
+        (!filters.department || filters.department === 'ALL') &&
+        (!filters.ticket_type || filters.ticket_type === 'ALL');
+      if (!snapshotReady.value && isUnfiltered) {
+        recordSnapshotOnly(tickets.value);
+      }
       if (Array.isArray(json.departments) && json.departments.length > 0) {
         departments.value = normalizeDeptMeta(json.departments);
       }
@@ -256,6 +382,7 @@ export const useTicketStore = defineStore('ticket', () => {
         return null;
       }
       if (json.data) {
+        syncServerClockFromTickets([json.data]);
         activeTicket.value = json.data;
         const idx = tickets.value.findIndex((item) => item.ticket_id === json.data.ticket_id);
         if (idx !== -1) {
@@ -302,9 +429,14 @@ export const useTicketStore = defineStore('ticket', () => {
         return { success: false, error: msg };
       }
       if (json.data) {
+        syncServerClockFromTickets([json.data]);
         tickets.value.unshift(json.data);
         totalTickets.value += 1;
         activeTicket.value = json.data;
+        if (json.data.ticket_id) {
+          ticketSnapshotMap.set(json.data.ticket_id, buildSnapshotEntry(json.data));
+          rememberSeenKey(`created:${json.data.ticket_id}`);
+        }
       }
       return { success: true, data: json.data };
     } catch (err) {
@@ -343,12 +475,18 @@ export const useTicketStore = defineStore('ticket', () => {
         return { success: false, error: msg };
       }
       if (json.data) {
+        syncServerClockFromTickets([json.data]);
         const idx = tickets.value.findIndex((item) => item.ticket_id === ticketId);
         if (idx !== -1) {
           tickets.value[idx] = json.data;
         }
         if (activeTicket.value && activeTicket.value.ticket_id === ticketId) {
           activeTicket.value = json.data;
+        }
+        if (json.data.ticket_id) {
+          const entry = buildSnapshotEntry(json.data);
+          ticketSnapshotMap.set(json.data.ticket_id, entry);
+          rememberSeenKey(`status:${json.data.ticket_id}:${entry.status}:${entry.updated_at}`);
         }
       }
       return { success: true, data: json.data };
@@ -393,6 +531,165 @@ export const useTicketStore = defineStore('ticket', () => {
     }
   };
 
+  const ingestTicketEvents = (ticketList = [], { source = 'ws', notify = true } = {}) => {
+    if (!authStore.isAuthenticated || !Array.isArray(ticketList) || ticketList.length === 0) {
+      return [];
+    }
+    syncServerClockFromTickets(ticketList);
+    const createdNotifs = [];
+
+    for (const rawTicket of ticketList) {
+      if (!rawTicket || typeof rawTicket !== 'object') continue;
+      const ticketId = String(rawTicket.ticket_id || rawTicket.id || '').trim();
+      if (!ticketId) continue;
+
+      const statusUpper = String(rawTicket.status || 'OPEN').trim().toUpperCase();
+      const statusLabel = String(rawTicket.status_label || statusUpper).trim();
+      const departmentName = String(rawTicket.department_name || rawTicket.department || '').trim();
+      const title = String(rawTicket.title || ticketId).trim();
+      const assignee = String(rawTicket.assignee_username || '').trim();
+      const updatedAt = String(rawTicket.updated_at || '').trim();
+
+      const existingIdx = tickets.value.findIndex((item) => item.ticket_id === ticketId);
+      if (existingIdx !== -1) {
+        tickets.value[existingIdx] = { ...tickets.value[existingIdx], ...rawTicket };
+      }
+
+      ticketSnapshotMap.set(ticketId, {
+        status: statusUpper,
+        assignee_username: assignee,
+        updated_at: updatedAt,
+      });
+
+      if (notify) {
+        const summary = departmentName ? `${departmentName} · ${statusLabel}` : `当前状态：${statusLabel}`;
+        const notif = pushNotification({
+          dedupKey: `created:${ticketId}`,
+          ticketId,
+          title,
+          status: statusUpper,
+          statusLabel,
+          departmentName,
+          summary,
+          eventType: source === 'ws' ? 'created' : 'created',
+        });
+        if (notif) createdNotifs.push(notif);
+      }
+    }
+
+    snapshotReady.value = true;
+    fetchStats('auto');
+    return createdNotifs;
+  };
+
+  const pollTicketUpdates = async ({ silentBaseline = false } = {}) => {
+    if (!authStore.isAuthenticated) return { success: false };
+    if (pollInFlight && !silentBaseline) return { success: false };
+    const mySeq = ++pollSeq;
+    pollInFlight = true;
+    const requestUser = authStore.currentUsername;
+    try {
+      const [listResp, statsResp] = await Promise.all([
+        fetch('/api/v1/tickets?scope=auto&limit=30', { headers: authStore.getAuthHeaders() }),
+        fetch('/api/v1/tickets/stats?scope=auto', { headers: authStore.getAuthHeaders() }),
+      ]);
+
+      if (listResp.status === 401 || statsResp.status === 401) {
+        authStore.handleUnauthorized();
+        return { success: false };
+      }
+      if (mySeq !== pollSeq || requestUser !== authStore.currentUsername) {
+        return { success: false };
+      }
+
+      if (statsResp.ok) {
+        const statsJson = await statsResp.json().catch(() => null);
+        if (statsJson?.data) {
+          stats.value = {
+            ...createEmptyStats(),
+            ...statsJson.data,
+            by_department: {
+              ...createEmptyStats().by_department,
+              ...(statsJson.data.by_department || {}),
+            },
+          };
+        }
+      }
+
+      if (!listResp.ok) return { success: false };
+      const listJson = await listResp.json().catch(() => null);
+      const items = Array.isArray(listJson?.data) ? listJson.data : [];
+      syncServerClockFromTickets(items);
+
+      if (silentBaseline || !snapshotReady.value) {
+        recordSnapshotOnly(items);
+        return { success: true, baseline: true };
+      }
+
+      for (const item of items) {
+        const ticketId = String(item?.ticket_id || '').trim();
+        if (!ticketId) continue;
+        const statusUpper = String(item.status || 'OPEN').trim().toUpperCase();
+        const statusLabel = String(item.status_label || statusUpper).trim();
+        const departmentName = String(item.department_name || item.department || '').trim();
+        const assignee = String(item.assignee_username || '').trim();
+        const assigneeLabel = String(item.assignee_name || assignee).trim();
+        const updatedAt = String(item.updated_at || '').trim();
+        const prev = ticketSnapshotMap.get(ticketId);
+
+        if (!prev) {
+          pushNotification({
+            dedupKey: `created:${ticketId}`,
+            ticketId,
+            title: item.title || ticketId,
+            status: statusUpper,
+            statusLabel,
+            departmentName,
+            summary: departmentName ? `${departmentName} · ${statusLabel}` : `已提交工单（${statusLabel}）`,
+            eventType: 'created',
+          });
+        } else if (prev.status !== statusUpper) {
+          pushNotification({
+            dedupKey: `status:${ticketId}:${statusUpper}:${updatedAt}`,
+            ticketId,
+            title: item.title || ticketId,
+            status: statusUpper,
+            statusLabel,
+            departmentName,
+            summary: `状态已更新为「${statusLabel}」`,
+            eventType: 'status_changed',
+          });
+        } else if (assignee && prev.assignee_username !== assignee) {
+          pushNotification({
+            dedupKey: `assigned:${ticketId}:${assignee}`,
+            ticketId,
+            title: item.title || ticketId,
+            status: statusUpper,
+            statusLabel,
+            departmentName,
+            summary: `已指派给 ${assigneeLabel} 处理`,
+            eventType: 'assigned',
+          });
+        }
+
+        ticketSnapshotMap.set(ticketId, {
+          status: statusUpper,
+          assignee_username: assignee,
+          updated_at: updatedAt,
+        });
+      }
+
+      return { success: true, data: items };
+    } catch (err) {
+      console.warn('[TicketStore] pollTicketUpdates failed:', err);
+      return { success: false };
+    } finally {
+      if (mySeq === pollSeq) {
+        pollInFlight = false;
+      }
+    }
+  };
+
   const handleIdentityChange = async () => {
     tickets.value = [];
     totalTickets.value = 0;
@@ -400,6 +697,12 @@ export const useTicketStore = defineStore('ticket', () => {
     myApprovals.value = [];
     activeTicket.value = null;
     error.value = '';
+    notifications.value = [];
+    activeToastNotification.value = null;
+    serverClockOffsetMs.value = 0;
+    snapshotReady.value = false;
+    ticketSnapshotMap.clear();
+    seenEventKeys.clear();
     if (authStore.isAuthenticated) {
       await fetchStats('auto');
     }
@@ -418,6 +721,11 @@ export const useTicketStore = defineStore('ticket', () => {
     approvalsLoading,
     error,
     activeCount,
+    notifications,
+    unreadNotifications,
+    unreadCount,
+    activeToastNotification,
+    serverClockOffsetMs,
     clearError,
     fetchTickets,
     fetchStats,
@@ -425,6 +733,12 @@ export const useTicketStore = defineStore('ticket', () => {
     createTicket,
     performAction,
     fetchMyApprovals,
+    ingestTicketEvents,
+    pollTicketUpdates,
+    markNotificationRead,
+    markTicketNotificationsRead,
+    dismissToast,
+    clearAllNotifications,
     handleIdentityChange,
   };
 });

@@ -36,6 +36,9 @@ export const usePreferencesStore = defineStore('preferences', () => {
   const autoCollapseThought = ref(
     typeof saved.autoCollapseThought === 'boolean' ? saved.autoCollapseThought : true
   );
+  const ticketNotifyPublic = ref(
+    typeof saved.ticketNotifyPublic === 'boolean' ? saved.ticketNotifyPublic : true
+  );
   const isPreferencesOpen = ref(false);
 
   const isDark = computed(() => theme.value === 'dark');
@@ -50,6 +53,7 @@ export const usePreferencesStore = defineStore('preferences', () => {
           theme: theme.value,
           chatDensity: chatDensity.value,
           autoCollapseThought: autoCollapseThought.value,
+          ticketNotifyPublic: ticketNotifyPublic.value,
         })
       );
     } catch {
@@ -77,6 +81,15 @@ export const usePreferencesStore = defineStore('preferences', () => {
     persist();
   };
 
+  const setTicketNotifyPublic = (value) => {
+    ticketNotifyPublic.value = Boolean(value);
+    persist();
+  };
+
+  const toggleTicketNotifyPublic = () => {
+    setTicketNotifyPublic(!ticketNotifyPublic.value);
+  };
+
   const openPreferencesModal = () => {
     isPreferencesOpen.value = true;
   };
@@ -92,11 +105,14 @@ export const usePreferencesStore = defineStore('preferences', () => {
     isDark,
     chatDensity,
     autoCollapseThought,
+    ticketNotifyPublic,
     isPreferencesOpen,
     setTheme,
     toggleTheme,
     setChatDensity,
     setAutoCollapseThought,
+    setTicketNotifyPublic,
+    toggleTicketNotifyPublic,
     openPreferencesModal,
     closePreferencesModal,
   };

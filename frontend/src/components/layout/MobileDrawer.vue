@@ -97,26 +97,52 @@
               <div class="px-1 text-[11px] font-medium text-text-muted">业务协同</div>
 
               <nav class="space-y-0.5">
-                <router-link
-                  to="/tickets"
-                  @click="closeDrawer"
-                  class="flex items-center justify-between px-2.5 h-10 rounded-lg text-xs text-text-secondary hover:text-text-main hover:bg-bg-hover transition-colors duration-150 cursor-pointer"
-                  active-class="bg-bg-card border border-border-card text-text-main font-semibold"
-                >
-                  <div class="flex items-center gap-2.5 truncate">
-                    <Ticket class="w-4 h-4 shrink-0" />
-                    <span class="truncate">工单协同中心</span>
+                <div class="flex items-center gap-1.5">
+                  <router-link
+                    to="/tickets"
+                    @click="closeDrawer"
+                    class="flex-1 min-w-0 flex items-center justify-between px-2.5 h-10 rounded-lg text-xs text-text-secondary hover:text-text-main hover:bg-bg-hover transition-colors duration-150 cursor-pointer"
+                    active-class="bg-bg-card border border-border-card text-text-main font-semibold"
+                  >
+                    <div class="flex items-center gap-2.5 truncate">
+                      <Ticket class="w-4 h-4 shrink-0" />
+                      <span class="truncate">工单协同中心</span>
+                    </div>
+                    <div class="flex items-center gap-1.5 shrink-0">
+                      <span
+                        v-if="unreadTicketsCount > 0"
+                        class="px-1.5 py-0.5 text-[10px] font-mono font-semibold rounded-full bg-status-danger text-white tabular-nums leading-none"
+                      >
+                        {{ unreadTicketsCount > 9 ? '9+' : unreadTicketsCount }}
+                      </span>
+                      <span
+                        v-else-if="activeTicketsCount > 0"
+                        class="px-1.5 py-0.5 text-[10px] font-mono rounded-md bg-bg-surface text-text-main border border-border-card tabular-nums"
+                      >
+                        {{ activeTicketsCount }}
+                      </span>
+                      <ChevronRight class="w-3.5 h-3.5 text-text-muted" />
+                    </div>
+                  </router-link>
+
+                  <div class="shrink-0" @click.stop>
+                    <BellToggle
+                      :pressed="preferencesStore.ticketNotifyPublic"
+                      :show-label="false"
+                      :compact="true"
+                      size="sm"
+                      :waves="true"
+                      :badge="false"
+                      :count="unreadTicketsCount"
+                      :label="
+                        preferencesStore.ticketNotifyPublic
+                          ? '工单通知：公开提醒（点击切换勿扰）'
+                          : '工单通知：勿扰模式（点击开启提醒）'
+                      "
+                      @change="preferencesStore.setTicketNotifyPublic"
+                    />
                   </div>
-                  <div class="flex items-center gap-1.5">
-                    <span
-                      v-if="activeTicketsCount > 0"
-                      class="px-1.5 py-0.5 text-[10px] font-mono rounded-md bg-bg-surface text-text-main border border-border-card"
-                    >
-                      {{ activeTicketsCount }}
-                    </span>
-                    <ChevronRight class="w-3.5 h-3.5 text-text-muted" />
-                  </div>
-                </router-link>
+                </div>
 
                 <router-link
                   v-if="authStore.canApprove"
@@ -306,6 +332,7 @@ import { useTicketStore } from '../../stores/ticketStore';
 import { useAuthStore } from '../../stores/authStore';
 import { usePreferencesStore } from '../../stores/preferencesStore';
 import { useRouter, useRoute } from 'vue-router';
+import BellToggle from '../ui/BellToggle.vue';
 
 const props = defineProps({
   modelValue: {
@@ -328,6 +355,7 @@ const isAnimating = ref(false);
 
 const pendingApprovalsCount = computed(() => approvalStore.pendingApprovals.length);
 const activeTicketsCount = computed(() => ticketStore.activeCount);
+const unreadTicketsCount = computed(() => ticketStore.unreadCount);
 
 const sessionGroups = computed(() => {
   const groups = [

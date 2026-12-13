@@ -174,28 +174,67 @@
         </div>
 
         <nav class="space-y-0.5">
-          <router-link
-            to="/tickets"
-            class="relative flex items-center rounded-lg h-9 text-xs text-text-secondary hover:text-text-main hover:bg-bg-hover transition-colors duration-150 cursor-pointer"
-            :class="isCollapsed ? 'w-9 mx-auto justify-center' : 'justify-between px-2.5'"
-            active-class="bg-bg-card border border-border-card text-text-main font-semibold"
-            :title="isCollapsed ? `工单协同中心 (${activeTicketsCount})` : ''"
-          >
-            <div class="flex items-center gap-2.5 truncate">
-              <Ticket class="w-4 h-4 shrink-0" />
-              <span v-if="!isCollapsed" class="truncate">工单协同中心</span>
-            </div>
-            <span
-              v-if="!isCollapsed && activeTicketsCount > 0"
-              class="px-1.5 py-0.5 text-[10px] font-mono font-medium rounded-md bg-bg-surface text-text-main border border-border-card"
+          <div :class="isCollapsed ? 'flex flex-col items-center gap-1' : 'flex items-center gap-1'">
+            <router-link
+              to="/tickets"
+              class="relative flex items-center rounded-lg h-9 text-xs text-text-secondary hover:text-text-main hover:bg-bg-hover transition-colors duration-150 cursor-pointer"
+              :class="isCollapsed ? 'w-9 justify-center' : 'flex-1 min-w-0 justify-between px-2.5'"
+              active-class="bg-bg-card border border-border-card text-text-main font-semibold"
+              :title="
+                isCollapsed
+                  ? unreadTicketsCount > 0
+                    ? `工单协同中心 (${unreadTicketsCount} 条未读)`
+                    : `工单协同中心 (${activeTicketsCount})`
+                  : ''
+              "
             >
-              {{ activeTicketsCount }}
-            </span>
-            <span
-              v-else-if="isCollapsed && activeTicketsCount > 0"
-              class="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-text-main"
-            ></span>
-          </router-link>
+              <div class="flex items-center gap-2 truncate">
+                <Ticket class="w-4 h-4 shrink-0" />
+                <span v-if="!isCollapsed" class="truncate">工单协同中心</span>
+              </div>
+              <span
+                v-if="!isCollapsed && unreadTicketsCount > 0"
+                class="px-1.5 py-0.5 text-[10px] font-mono font-semibold rounded-full bg-status-danger text-white tabular-nums leading-none shrink-0"
+                :title="`${unreadTicketsCount} 条未读通知`"
+              >
+                {{ unreadTicketsCount > 9 ? '9+' : unreadTicketsCount }}
+              </span>
+              <span
+                v-else-if="!isCollapsed && activeTicketsCount > 0"
+                class="px-1.5 py-0.5 text-[10px] font-mono font-medium rounded-md bg-bg-surface text-text-main border border-border-card tabular-nums shrink-0"
+              >
+                {{ activeTicketsCount }}
+              </span>
+              <span
+                v-else-if="isCollapsed && unreadTicketsCount > 0"
+                class="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-status-danger text-white text-[9px] font-mono font-semibold flex items-center justify-center leading-none tabular-nums"
+              >
+                {{ unreadTicketsCount > 9 ? '9+' : unreadTicketsCount }}
+              </span>
+              <span
+                v-else-if="isCollapsed && activeTicketsCount > 0"
+                class="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-text-main"
+              ></span>
+            </router-link>
+
+            <div class="shrink-0" @click.stop>
+              <BellToggle
+                :pressed="preferencesStore.ticketNotifyPublic"
+                :show-label="false"
+                :compact="true"
+                size="sm"
+                :waves="true"
+                :badge="false"
+                :count="unreadTicketsCount"
+                :label="
+                  preferencesStore.ticketNotifyPublic
+                    ? '工单通知：公开提醒（点击切换勿扰）'
+                    : '工单通知：勿扰模式（点击开启提醒）'
+                "
+                @change="preferencesStore.setTicketNotifyPublic"
+              />
+            </div>
+          </div>
 
           <router-link
             v-if="authStore.canApprove"
@@ -440,6 +479,7 @@ import { useAuthStore } from '../../stores/authStore';
 import { usePreferencesStore } from '../../stores/preferencesStore';
 import { useRouter, useRoute } from 'vue-router';
 import LineSidebar from '../ui/LineSidebar.vue';
+import BellToggle from '../ui/BellToggle.vue';
 
 const props = defineProps({
   isCollapsed: {
@@ -463,6 +503,7 @@ const profileMenuRef = ref(null);
 
 const pendingApprovalsCount = computed(() => approvalStore.pendingApprovals.length);
 const activeTicketsCount = computed(() => ticketStore.activeCount);
+const unreadTicketsCount = computed(() => ticketStore.unreadCount);
 
 const toggleQuickSwitch = () => {
   if (props.isCollapsed) {
