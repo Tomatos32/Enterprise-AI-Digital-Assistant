@@ -59,7 +59,7 @@ export const DEFAULT_TICKET_TYPES = [
     label: '客户售后协同',
     default_department: 'CS',
     requires_approval: false,
-    description: '客户投诉升级、售后SLA处置与退款核验协同',
+    description: '客户投诉升级、售后跟进处置与退款核验协同',
   },
   {
     code: 'GENERAL',

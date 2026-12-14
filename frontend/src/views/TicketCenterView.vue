@@ -303,7 +303,7 @@
                 </span>
 
                 <span class="text-[10px] text-text-muted">
-                  {{ ticket.requires_approval ? '需主管审核' : '直办工单' }}
+                  {{ ticket.requires_approval ? '需主管审核' : '直接受理' }}
                 </span>
               </div>
 
@@ -328,33 +328,7 @@
               </p>
             </div>
 
-            <!-- Review / Resolution Notes Callouts -->
-            <div
-              v-if="ticket.review_comment || ticket.resolution_note"
-              class="grid grid-cols-1 sm:grid-cols-2 gap-2.5"
-            >
-              <div
-                v-if="ticket.review_comment"
-                class="p-2.5 rounded-lg bg-bg-surface border border-border-subtle text-xs space-y-0.5"
-              >
-                <div class="text-[10px] font-medium text-text-muted">
-                  审核意见 · {{ ticket.reviewer_name || ticket.reviewer_username || '部门主管' }}
-                </div>
-                <div class="text-text-main leading-relaxed">{{ ticket.review_comment }}</div>
-              </div>
-
-              <div
-                v-if="ticket.resolution_note"
-                class="p-2.5 rounded-lg bg-bg-surface border border-border-subtle text-xs space-y-0.5"
-              >
-                <div class="text-[10px] font-medium text-text-muted">
-                  处理结果 · {{ ticket.assignee_name || ticket.assignee_username || '执行专员' }}
-                </div>
-                <div class="text-text-main leading-relaxed">{{ ticket.resolution_note }}</div>
-              </div>
-            </div>
-
-            <!-- SLA Real-Time Countdown & CometDial Progress -->
+            <!-- Real-Time Response/Resolution Countdown & CometDial Progress -->
             <template v-for="sla in [getTicketSlaView(ticket)]" :key="`sla-${ticket.ticket_id}`">
               <div
                 v-if="!sla.isTerminal"
@@ -371,7 +345,7 @@
                       <span>{{ sla.stageLabel }}</span>
                     </span>
                     <span class="text-[11px] font-medium" :class="sla.isOverdue ? 'text-status-danger' : 'text-text-secondary'">
-                      {{ sla.stateTag }} · 目标 {{ sla.targetSla }}
+                      {{ sla.stateTag }} · 预计时限 {{ sla.targetSla }}
                     </span>
                   </div>
                   <div class="flex items-center gap-2">
@@ -438,22 +412,6 @@
                   />
                 </div>
               </div>
-
-              <div
-                v-else
-                class="px-3 py-2 rounded-lg bg-bg-surface border border-border-subtle flex items-center justify-between gap-2 flex-wrap text-xs"
-              >
-                <div class="flex items-center gap-2 min-w-0">
-                  <component
-                    :is="sla.icon"
-                    class="w-3.5 h-3.5 shrink-0"
-                    :class="sla.iconClass"
-                  />
-                  <span class="font-medium text-text-main shrink-0">{{ sla.badgeLabel }}</span>
-                  <span class="text-[11px] text-text-muted truncate">{{ sla.summaryText }}</span>
-                </div>
-                <span class="text-[11px] text-text-muted shrink-0">SLA 计时已收起</span>
-              </div>
             </template>
 
             <!-- Closed-Loop Workflow Stepper (@vue-bits/Stepper) -->
@@ -489,7 +447,7 @@
                         <span class="text-text-secondary truncate">{{ st.detail }}</span>
                       </div>
                       <span v-if="!ticket.requires_approval" class="text-[11px] text-text-muted shrink-0">
-                        免审批直达受理
+                        无需前置审批
                       </span>
                     </div>
                   </Step>
@@ -497,10 +455,10 @@
                     <div class="pt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
                       <span class="inline-flex items-center gap-1.5 font-medium text-status-success">
                         <CheckCircle2 class="w-3.5 h-3.5" />
-                        <span>全流程已验收闭环归档</span>
+                        <span>{{ ticket.sla_is_overdue ? '已完成并归档' : '已按时完成并归档' }}</span>
                       </span>
                       <span class="text-[11px] text-text-muted">
-                        {{ ticket.closed_at ? `闭环时间：${ticket.closed_at}` : '已完成归档' }}
+                        {{ ticket.closed_at ? `完成时间：${ticket.closed_at}` : '已完成并归档' }}
                       </span>
                     </div>
                   </template>
@@ -522,7 +480,7 @@
                   处理人：{{ ticket.assignee_name || ticket.assignee_username }}
                 </span>
                 <span>创建：{{ ticket.created_at }}</span>
-                <span v-if="ticket.response_sla">SLA：{{ ticket.response_sla }} / {{ ticket.resolution_sla }}</span>
+                <span v-if="getTicketMetaTiming(ticket)">{{ getTicketMetaTiming(ticket) }}</span>
               </div>
 
               <button
@@ -553,7 +511,7 @@
                   :class="getActionBtnClass(actionKey)"
                 >
                   <component :is="getActionIcon(actionKey)" class="w-3.5 h-3.5" />
-                  <span>{{ getActionLabel(actionKey) }}</span>
+                  <span>{{ getActionLabel(actionKey, ticket) }}</span>
                 </button>
               </div>
 
@@ -566,7 +524,7 @@
                   v-model="actionPrompt.comment"
                   type="text"
                   @keyup.enter="confirmTicketAction"
-                  :placeholder="getActionPlaceholder(actionPrompt.action)"
+                  :placeholder="getActionPlaceholder(actionPrompt.action, ticket)"
                   class="flex-1 px-3 py-1.5 rounded-lg bg-bg-input border border-border-card text-xs text-text-main placeholder-text-muted focus:outline-none focus:border-border-focus"
                 />
                 <div class="flex items-center gap-1.5 shrink-0">
@@ -576,7 +534,7 @@
                     :disabled="ticketStore.actionLoading"
                     class="btn-primary px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer disabled:opacity-50"
                   >
-                    {{ ticketStore.actionLoading ? '提交中...' : `确认${getActionLabel(actionPrompt.action)}` }}
+                    {{ ticketStore.actionLoading ? '提交中...' : `确认${getActionLabel(actionPrompt.action, ticket)}` }}
                   </button>
                   <button
                     type="button"
@@ -594,9 +552,8 @@
               v-if="expandedLogs[ticket.ticket_id]"
               class="pt-3 border-t border-border-subtle space-y-2.5"
             >
-              <div class="text-[11px] font-medium text-text-muted flex items-center justify-between">
-                <span>全链路审计时间线</span>
-                <span v-if="ticket.action_taken">{{ ticket.action_taken }}</span>
+              <div class="text-[11px] font-medium text-text-muted">
+                <span>流转记录</span>
               </div>
 
               <div v-if="(ticket.workflow_logs || []).length > 0" class="space-y-2 pl-2 border-l border-border-card">
@@ -608,19 +565,18 @@
                   <span class="w-2 h-2 rounded-full bg-text-secondary absolute -left-[4.5px] top-2.5"></span>
                   <div class="flex flex-wrap items-center justify-between gap-2">
                     <div class="flex items-center gap-2 flex-wrap">
-                      <span class="font-medium text-text-main">{{ getActionLabel(log.action) }}</span>
-                      <span class="text-[11px] text-text-muted">
-                        <template v-if="log.from_status">{{ getStatusLabel(log.from_status) }} -> </template>
-                        {{ getStatusLabel(log.to_status) }}
-                      </span>
-                      <span class="px-1.5 py-0.5 rounded bg-bg-surface border border-border-subtle text-[10px] text-text-secondary">
-                        {{ log.actor_name || log.actor_username }} · {{ log.actor_role }}
+                      <span class="font-medium text-text-main">{{ getLogActionLabel(log) }}</span>
+                      <span
+                        v-if="formatLogActor(log)"
+                        class="px-1.5 py-0.5 rounded bg-bg-surface border border-border-subtle text-[10px] text-text-secondary"
+                      >
+                        {{ formatLogActor(log) }}
                       </span>
                     </div>
                     <span class="text-[11px] font-mono text-text-muted">{{ log.timestamp }}</span>
                   </div>
-                  <p v-if="log.comment" class="text-[11px] text-text-secondary mt-1 leading-relaxed">
-                    {{ log.comment }}
+                  <p v-if="formatLogComment(log.comment)" class="text-[11px] text-text-secondary mt-1 leading-relaxed">
+                    {{ formatLogComment(log.comment) }}
                   </p>
                 </div>
               </div>
@@ -957,10 +913,17 @@ const STATUS_OPTIONS = [
   { value: 'CLOSED', label: '已闭环归档' },
   { value: 'REOPENED', label: '退回重办' },
   { value: 'REJECTED', label: '已驳回' },
-  { value: 'CANCELLED', label: '已撤回' },
+  { value: 'CANCELLED', label: '已取消' },
 ];
 
 const STATUS_LABEL_MAP = Object.fromEntries(STATUS_OPTIONS.map((s) => [s.value, s.label]));
+
+const ACTOR_ROLE_LABELS = {
+  employee: '员工',
+  manager: '主管',
+  admin: '管理员',
+  system: '系统',
+};
 
 const ACTION_META = {
   create: { label: '提交创建', placeholder: '' },
@@ -970,7 +933,7 @@ const ACTION_META = {
   resolve: { label: '处理完成', placeholder: '请输入处理结果与交付说明（可选）' },
   close: { label: '确认验收闭环', placeholder: '请输入验收确认备注（可选）' },
   reopen: { label: '退回重办', placeholder: '请说明退回原因与需补充事项（可选）' },
-  cancel: { label: '撤回', placeholder: '请说明撤回原因（可选）' },
+  cancel: { label: '取消工单', placeholder: '请说明取消原因（可选）' },
 };
 
 const PRIORITY_OPTIONS = [
@@ -996,7 +959,7 @@ const highlightedTicketId = ref('');
 const nowMs = ref(Date.now());
 const alignedNowMs = computed(() => nowMs.value + (ticketStore.serverClockOffsetMs || 0));
 
-const SLA_FALLBACK_SECONDS = {
+const TIME_LIMIT_FALLBACK_SECONDS = {
   P0: { response: 300, resolve: 1800 },
   P1: { response: 900, resolve: 7200 },
   P2: { response: 3600, resolve: 28800 },
@@ -1103,6 +1066,86 @@ const parseUtcMs = (raw) => {
 
 const pad2 = (n) => String(Math.max(0, Math.floor(n))).padStart(2, '0');
 
+const LEGACY_ASSIGN_PAREN_RE = new RegExp(
+  '[\\uFF08(]\\s*\\u5f52\\u53e3\\s*[\\uFF1A:]\\s*([^\\uFF09)]+)\\s*[\\uFF09)]',
+  'g'
+);
+const LEGACY_ASSIGN_COLON_RE = new RegExp('\\u5f52\\u53e3\\s*[\\uFF1A:]\\s*', 'g');
+const LEGACY_ASSIGN_WORD_RE = new RegExp('\\u5f52\\u53e3', 'g');
+
+const getLatestWorkflowLog = (ticket, actions = []) => {
+  const logs = Array.isArray(ticket?.workflow_logs) ? ticket.workflow_logs : [];
+  const targets = new Set(
+    (Array.isArray(actions) ? actions : [actions])
+      .map((item) => String(item || '').trim().toLowerCase())
+      .filter(Boolean)
+  );
+  for (let i = logs.length - 1; i >= 0; i -= 1) {
+    const entry = logs[i];
+    if (!entry || typeof entry !== 'object') continue;
+    const actionKey = String(entry.action || '').trim().toLowerCase();
+    if (targets.size === 0 || targets.has(actionKey)) {
+      return entry;
+    }
+  }
+  return null;
+};
+
+const resolveLogActorLabel = (log) => {
+  if (!log || typeof log !== 'object') return '';
+  const actorName = String(log.actor_name || '').trim();
+  if (actorName) return actorName;
+  const actorUsername = String(log.actor_username || '').trim();
+  if (!actorUsername) return '';
+  const lowerUser = actorUsername.toLowerCase();
+  if (lowerUser === 'system') return '';
+  if (ACTOR_ROLE_LABELS[lowerUser]) return ACTOR_ROLE_LABELS[lowerUser];
+  return actorUsername;
+};
+
+const formatLogActor = (log) => {
+  if (!log || typeof log !== 'object') return '';
+  const actorLabel = resolveLogActorLabel(log);
+  const roleKey = String(log.actor_role || '').trim().toLowerCase();
+  const roleLabel = ACTOR_ROLE_LABELS[roleKey] || '';
+  if (actorLabel && roleLabel) {
+    if (actorLabel === roleLabel || (actorLabel === '系统管理员' && roleLabel === '管理员')) {
+      return actorLabel;
+    }
+    return `${actorLabel} · ${roleLabel}`;
+  }
+  return actorLabel || roleLabel || '';
+};
+
+const formatLogComment = (comment) => {
+  const raw = String(comment || '').trim();
+  if (!raw) return '';
+  let normalized = raw.replace(
+    LEGACY_ASSIGN_PAREN_RE,
+    (_, dept) => `，分配至${String(dept || '').trim()}`
+  );
+  normalized = normalized.replace(/^发起([^，,]*工单)/, '提交$1');
+  normalized = normalized.replace(LEGACY_ASSIGN_COLON_RE, '分配至');
+  normalized = normalized.replace(LEGACY_ASSIGN_WORD_RE, '分配部门');
+  return normalized;
+};
+
+const getTicketMetaTiming = (ticket) => {
+  const statusUpper = String(ticket?.status || '').trim().toUpperCase();
+  if (['CLOSED', 'DONE', 'COMPLETED'].includes(statusUpper)) {
+    return ticket?.sla_is_overdue ? '已完成' : '已按时完成';
+  }
+  if (['CANCELLED', 'REJECTED'].includes(statusUpper)) {
+    return '';
+  }
+  const resp = String(ticket?.response_sla || '').trim();
+  const res = String(ticket?.resolution_sla || '').trim();
+  if (resp && res) return `预计响应 ${resp} · 处理时限 ${res}`;
+  if (resp) return `预计响应 ${resp}`;
+  if (res) return `处理时限 ${res}`;
+  return '';
+};
+
 const getTicketSlaView = (ticket) => {
   const statusUpper = String(ticket?.status || 'OPEN').trim().toUpperCase();
   let stage = String(ticket?.sla_stage || '').trim().toLowerCase();
@@ -1114,25 +1157,31 @@ const getTicketSlaView = (ticket) => {
   }
 
   if (stage === 'cancelled' || statusUpper === 'CANCELLED') {
+    const cancelLog = getLatestWorkflowLog(ticket, ['cancel']);
+    const cancelActor = resolveLogActorLabel(cancelLog);
+    const cancelLabel = cancelActor ? `已由${cancelActor}取消` : '已取消';
     return {
       isTerminal: true,
       stage: 'cancelled',
       icon: Ban,
       iconClass: 'text-text-muted',
-      badgeLabel: '已撤回取消',
-      summaryText: '工单已由申请人撤回，SLA 计时已终止',
+      badgeLabel: cancelLabel,
+      summaryText: cancelLabel,
     };
   }
 
   if (stage === 'completed' || ['RESOLVED', 'CLOSED', 'REJECTED', 'DONE', 'COMPLETED'].includes(statusUpper)) {
     if (statusUpper === 'REJECTED') {
+      const rejectLog = getLatestWorkflowLog(ticket, ['reject']);
+      const rejectActor = resolveLogActorLabel(rejectLog);
+      const rejectLabel = rejectActor ? `已由${rejectActor}驳回` : '已驳回';
       return {
         isTerminal: true,
         stage: 'completed',
         icon: XCircle,
         iconClass: 'text-status-danger',
-        badgeLabel: '审核已驳回',
-        summaryText: ticket?.review_comment ? `驳回原因：${ticket.review_comment}` : '审批未通过，工单流程已终止',
+        badgeLabel: rejectLabel,
+        summaryText: ticket?.review_comment ? `${rejectLabel}：${ticket.review_comment}` : rejectLabel,
       };
     }
     if (statusUpper === 'RESOLVED' || statusUpper === 'PENDING_CONFIRM') {
@@ -1142,7 +1191,7 @@ const getTicketSlaView = (ticket) => {
         icon: CheckCircle2,
         iconClass: 'text-status-success',
         badgeLabel: '已办结待验收',
-        summaryText: `处理阶段已完结（目标响应 ${ticket?.response_sla || '< 4 小时'} · 解决 ${ticket?.resolution_sla || '< 24 小时'}）`,
+        summaryText: `处理阶段已完结（预计响应 ${ticket?.response_sla || '< 4 小时'} · 处理时限 ${ticket?.resolution_sla || '< 24 小时'}）`,
       };
     }
     return {
@@ -1150,13 +1199,13 @@ const getTicketSlaView = (ticket) => {
       stage: 'completed',
       icon: CheckCircle2,
       iconClass: 'text-status-success',
-      badgeLabel: '已闭环归档',
-      summaryText: `SLA 已达标归档（响应 ${ticket?.response_sla || '< 4 小时'} · 解决 ${ticket?.resolution_sla || '< 24 小时'}）`,
+      badgeLabel: ticket?.sla_is_overdue ? '已完成归档' : '已按时完成',
+      summaryText: `${ticket?.sla_is_overdue ? '已完成并归档' : '已按时完成并归档'}（响应 ${ticket?.response_sla || '< 4 小时'} · 处理 ${ticket?.resolution_sla || '< 24 小时'}）`,
     };
   }
 
   const priority = String(ticket?.priority || 'P3').trim().toUpperCase();
-  const fallbackDur = SLA_FALLBACK_SECONDS[priority] || SLA_FALLBACK_SECONDS.P3;
+  const fallbackDur = TIME_LIMIT_FALLBACK_SECONDS[priority] || TIME_LIMIT_FALLBACK_SECONDS.P3;
   const totalSec = Math.max(
     1,
     Number(
@@ -1194,7 +1243,7 @@ const getTicketSlaView = (ticket) => {
       percent: 0,
       formatted,
       targetSla,
-      stageLabel: stage === 'resolve' ? '解决阶段已超时' : '响应阶段已超时',
+      stageLabel: stage === 'resolve' ? '处理已超时' : '响应已超时',
       stateTag: '已超时',
       accent: 'var(--status-danger)',
       ink: 'var(--status-danger)',
@@ -1215,8 +1264,8 @@ const getTicketSlaView = (ticket) => {
       percent,
       formatted,
       targetSla,
-      stageLabel: '解决阶段 SLA',
-      stateTag: nearDeadline ? '临近超时' : '处理中',
+      stageLabel: '处理倒计时',
+      stateTag: nearDeadline ? '即将到期' : '处理中',
       accent: nearDeadline ? 'var(--status-approval)' : 'var(--status-success)',
       ink: 'var(--text-main)',
       toneClass: nearDeadline
@@ -1237,8 +1286,8 @@ const getTicketSlaView = (ticket) => {
     percent,
     formatted,
     targetSla,
-    stageLabel: '响应阶段 SLA',
-    stateTag: nearResponse ? '临近超时' : '待响应',
+    stageLabel: '响应倒计时',
+    stateTag: nearResponse ? '即将到期' : '待响应',
     accent: nearResponse ? 'var(--status-danger)' : 'var(--status-approval)',
     ink: 'var(--text-main)',
     toneClass: nearResponse
@@ -1255,6 +1304,14 @@ const getTicketStepperState = (ticket) => {
   const reviewerHint = ticket?.reviewer_name ? `${ticket.reviewer_name} 已核准` : '主管已核准';
   const assigneeLabel = ticket?.assignee_name || ticket?.assignee_username || '部门专员';
 
+  const cancelLog = s === 'CANCELLED' ? getLatestWorkflowLog(ticket, ['cancel']) : null;
+  const cancelActor = resolveLogActorLabel(cancelLog);
+  const cancelActorLabel = cancelActor ? `已由${cancelActor}取消` : '已取消';
+
+  const rejectLog = s === 'REJECTED' ? getLatestWorkflowLog(ticket, ['reject']) : null;
+  const rejectActor = resolveLogActorLabel(rejectLog);
+  const rejectActorLabel = rejectActor ? `已由${rejectActor}驳回` : '已驳回';
+
   let branchBadge = null;
   let accentColor = undefined;
   let activeIcon = undefined;
@@ -1269,7 +1326,7 @@ const getTicketStepperState = (ticket) => {
   } else if (s === 'REJECTED') {
     branchBadge = {
       icon: XCircle,
-      label: '审批已驳回',
+      label: rejectActorLabel,
       cls: 'bg-bg-card border-status-danger/45 text-status-danger',
     };
     accentColor = 'var(--status-danger)';
@@ -1277,7 +1334,7 @@ const getTicketStepperState = (ticket) => {
   } else if (s === 'CANCELLED') {
     branchBadge = {
       icon: Ban,
-      label: '已撤回取消',
+      label: cancelActorLabel,
       cls: 'bg-bg-card border-border-strong text-text-muted',
     };
     activeIcon = h(Ban, { size: 12, strokeWidth: 2.2 });
@@ -1297,9 +1354,11 @@ const getTicketStepperState = (ticket) => {
       s === 'PENDING_APPROVAL'
         ? '等待部门主管审核'
         : s === 'REJECTED'
-          ? ticket?.review_comment || '主管审核未通过，工单已终止'
+          ? ticket?.review_comment || (rejectActor ? `${rejectActorLabel}，工单已终止` : '审批未通过，工单已终止')
           : s === 'CANCELLED' && step === 2
-            ? '审批阶段已由申请人撤回'
+            ? cancelActor
+              ? `审批阶段${cancelActorLabel}`
+              : '审批阶段已取消'
             : reviewerHint;
 
     const execDetail =
@@ -1310,7 +1369,9 @@ const getTicketStepperState = (ticket) => {
           : ['OPEN', 'APPROVED', 'ASSIGNED'].includes(s)
             ? '待责任部门接单处理'
             : s === 'CANCELLED' && step === 3
-              ? '办理阶段已由申请人撤回'
+              ? cancelActor
+                ? `办理阶段${cancelActorLabel}`
+                : '办理阶段已取消'
               : `${assigneeLabel} 已处理完成`;
 
     const confirmDetail = ['RESOLVED', 'PENDING_CONFIRM'].includes(s)
@@ -1345,10 +1406,12 @@ const getTicketStepperState = (ticket) => {
       : s === 'IN_PROGRESS'
         ? `${assigneeLabel} 正在执行处理`
         : ['OPEN', 'APPROVED', 'ASSIGNED'].includes(s)
-          ? '免审批工单，待部门接单处理'
-          : s === 'CANCELLED'
-            ? '已由申请人撤回取消'
-            : `${assigneeLabel} 已处理完成`;
+          ? '无需前置审批，待部门接单处理'
+          : s === 'REJECTED'
+            ? ticket?.review_comment || rejectActorLabel
+            : s === 'CANCELLED'
+              ? cancelActorLabel
+              : `${assigneeLabel} 已处理完成`;
 
   return {
     step,
@@ -1363,8 +1426,35 @@ const getTicketStepperState = (ticket) => {
   };
 };
 
-const getActionLabel = (actionKey) => ACTION_META[actionKey]?.label || actionKey;
-const getActionPlaceholder = (actionKey) => ACTION_META[actionKey]?.placeholder || '请输入操作备注（可选）';
+const isSelfApplicant = (ticket) =>
+  Boolean(
+    authStore.currentUsername &&
+    ticket?.applicant_username &&
+    ticket.applicant_username === authStore.currentUsername
+  );
+
+const getActionLabel = (actionKey, ticket = null) => {
+  if (actionKey === 'cancel' && ticket && isSelfApplicant(ticket)) {
+    return '撤回工单';
+  }
+  return ACTION_META[actionKey]?.label || actionKey;
+};
+
+const getActionPlaceholder = (actionKey, ticket = null) => {
+  if (actionKey === 'cancel' && ticket && isSelfApplicant(ticket)) {
+    return '请说明撤回原因（可选）';
+  }
+  return ACTION_META[actionKey]?.placeholder || '请输入操作备注（可选）';
+};
+
+const getLogActionLabel = (log) => {
+  const actionKey = String(log?.action || '').trim();
+  if (actionKey === 'cancel') {
+    const roleKey = String(log?.actor_role || '').trim().toLowerCase();
+    return roleKey === 'employee' ? '撤回' : '取消';
+  }
+  return ACTION_META[actionKey]?.label || actionKey;
+};
 
 const getActionIcon = (actionKey) => {
   if (actionKey === 'approve' || actionKey === 'close') return CheckCircle2;
@@ -1486,9 +1576,10 @@ const cancelActionPrompt = () => {
 const confirmTicketAction = async () => {
   if (!actionPrompt.value) return;
   const { ticketId, action, comment } = actionPrompt.value;
+  const targetTicket = ticketStore.tickets.find((item) => item.ticket_id === ticketId) || null;
   const res = await ticketStore.performAction(ticketId, action, comment);
   if (res.success) {
-    feedbackMessage.value = `工单 ${ticketId} 已完成「${getActionLabel(action)}」流转。`;
+    feedbackMessage.value = `工单 ${ticketId} 已完成「${getActionLabel(action, targetTicket)}」流转。`;
     actionPrompt.value = null;
     expandedLogs.value = {
       ...expandedLogs.value,

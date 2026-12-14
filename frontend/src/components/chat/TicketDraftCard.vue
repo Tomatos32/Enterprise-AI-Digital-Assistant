@@ -46,7 +46,7 @@
         </div>
       </div>
 
-      <!-- Concise Ticket Overview (Hides internal draft IDs & verbose SLA tables) -->
+      <!-- Concise Ticket Overview (Hides internal draft IDs & internal dispatch details) -->
       <div v-if="isConfirmed && receiptItems.length > 0" class="space-y-2">
         <div
           v-for="(item, idx) in receiptItems"

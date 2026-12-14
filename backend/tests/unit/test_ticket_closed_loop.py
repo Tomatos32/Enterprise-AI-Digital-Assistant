@@ -1,6 +1,7 @@
 """Unit & Integration Tests for 6-Department Closed-Loop Tickets, RBAC & Cognitive Routing."""
 
 import importlib
+import json
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -19,6 +20,7 @@ import backend.db.session as db_session_module
 from backend.core.departments import (
     TICKET_SLA_DURATIONS,
     TICKET_SLA_METRICS,
+    build_initial_workflow_logs,
     compute_ticket_sla_fields,
     format_utc_iso,
     get_ticket_sla_durations,
@@ -30,6 +32,7 @@ from backend.graph.state import AgentState
 from backend.main import app
 from backend.models.approval import Approval
 from backend.models.ticket import Ticket
+from backend.tools.impl.ticket_tools import _TICKET_CLARIFICATION_QUESTION
 from backend.tools.slot_extractor import extract_slots_for_tool
 
 
@@ -842,3 +845,325 @@ def test_ticket_api_and_mock_adapter_expose_sla_utc_contract(
     _parse_utc_z(fallback_res["sla_response_deadline"])
     _parse_utc_z(fallback_res["sla_resolve_deadline"])
     _parse_utc_z(fallback_res["sla_server_now"])
+
+
+def test_ticket_initial_logs_and_clarification_dejargon(client: TestClient):
+    """Verifies initial workflow logs and clarification prompt use natural wording with zero '归口'."""
+    logs = json.loads(
+        build_initial_workflow_logs(
+            initial_status="PENDING_APPROVAL",
+            department_code="IT",
+            ticket_type="ASSET_LOAN",
+            actor_username="emp_rd",
+            actor_name="李娜",
+            actor_role="employee",
+        )
+    )
+    assert len(logs) == 1
+    assert logs[0]["comment"] == "提交设备借用工单，分配至IT运维部"
+    assert "归口" not in logs[0]["comment"]
+
+    emp_rd_headers = _auth_header(client, "emp_rd")
+    create_resp = client.post(
+        "/api/v1/tickets",
+        json={
+            "title": "申请借用测试投影仪",
+            "description": "周五客户技术交流演示使用半天",
+            "department": "IT",
+            "ticket_type": "ASSET_LOAN",
+            "priority": "P3",
+        },
+        headers=emp_rd_headers,
+    )
+    assert create_resp.status_code == 200
+    created_data = create_resp.json()["data"]
+    assert created_data["workflow_logs"][0]["comment"] == "提交设备借用工单，分配至IT运维部"
+    assert "归口" not in created_data["workflow_logs"][0]["comment"]
+
+    assert "归口" not in _TICKET_CLARIFICATION_QUESTION
+    assert "自动分配至对应部门" in _TICKET_CLARIFICATION_QUESTION
+    assert "为确保工单准确派发与处理，请补充以下信息：" in _TICKET_CLARIFICATION_QUESTION
+    for kw in ("工单", "主题", "描述"):
+        assert kw in _TICKET_CLARIFICATION_QUESTION
+
+
+def test_ticket_action_403_permission_message_dejargon(client: TestClient):
+    """Verifies 403 permission error message removes '部门归口' jargon."""
+    emp_rd_headers = _auth_header(client, "emp_rd")
+    mgr_hr_headers = _auth_header(client, "mgr_hr")
+
+    create_resp = client.post(
+        "/api/v1/tickets",
+        json={
+            "title": "IT 权限开通申请",
+            "description": "需要开通代码仓库只读权限",
+            "department": "IT",
+            "ticket_type": "ASSET_LOAN",
+            "priority": "P2",
+        },
+        headers=emp_rd_headers,
+    )
+    assert create_resp.status_code == 200
+    ticket_id = create_resp.json()["data"]["ticket_id"]
+
+    cross_mgr_resp = client.post(
+        f"/api/v1/tickets/{ticket_id}/action",
+        json={"action": "approve"},
+        headers=mgr_hr_headers,
+    )
+    assert cross_mgr_resp.status_code == 403
+    msg = cross_mgr_resp.json()["message"]
+    assert "归口" not in msg
+    assert "所属部门与角色权限" in msg
+
+    self_approve_resp = client.post(
+        f"/api/v1/tickets/{ticket_id}/action",
+        json={"action": "approve"},
+        headers=emp_rd_headers,
+    )
+    assert self_approve_resp.status_code == 403
+    assert "归口" not in self_approve_resp.json()["message"]
+
+
+def test_ticket_cancel_reject_close_actor_attribution_and_default_comments(client: TestClient):
+    """Verifies cancel/reject/close default comments and actor metadata match the real acting user."""
+    emp_rd_headers = _auth_header(client, "emp_rd")
+    mgr_it_headers = _auth_header(client, "mgr_it")
+    admin_headers = _auth_header(client, "admin")
+
+    def _create_it_ticket(title: str, headers: dict, ticket_type: str = "ASSET_LOAN") -> str:
+        resp = client.post(
+            "/api/v1/tickets",
+            json={
+                "title": title,
+                "description": f"{title}详情说明",
+                "department": "IT",
+                "ticket_type": ticket_type,
+                "priority": "P2",
+            },
+            headers=headers,
+        )
+        assert resp.status_code == 200
+        return resp.json()["data"]["ticket_id"]
+
+    # 1. Employee self-cancel
+    t_emp_cancel = _create_it_ticket("员工自助撤回测试", emp_rd_headers)
+    res_emp_cancel = client.post(
+        f"/api/v1/tickets/{t_emp_cancel}/action",
+        json={"action": "cancel", "comment": ""},
+        headers=emp_rd_headers,
+    )
+    assert res_emp_cancel.status_code == 200
+    emp_log = res_emp_cancel.json()["data"]["workflow_logs"][-1]
+    assert emp_log["actor_username"] == "emp_rd"
+    assert emp_log["actor_name"] == "李娜"
+    assert emp_log["actor_role"] == "employee"
+    assert emp_log["comment"] == "由申请人 李娜 自助撤回工单"
+
+    # 2. Manager cancels employee ticket (must NOT attribute to applicant)
+    t_mgr_cancel = _create_it_ticket("主管取消员工工单测试", emp_rd_headers)
+    res_mgr_cancel = client.post(
+        f"/api/v1/tickets/{t_mgr_cancel}/action",
+        json={"action": "cancel", "comment": ""},
+        headers=mgr_it_headers,
+    )
+    assert res_mgr_cancel.status_code == 200
+    mgr_log = res_mgr_cancel.json()["data"]["workflow_logs"][-1]
+    assert mgr_log["actor_username"] == "mgr_it"
+    assert mgr_log["actor_name"] == "张伟"
+    assert mgr_log["actor_role"] == "manager"
+    assert mgr_log["comment"] == "由部门主管 张伟 取消工单"
+    assert "申请人" not in mgr_log["comment"]
+
+    # 3. Manager cancels own ticket -> attributed as applicant
+    t_mgr_self = _create_it_ticket("主管撤回本人提交工单", mgr_it_headers)
+    res_mgr_self = client.post(
+        f"/api/v1/tickets/{t_mgr_self}/action",
+        json={"action": "cancel"},
+        headers=mgr_it_headers,
+    )
+    assert res_mgr_self.status_code == 200
+    mgr_self_log = res_mgr_self.json()["data"]["workflow_logs"][-1]
+    assert mgr_self_log["actor_username"] == "mgr_it"
+    assert mgr_self_log["actor_name"] == "张伟"
+    assert mgr_self_log["actor_role"] == "manager"
+    assert mgr_self_log["comment"] == "由申请人 张伟 撤回工单"
+
+    # 4. Admin cancels employee ticket (must NOT attribute to applicant)
+    t_adm_cancel = _create_it_ticket("管理员取消员工工单测试", emp_rd_headers)
+    res_adm_cancel = client.post(
+        f"/api/v1/tickets/{t_adm_cancel}/action",
+        json={"action": "cancel"},
+        headers=admin_headers,
+    )
+    assert res_adm_cancel.status_code == 200
+    adm_log = res_adm_cancel.json()["data"]["workflow_logs"][-1]
+    assert adm_log["actor_username"] == "admin"
+    assert adm_log["actor_name"] == "周明辉"
+    assert adm_log["actor_role"] == "admin"
+    assert adm_log["comment"] == "由系统管理员 周明辉 取消工单"
+    assert "申请人" not in adm_log["comment"]
+
+    # 5. Headless (current_user is None) cancel fallback
+    t_headless_cancel = _create_it_ticket("无头取消测试", emp_rd_headers)
+    res_headless_cancel = client.post(
+        f"/api/v1/tickets/{t_headless_cancel}/action",
+        json={"action": "cancel"},
+    )
+    assert res_headless_cancel.status_code == 200
+    headless_log = res_headless_cancel.json()["data"]["workflow_logs"][-1]
+    assert headless_log["actor_username"] == "system"
+    assert headless_log["actor_name"] == "系统管理员"
+    assert headless_log["actor_role"] == "admin"
+    assert headless_log["comment"] == "由系统管理员取消工单"
+
+    # 6. Reject by manager / admin / headless / explicit comment
+    t_mgr_reject = _create_it_ticket("主管驳回测试", emp_rd_headers)
+    res_mgr_reject = client.post(
+        f"/api/v1/tickets/{t_mgr_reject}/action",
+        json={"action": "reject", "comment": ""},
+        headers=mgr_it_headers,
+    )
+    assert res_mgr_reject.status_code == 200
+    mgr_rej_data = res_mgr_reject.json()["data"]
+    assert mgr_rej_data["review_comment"] == "由部门主管 张伟 驳回申请"
+    assert mgr_rej_data["workflow_logs"][-1]["actor_name"] == "张伟"
+    assert mgr_rej_data["workflow_logs"][-1]["actor_role"] == "manager"
+    assert mgr_rej_data["workflow_logs"][-1]["comment"] == "由部门主管 张伟 驳回申请"
+
+    t_adm_reject = _create_it_ticket("管理员驳回测试", emp_rd_headers)
+    res_adm_reject = client.post(
+        f"/api/v1/tickets/{t_adm_reject}/action",
+        json={"action": "reject"},
+        headers=admin_headers,
+    )
+    assert res_adm_reject.status_code == 200
+    adm_rej_data = res_adm_reject.json()["data"]
+    assert adm_rej_data["review_comment"] == "由系统管理员 周明辉 驳回申请"
+    assert adm_rej_data["workflow_logs"][-1]["actor_name"] == "周明辉"
+    assert adm_rej_data["workflow_logs"][-1]["actor_role"] == "admin"
+    assert adm_rej_data["workflow_logs"][-1]["comment"] == "由系统管理员 周明辉 驳回申请"
+
+    t_headless_reject = _create_it_ticket("无头驳回测试", emp_rd_headers)
+    res_headless_reject = client.post(
+        f"/api/v1/tickets/{t_headless_reject}/action",
+        json={"action": "reject"},
+    )
+    assert res_headless_reject.status_code == 200
+    assert res_headless_reject.json()["data"]["review_comment"] == "审核已驳回"
+    assert res_headless_reject.json()["data"]["workflow_logs"][-1]["comment"] == "审核已驳回"
+
+    t_custom_reject = _create_it_ticket("自定义驳回意见测试", emp_rd_headers)
+    res_custom_reject = client.post(
+        f"/api/v1/tickets/{t_custom_reject}/action",
+        json={"action": "reject", "comment": "库存暂无备用机"},
+        headers=mgr_it_headers,
+    )
+    assert res_custom_reject.status_code == 200
+    assert res_custom_reject.json()["data"]["review_comment"] == "库存暂无备用机"
+    assert res_custom_reject.json()["data"]["workflow_logs"][-1]["comment"] == "库存暂无备用机"
+
+    # 7. Close distinguishes self-applicant vs manager/admin
+    for closer_headers, expected_close_comment in [
+        (emp_rd_headers, "申请人确认并关闭工单"),
+        (mgr_it_headers, "由部门主管 张伟 确认并关闭工单"),
+        (admin_headers, "由系统管理员 周明辉 确认并关闭工单"),
+    ]:
+        t_close = _create_it_ticket("关闭主体测试", emp_rd_headers, ticket_type="REPAIR")
+        assert (
+            client.post(
+                f"/api/v1/tickets/{t_close}/action",
+                json={"action": "resolve"},
+                headers=mgr_it_headers,
+            ).status_code
+            == 200
+        )
+        res_close = client.post(
+            f"/api/v1/tickets/{t_close}/action",
+            json={"action": "close"},
+            headers=closer_headers,
+        )
+        assert res_close.status_code == 200
+        assert res_close.json()["data"]["workflow_logs"][-1]["comment"] == expected_close_comment
+
+
+def test_serialize_ticket_and_sla_backward_compatibility(client: TestClient):
+    """Ensures _serialize_ticket and compute_ticket_sla_fields preserve all legacy & SLA contract keys."""
+    emp_rd_headers = _auth_header(client, "emp_rd")
+    create_resp = client.post(
+        "/api/v1/tickets",
+        json={
+            "title": "兼容性校验报修工单",
+            "description": "验证序列化字段向后兼容",
+            "department": "IT",
+            "ticket_type": "REPAIR",
+            "priority": "P1",
+        },
+        headers=emp_rd_headers,
+    )
+    assert create_resp.status_code == 200
+    created = create_resp.json()["data"]
+    detail = client.get(f"/api/v1/tickets/{created['ticket_id']}", headers=emp_rd_headers).json()["data"]
+
+    expected_keys = {
+        "ticket_id",
+        "title",
+        "description",
+        "ticket_type",
+        "ticket_type_label",
+        "requires_approval",
+        "priority",
+        "department",
+        "department_name",
+        "status",
+        "status_label",
+        "applicant_username",
+        "applicant_name",
+        "applicant_department",
+        "assignee_username",
+        "assignee_name",
+        "reviewer_username",
+        "reviewer_name",
+        "review_comment",
+        "resolution_note",
+        "response_sla",
+        "resolution_sla",
+        "action_taken",
+        "workflow_logs",
+        "allowed_actions",
+        "approved_at",
+        "started_at",
+        "resolved_at",
+        "closed_at",
+        "created_at",
+        "updated_at",
+        "sla_response_deadline",
+        "sla_resolve_deadline",
+        "sla_server_now",
+        "sla_total_seconds",
+        "sla_response_total_seconds",
+        "sla_resolve_total_seconds",
+        "sla_stage",
+        "sla_is_overdue",
+    }
+    assert expected_keys.issubset(created.keys())
+    assert expected_keys.issubset(detail.keys())
+    assert detail["response_sla"] == TICKET_SLA_METRICS["P1"]["response_sla"]
+    assert detail["resolution_sla"] == TICKET_SLA_METRICS["P1"]["resolution_sla"]
+    assert detail["action_taken"] == TICKET_SLA_METRICS["P1"]["action"]
+    assert detail["sla_stage"] == "response"
+    assert detail["sla_total_seconds"] == 900
+    assert detail["sla_response_total_seconds"] == 900
+    assert detail["sla_resolve_total_seconds"] == 7200
+    assert detail["sla_is_overdue"] is False
+
+    sla_calc = compute_ticket_sla_fields(
+        priority="P1",
+        status="OPEN",
+        created_at=datetime(2026, 12, 14, 0, 0, 0),
+        started_at=None,
+        now_utc=datetime(2026, 12, 14, 0, 5, 0),
+    )
+    assert sla_calc["sla_stage"] == "response"
+    assert sla_calc["sla_total_seconds"] == 900
+    assert sla_calc["sla_is_overdue"] is False

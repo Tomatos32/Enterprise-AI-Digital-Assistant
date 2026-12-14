@@ -722,6 +722,50 @@ def create_ticket_api(
     return {"status": "SUCCESS", "data": _serialize_ticket(t_obj, current_user)}
 
 
+def _resolve_action_default_comment(
+    action: str,
+    current_user: Optional[UserPayload],
+    actor_name: str,
+    actor_role: str,
+    is_self_applicant: bool,
+) -> str:
+    """Builds natural-language default workflow comment attributed to the real actor."""
+    if action == "approve":
+        return "审批通过"
+    if action == "reject":
+        if current_user is None:
+            return "审核已驳回"
+        if actor_role == "manager":
+            return f"由部门主管 {actor_name} 驳回申请"
+        if actor_role == "admin":
+            return f"由系统管理员 {actor_name} 驳回申请"
+        return "审核已驳回"
+    if action == "start":
+        return "开始受理处置"
+    if action == "resolve":
+        return "处理完成，待确认关闭"
+    if action == "close":
+        if current_user is None:
+            return "由系统管理员确认并关闭工单"
+        if is_self_applicant:
+            return "申请人确认并关闭工单"
+        role_label = "部门主管" if actor_role == "manager" else "系统管理员"
+        return f"由{role_label} {actor_name} 确认并关闭工单"
+    if action == "reopen":
+        return "退回重开处置"
+    if action == "cancel":
+        if current_user is None:
+            return "由系统管理员取消工单"
+        if is_self_applicant and actor_role == "employee":
+            return f"由申请人 {actor_name} 自助撤回工单"
+        if is_self_applicant:
+            return f"由申请人 {actor_name} 撤回工单"
+        if actor_role == "manager":
+            return f"由部门主管 {actor_name} 取消工单"
+        return f"由系统管理员 {actor_name} 取消工单"
+    return action
+
+
 @router.post("/{ticket_id}/action")
 def perform_ticket_action(
     ticket_id: str,
@@ -739,7 +783,7 @@ def perform_ticket_action(
         raise HTTPException(status_code=404, detail=f"未找到工单 '{ticket_id}'")
 
     if not _can_perform_action(current_user, ticket, action):
-        raise PermissionDeniedError("当前身份无权对该工单执行此操作，请确认部门归口与角色权限")
+        raise PermissionDeniedError("当前身份无权对该工单执行此操作，请确认所属部门与角色权限")
 
     prev_status = str(ticket.status or "OPEN").upper()
     next_status = TRANSITION_TABLE.get(prev_status, {}).get(action)
@@ -754,6 +798,16 @@ def perform_ticket_action(
     actor_username = current_user.username if current_user else "system"
     actor_name = (current_user.display_name or current_user.username) if current_user else "系统管理员"
     actor_role = current_user.role.value if current_user else "admin"
+    is_self_applicant = bool(
+        current_user and ticket.applicant_username and ticket.applicant_username == current_user.username
+    )
+    default_comment = _resolve_action_default_comment(
+        action=action,
+        current_user=current_user,
+        actor_name=actor_name,
+        actor_role=actor_role,
+        is_self_applicant=is_self_applicant,
+    )
 
     if action == "approve":
         ticket.reviewer_username = actor_username
@@ -763,7 +817,7 @@ def perform_ticket_action(
     elif action == "reject":
         ticket.reviewer_username = actor_username
         ticket.reviewer_name = actor_name
-        ticket.review_comment = comment or "主管审核驳回"
+        ticket.review_comment = comment or default_comment
     elif action == "start":
         _assign_ticket_handler(db, ticket, req.assignee_username, actor_username, actor_name)
         ticket.started_at = now_utc
@@ -777,15 +831,6 @@ def perform_ticket_action(
         ticket.closed_at = None
 
     logs = _parse_workflow_logs(ticket)
-    default_comments = {
-        "approve": "审批通过",
-        "reject": "审批驳回",
-        "start": "开始受理处置",
-        "resolve": "处理完成，待确认关闭",
-        "close": "申请人确认并关闭工单",
-        "reopen": "退回重开处置",
-        "cancel": "取消工单",
-    }
     logs.append(
         {
             "action": action,
@@ -794,7 +839,7 @@ def perform_ticket_action(
             "actor_username": actor_username,
             "actor_name": actor_name,
             "actor_role": actor_role,
-            "comment": comment or default_comments.get(action, action),
+            "comment": comment or default_comment,
             "timestamp": now_utc.strftime("%Y-%m-%d %H:%M:%S"),
         }
     )

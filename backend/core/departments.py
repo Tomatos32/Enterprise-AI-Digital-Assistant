@@ -369,7 +369,7 @@ def build_initial_workflow_logs(
             "actor_username": actor_username or "system",
             "actor_name": actor_name or "企业员工",
             "actor_role": actor_role or "employee",
-            "comment": f"发起{type_label}工单（归口：{dept_name}）",
+            "comment": f"提交{type_label}工单，分配至{dept_name}",
             "timestamp": ts,
         }
     ]
