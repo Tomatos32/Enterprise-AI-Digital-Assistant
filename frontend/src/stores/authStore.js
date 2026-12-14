@@ -257,6 +257,51 @@ export const useAuthStore = defineStore('auth', () => {
     }
   };
 
+  const extractErrorDetail = (detail) => {
+    if (typeof detail === 'string') return detail;
+    if (Array.isArray(detail) && detail.length > 0) {
+      const first = detail[0];
+      if (first && typeof first.msg === 'string') return first.msg;
+    }
+    return '';
+  };
+
+  const register = async (username, password) => {
+    isLoading.value = true;
+    authError.value = '';
+    try {
+      const resp = await fetch('/api/v1/auth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: String(username || '').trim(),
+          password: String(password || ''),
+        }),
+      });
+      let json = {};
+      try {
+        json = await resp.json();
+      } catch {
+        json = {};
+      }
+      if (!resp.ok || (typeof json.code === 'number' && json.code >= 400)) {
+        const msg =
+          json.message ||
+          extractErrorDetail(json.detail) ||
+          '注册失败，请检查输入信息';
+        authError.value = msg;
+        return { success: false, error: msg };
+      }
+      return { success: true, user: json.data };
+    } catch (err) {
+      const msg = err?.message || '无法连接认证服务，请确认后端运行正常';
+      authError.value = msg;
+      return { success: false, error: msg };
+    } finally {
+      isLoading.value = false;
+    }
+  };
+
   const switchRole = async (targetRoleOrUsername) => {
     isLoading.value = true;
     authError.value = '';
@@ -407,6 +452,7 @@ export const useAuthStore = defineStore('auth', () => {
     clearPermissionNotice,
     fetchDemoIdentities,
     login,
+    register,
     switchRole,
     fetchMe,
     logout,

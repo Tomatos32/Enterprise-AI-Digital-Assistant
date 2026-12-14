@@ -88,7 +88,7 @@
 
 #### 2.1.3 获取演示身份列表（仅限开发/测试或 Mock 模式）
 - **接口路径**：`GET /auth/identities`
-- **功能描述**：从 MySQL `users` 表查询并返回 9 个预设演示账号（`User.username IS NOT NULL`，覆盖 `employee`、`emp_rd`、六大制度域部门主管 `mgr_it`/`mgr_hr`/`manager`/`mgr_finance`/`mgr_security`/`mgr_cs` 与 `admin`，均携带标准化 `department_code`，绝不包含密码或 `hashed_password`）；在 `ENVIRONMENT=production` 且 `USE_MOCK_SYSTEMS=False` 时返回 `403`。
+- **功能描述**：从 MySQL `users` 表查询并返回 9 个预设演示账号（严格按 `User.username.in_(DEMO_ACCOUNT_ORDER)` 过滤，覆盖 `employee`、`emp_rd`、六大制度域部门主管 `mgr_it`/`mgr_hr`/`manager`/`mgr_finance`/`mgr_security`/`mgr_cs` 与 `admin`，均携带标准化 `department_code`，绝不包含密码或 `hashed_password`；自助注册员工账号不会出现在演示列表中）；在 `ENVIRONMENT=production` 且 `USE_MOCK_SYSTEMS=False` 时返回 `403`。
 - **响应 Data**:
   ```json
   {
@@ -110,7 +110,7 @@
 
 #### 2.1.4 快捷角色上下文切换（仅限开发/测试或 Mock 模式）
 - **接口路径**：`POST /auth/switch-role`
-- **功能描述**：在开发/演示模式下从 `users` 表检索目标身份（`User.username IS NOT NULL`）并签发真实 JWT Access Token；支持按 `username` 精确切换至 9 个演示账号之一，或在仅传 `role` 时优先回落至规范账号（`employee` / `manager` / `admin`）。生产环境禁用并返回 `403`。
+- **功能描述**：在开发/演示模式下从 `users` 表检索目标身份并签发真实 JWT Access Token；严格限定 `DEMO_ACCOUNT_ORDER` 中的 9 个预设演示账号之一（传入非演示或自助注册用户名返回 HTTP `404`，仅传 `role` 时亦限定在 `DEMO_ACCOUNT_ORDER` 内回落）。生产环境禁用并返回 `403`。
 - **请求 Body (JSON)**:
   ```json
   {
@@ -118,6 +118,36 @@
   }
   ```
 - **响应 Data**：与 `POST /auth/login` 保持一致（含 `department_code`）。
+
+#### 2.1.5 员工自助注册（RBAC 锁定普通员工角色）
+- **接口路径**：`POST /auth/register`（完整路径：`POST /api/v1/auth/register`）
+- **功能描述**：面向前端登录/注册一体化页面的员工自助注册接口（公开访问）。仅接受 `username` 与 `password` 两个字段（客户端附带的 `role`/`department`/`rank` 等额外字段均由服务端忽略），服务端强制锁定 `role="employee"`、`role_label="普通员工"`、`department="综合事务部"`、`department_code="IT"`、`title="企业员工"`、`rank="P5"`、`status="Active"`，并使用 `get_password_hash()`（bcrypt）持久化写入 MySQL `users` 表。注册成功后**绝不签发 JWT Token，绝不回传明文密码或 `hashed_password`**。
+- **参数校验与冲突语义**：
+  - `username`：去除首尾空白后长度需为 `3..64` 个字符，且仅允许 `[A-Za-z0-9_.-]+`；不合法返回 HTTP `400`。
+  - `password`：长度需为 `6..128` 个字符且 UTF-8 编码不超过 `72` 字节（满足 bcrypt 安全上限）；不合法返回 HTTP `400`。
+  - 唯一性与保留名保护：前置幂等执行 `seed_demo_users(db)`，大小写不敏感拦截 9 个演示保留账号及已存在 `User.username`（含并发 `IntegrityError` 回滚拦截），冲突统一返回 HTTP `409`（`{"code": 409, "message": "用户名已存在，请更换其他用户名", "data": null}`）。
+- **请求 Body (JSON)**:
+  ```json
+  {
+    "username": "alice_01",
+    "password": "<your-password>"
+  }
+  ```
+- **响应 Data (HTTP 200)**:
+  ```json
+  {
+    "code": 200,
+    "message": "success",
+    "data": {
+      "username": "alice_01",
+      "display_name": "alice_01",
+      "role": "employee",
+      "role_label": "普通员工",
+      "department": "综合事务部",
+      "department_code": "IT"
+    }
+  }
+  ```
 
 ---
 

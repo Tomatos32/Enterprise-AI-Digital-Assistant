@@ -59,7 +59,7 @@ def serialize_demo_identity(user: User) -> Dict[str, str]:
 
 def _query_demo_identities(db: Session) -> List[Dict[str, str]]:
     seed_demo_users(db)
-    users = db.query(User).filter(User.username.isnot(None)).all()
+    users = db.query(User).filter(User.username.in_(DEMO_ACCOUNT_ORDER)).all()
     users.sort(key=lambda u: (_ORDER_INDEX.get(str(u.username or ""), len(_ORDER_INDEX)), u.id))
     return [serialize_demo_identity(u) for u in users if u.username]
 

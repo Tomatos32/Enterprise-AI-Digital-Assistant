@@ -1,221 +1,358 @@
 <template>
-  <div class="relative min-h-screen w-full bg-bg-main text-text-main flex flex-col justify-between p-4 sm:p-8 overflow-hidden transition-colors duration-180">
-    <!-- Subtle Monochrome Architectural Dot Grid Backdrop -->
-    <DotGridBackdrop :gap="24" :dot-size="1" :radius="150" />
+  <div
+    class="login-page h-screen w-full overflow-x-hidden overflow-y-auto relative"
+    style="background:#06060f"
+  >
+    <!-- Fixed Full-Viewport WebGL Fluid Backdrop -->
+    <div class="fixed inset-0 z-0 pointer-events-none" aria-hidden="true">
+      <DarkVeil
+        :hue-shift="0"
+        :noise-intensity="0"
+        :scanline-intensity="0"
+        :speed="0.5"
+        :scanline-frequency="0"
+        :warp-amount="0"
+        :resolution-scale="1"
+      />
+    </div>
 
-    <!-- Top Bar: Brand & Theme Toggle -->
-    <header class="relative z-10 max-w-5xl w-full mx-auto flex items-center justify-between">
-      <div class="flex items-center gap-3">
-        <div class="w-9 h-9 rounded-lg bg-action-primary text-action-primary-fg flex items-center justify-center shrink-0">
-          <Layers class="w-4 h-4" />
+    <!-- Subtle Floating Workspace Theme Toggle (Syncs Main Workspace Light/Dark Preference) -->
+    <button
+      type="button"
+      @click="toggleTheme"
+      :title="isDark ? '切换工作台为日间模式' : '切换工作台为夜间模式'"
+      :aria-label="isDark ? '切换工作台为日间模式' : '切换工作台为夜间模式'"
+      class="fixed top-4 right-4 sm:top-6 sm:right-6 z-20 w-9 h-9 rounded-full bg-white/10 hover:bg-white/15 border border-white/15 backdrop-blur-md text-white/80 hover:text-white flex items-center justify-center transition-all duration-200 cursor-pointer"
+    >
+      <Sun v-if="isDark" class="w-4 h-4" />
+      <Moon v-else class="w-4 h-4" />
+    </button>
+
+    <!-- Scroll-Safe Centered Viewport Container -->
+    <div class="min-h-full w-full flex items-center justify-center p-4 sm:p-6 relative z-10">
+      <div class="login-card flex w-full max-w-5xl rounded-3xl shadow-2xl min-h-[600px] backdrop-blur-sm relative transition-all duration-500">
+        <!-- Left Side: Brand Emblem & Three-Language Staggered Decrypted Taglines -->
+        <div class="hidden md:flex w-1/2 relative flex-col items-center justify-center overflow-hidden px-12 py-14 left-panel">
+          <!-- Inner Glow -->
+          <div class="absolute inset-0 bg-gradient-to-br from-[#0052D4]/25 via-[#090979]/15 to-transparent pointer-events-none" />
+
+          <!-- Brand Logo: Top-Left Corner (Enterprise AI Digital Assistant) -->
+          <div class="absolute top-7 left-8 z-20 select-none flex items-center gap-3">
+            <svg
+              width="40"
+              height="40"
+              viewBox="0 0 40 40"
+              fill="none"
+              xmlns="http://www.w3.org/2000/svg"
+              aria-hidden="true"
+              class="shrink-0 drop-shadow-[0_4px_14px_rgba(0,82,212,0.45)]"
+            >
+              <rect width="40" height="40" rx="12" fill="url(#ea_brand_bg)" fill-opacity="0.92" />
+              <rect
+                x="0.75"
+                y="0.75"
+                width="38.5"
+                height="38.5"
+                rx="11.25"
+                stroke="white"
+                stroke-opacity="0.2"
+                stroke-width="1.5"
+              />
+              <path
+                d="M20 9.5L22.6 17.4L30.5 20L22.6 22.6L20 30.5L17.4 22.6L9.5 20L17.4 17.4L20 9.5Z"
+                fill="white"
+              />
+              <circle cx="29.5" cy="10.5" r="2" fill="#93C5FD" />
+              <defs>
+                <linearGradient id="ea_brand_bg" x1="0" y1="0" x2="40" y2="40" gradientUnits="userSpaceOnUse">
+                  <stop stop-color="#0052D4" />
+                  <stop offset="1" stop-color="#090979" />
+                </linearGradient>
+              </defs>
+            </svg>
+            <div>
+              <div class="text-sm font-semibold tracking-wide text-white/95 leading-tight">
+                企业数字员工
+              </div>
+              <div class="text-[11px] font-light tracking-wider text-blue-200/60">
+                Enterprise AI Assistant
+              </div>
+            </div>
+          </div>
+
+          <div class="relative z-10 w-full space-y-6">
+            <!-- 标语 1（主） -->
+            <div class="tagline-row">
+              <p class="tagline-text text-white/90 text-2xl font-bold tracking-wide select-none">
+                <DecryptedText
+                  text="智启企业协作每一刻"
+                  :speed="110"
+                  :max-iterations="14"
+                  :sequential="true"
+                  reveal-direction="start"
+                  animate-on="view"
+                  :repeat="true"
+                  :repeat-delay="5000"
+                  class-name="text-white/90"
+                  encrypted-class-name="text-blue-300/30"
+                />
+              </p>
+            </div>
+
+            <!-- 分隔线 -->
+            <div class="w-8 h-px bg-white/15" />
+
+            <!-- 标语 2（副） -->
+            <div class="tagline-row">
+              <p class="tagline-text text-white/55 text-lg font-light tracking-wider select-none">
+                <DecryptedText
+                  text="Empower every enterprise workflow"
+                  :speed="85"
+                  :max-iterations="10"
+                  :sequential="true"
+                  reveal-direction="start"
+                  animate-on="view"
+                  :repeat="true"
+                  :repeat-delay="6000"
+                  class-name="text-white/55"
+                  encrypted-class-name="text-blue-400/20"
+                />
+              </p>
+            </div>
+
+            <!-- 分隔线 -->
+            <div class="w-8 h-px bg-white/15" />
+
+            <!-- 标语 3（装饰） -->
+            <div class="tagline-row">
+              <p class="tagline-text text-white/35 text-base font-extralight tracking-widest select-none italic">
+                <DecryptedText
+                  text="Potenzia ogni flusso aziendale"
+                  :speed="70"
+                  :max-iterations="8"
+                  :sequential="true"
+                  reveal-direction="start"
+                  animate-on="view"
+                  :repeat="true"
+                  :repeat-delay="7000"
+                  class-name="text-white/35"
+                  encrypted-class-name="text-blue-500/15"
+                />
+              </p>
+            </div>
+          </div>
         </div>
-        <div>
-          <h1 class="text-sm sm:text-base font-semibold tracking-tight text-text-main leading-tight">
-            企业数字员工工作台
-          </h1>
-          <p class="text-[11px] text-text-muted">统一身份认证</p>
+
+        <!-- Right Side: Login/Register Form (Glassmorphism) -->
+        <div class="w-full md:w-1/2 p-8 sm:p-12 flex flex-col justify-center bg-white/10 backdrop-blur-xl relative z-10 overflow-y-auto rounded-3xl md:rounded-l-none md:rounded-r-3xl">
+          <div class="max-w-xs mx-auto w-full transition-all duration-500 relative">
+            <div class="mb-8">
+              <h2 class="text-2xl font-bold text-white mb-2 transition-all">
+                {{ isLogin ? '欢迎回来！' : '创建新账户' }}
+              </h2>
+              <p class="text-gray-300 text-sm transition-all">
+                {{ isLogin ? '企业数字员工工作台' : '注册普通员工企业账号' }}
+              </p>
+            </div>
+
+            <!-- Inline Glassmorphism Feedback Banner -->
+            <transition name="banner-slide">
+              <div
+                v-if="activeBanner"
+                role="alert"
+                class="mb-5 px-4 py-2.5 rounded-2xl border backdrop-blur-md text-xs flex items-start gap-2.5"
+                :class="bannerClasses"
+              >
+                <CheckCircle2
+                  v-if="activeBanner.type === 'success'"
+                  class="w-4 h-4 text-emerald-300 shrink-0 mt-0.5"
+                />
+                <AlertCircle
+                  v-else
+                  class="w-4 h-4 shrink-0 mt-0.5"
+                  :class="activeBanner.type === 'error' ? 'text-red-300' : 'text-blue-300'"
+                />
+                <span class="leading-relaxed flex-1">{{ activeBanner.text }}</span>
+              </div>
+            </transition>
+
+            <form @submit.prevent="handleAuth" class="space-y-5">
+              <div>
+                <div class="relative">
+                  <input
+                    v-model="form.username"
+                    type="text"
+                    class="w-full bg-white/5 border border-white/10 rounded-full px-5 py-3 pl-10 text-sm text-white outline-none focus:border-blue-400 focus:bg-white/10 transition-all placeholder-gray-400"
+                    placeholder="用户名"
+                    autocomplete="username"
+                    required
+                  />
+                  <Mail class="absolute left-4 top-1/2 -translate-y-1/2 text-gray-400 w-4 h-4 pointer-events-none" />
+                </div>
+              </div>
+
+              <div>
+                <div class="relative">
+                  <input
+                    v-model="form.password"
+                    type="password"
+                    class="w-full bg-white/5 border border-white/10 rounded-full px-5 py-3 pl-10 text-sm text-white outline-none focus:border-blue-400 focus:bg-white/10 transition-all placeholder-gray-400"
+                    placeholder="密码"
+                    :autocomplete="isLogin ? 'current-password' : 'new-password'"
+                    required
+                    minlength="6"
+                  />
+                  <Lock class="absolute left-4 top-1/2 -translate-y-1/2 text-gray-400 w-4 h-4 pointer-events-none" />
+                </div>
+              </div>
+
+              <!-- Confirm Password (Only for Register) -->
+              <transition name="fade-slide">
+                <div v-show="!isLogin" class="overflow-hidden">
+                  <div class="relative">
+                    <input
+                      v-model="form.confirmPassword"
+                      type="password"
+                      class="w-full bg-white/5 border border-white/10 rounded-full px-5 py-3 pl-10 text-sm text-white outline-none focus:border-blue-400 focus:bg-white/10 transition-all placeholder-gray-400"
+                      placeholder="确认密码"
+                      autocomplete="new-password"
+                      :required="!isLogin"
+                      minlength="6"
+                    />
+                    <Lock class="absolute left-4 top-1/2 -translate-y-1/2 text-gray-400 w-4 h-4 pointer-events-none" />
+                  </div>
+                </div>
+              </transition>
+
+              <button
+                type="submit"
+                class="w-full py-3 bg-[#0052D4] hover:bg-[#0041a8] text-white font-bold rounded-full shadow-[0_4px_14px_0_rgba(0,82,212,0.39)] hover:shadow-[0_6px_20px_rgba(0,82,212,0.23)] transition-all transform hover:-translate-y-0.5 text-sm active:scale-95 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
+                :disabled="isSubmitting"
+              >
+                <span v-if="isSubmitting" class="flex items-center justify-center">
+                  <Loader2 class="animate-spin mr-2 w-4 h-4" />{{ isLogin ? '正在登录...' : '正在注册...' }}
+                </span>
+                <span v-else>{{ isLogin ? '登录' : '注册' }}</span>
+              </button>
+
+              <div class="flex justify-center items-center mt-6">
+                <button
+                  type="button"
+                  @click="toggleMode"
+                  class="text-xs text-blue-200 hover:text-white transition-colors cursor-pointer"
+                >
+                  {{ isLogin ? '没有帐户？去注册' : '已有帐户？去登录' }}
+                </button>
+              </div>
+            </form>
+
+            <!-- Collapsible Quick Demo Switcher Trigger -->
+            <div
+              v-if="groupedLoginIdentities.length > 0"
+              class="flex justify-center items-center mt-5 pt-4 border-t border-white/10"
+            >
+              <button
+                type="button"
+                @click="openDemoSwitcher"
+                :aria-expanded="showDemoSwitcher"
+                class="inline-flex items-center gap-1.5 text-xs text-white/65 hover:text-white transition-colors cursor-pointer"
+              >
+                <Users class="w-3.5 h-3.5" />
+                <span>演示账号快捷体验</span>
+                <ChevronDown
+                  class="w-3.5 h-3.5 transition-transform duration-200"
+                  :class="showDemoSwitcher ? 'rotate-180' : ''"
+                />
+              </button>
+            </div>
+          </div>
         </div>
       </div>
+    </div>
 
-      <button
-        type="button"
-        @click="toggleTheme"
-        :title="isDark ? '切换至日间模式' : '切换至夜间模式'"
-        :aria-label="isDark ? '切换至日间模式' : '切换至夜间模式'"
-        class="btn-secondary w-9 h-9 rounded-lg flex items-center justify-center text-text-secondary hover:text-text-main cursor-pointer"
+    <!-- Collapsible Dark-Glass Quick Demo Identity Modal (Outside Radial Mask) -->
+    <transition name="fade-fast">
+      <div
+        v-if="showDemoSwitcher"
+        class="fixed inset-0 z-30 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="demo-switcher-title"
+        @click.self="closeDemoSwitcher"
       >
-        <Sun v-if="isDark" class="w-4 h-4" />
-        <Moon v-else class="w-4 h-4" />
-      </button>
-    </header>
-
-    <!-- Main Two-Column Auth Container -->
-    <main class="relative z-10 max-w-5xl w-full mx-auto my-8 grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-      <!-- Left: Role Isolation Overview -->
-      <section class="lg:col-span-5 rounded-xl bg-bg-card border border-border-card p-6 sm:p-8 flex flex-col justify-between gap-6">
-        <div class="space-y-3">
-          <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-bg-surface border border-border-subtle text-[11px] font-medium text-text-secondary">
-            <ShieldCheck class="w-3.5 h-3.5 text-text-main" />
-            <span>角色权限隔离</span>
-          </span>
-
-          <h2 class="text-xl sm:text-2xl font-semibold tracking-tight text-text-main leading-snug">
-            按业务职责隔离空间，<br />保障检索与审批合规
-          </h2>
-
-          <p class="text-xs sm:text-sm text-text-secondary leading-relaxed">
-            支持普通员工、六大制度域部门主管与系统管理员身份，工单流转、会话历史与接口权限严格边界隔离。
-          </p>
-        </div>
-
-        <div class="space-y-3 pt-5 border-t border-border-subtle">
-          <div class="flex items-start gap-3">
-            <div class="w-7 h-7 rounded-lg bg-bg-surface border border-border-subtle text-text-secondary flex items-center justify-center shrink-0 mt-0.5">
-              <User class="w-3.5 h-3.5" />
-            </div>
-            <div>
-              <div class="text-xs font-semibold text-text-main">普通员工</div>
-              <div class="text-[11px] text-text-muted">规章问答、制度查阅与日常申请</div>
-            </div>
-          </div>
-
-          <div class="flex items-start gap-3">
-            <div class="w-7 h-7 rounded-lg bg-bg-surface border border-border-subtle text-text-secondary flex items-center justify-center shrink-0 mt-0.5">
-              <Briefcase class="w-3.5 h-3.5" />
-            </div>
-            <div>
-              <div class="text-xs font-semibold text-text-main">部门主管</div>
-              <div class="text-[11px] text-text-muted">待办审批工作台与大额采购决策</div>
-            </div>
-          </div>
-
-          <div class="flex items-start gap-3">
-            <div class="w-7 h-7 rounded-lg bg-bg-surface border border-border-subtle text-text-secondary flex items-center justify-center shrink-0 mt-0.5">
-              <ShieldCheck class="w-3.5 h-3.5" />
-            </div>
-            <div>
-              <div class="text-xs font-semibold text-text-main">系统管理员</div>
-              <div class="text-[11px] text-text-muted">模型参数配置、知识库入库与运维监控</div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- Right: Credentials Form & Quick Role Switcher -->
-      <section class="lg:col-span-7 rounded-xl bg-bg-card border border-border-card p-6 sm:p-8 space-y-6">
-        <!-- Notice / Error Banner -->
-        <transition name="banner-slide">
-          <div
-            v-if="noticeMessage || errorMessage"
-            role="alert"
-            class="px-3.5 py-2.5 rounded-lg border text-xs flex items-start gap-2.5"
-            :class="
-              errorMessage
-                ? 'bg-bg-surface border-status-danger/40 text-status-danger'
-                : 'bg-bg-surface border-border-strong text-text-main'
-            "
-          >
-            <span
-              class="w-1.5 h-1.5 rounded-full shrink-0 mt-1.5"
-              :class="errorMessage ? 'bg-status-danger' : 'bg-status-approval'"
-            ></span>
-            <span class="leading-relaxed">{{ errorMessage || noticeMessage }}</span>
-          </div>
-        </transition>
-
-        <!-- Standard Username/Password Login Form -->
-        <form @submit.prevent="handleFormLogin" class="space-y-4">
-          <div>
-            <h3 class="text-base font-semibold text-text-main">账号密码登录</h3>
-            <p class="text-xs text-text-muted mt-0.5">输入企业账号与密码以进入工作台</p>
-          </div>
-
-          <div class="space-y-3">
-            <div>
-              <label for="login-username" class="block text-xs font-medium text-text-secondary mb-1.5">
-                用户账号
-              </label>
-              <div class="relative">
-                <User class="w-4 h-4 text-text-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  id="login-username"
-                  v-model="username"
-                  type="text"
-                  required
-                  autocomplete="username"
-                  placeholder="请输入账号名"
-                  class="w-full pl-9 pr-3 py-2.5 rounded-lg bg-bg-input border border-border-card text-xs sm:text-sm text-text-main placeholder-text-muted focus:outline-none focus:border-border-focus transition-colors duration-150"
-                />
+        <div class="w-full max-w-2xl max-h-[82vh] rounded-3xl bg-[#0b1024]/95 border border-white/15 shadow-2xl backdrop-blur-2xl flex flex-col overflow-hidden text-white">
+          <div class="px-6 py-4 border-b border-white/10 flex items-center justify-between gap-3 shrink-0">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <div class="w-8 h-8 rounded-full bg-[#0052D4]/25 border border-blue-400/30 flex items-center justify-center shrink-0">
+                <Users class="w-4 h-4 text-blue-300" />
+              </div>
+              <div class="min-w-0">
+                <h3 id="demo-switcher-title" class="text-sm font-semibold text-white truncate">
+                  演示账号快捷体验
+                </h3>
+                <p class="text-[11px] text-white/60 truncate">
+                  点击任意预设身份一键登录，免密体验多角色工作台
+                </p>
               </div>
             </div>
-
-            <div>
-              <label for="login-password" class="block text-xs font-medium text-text-secondary mb-1.5">
-                登录密码
-              </label>
-              <div class="relative">
-                <Lock class="w-4 h-4 text-text-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  id="login-password"
-                  v-model="password"
-                  type="password"
-                  required
-                  autocomplete="current-password"
-                  placeholder="请输入登录密码"
-                  class="w-full pl-9 pr-3 py-2.5 rounded-lg bg-bg-input border border-border-card text-xs sm:text-sm text-text-main placeholder-text-muted focus:outline-none focus:border-border-focus transition-colors duration-150"
-                />
-              </div>
-            </div>
+            <button
+              type="button"
+              @click="closeDemoSwitcher"
+              aria-label="关闭演示账号面板"
+              class="w-8 h-8 rounded-full bg-white/5 hover:bg-white/15 border border-white/10 flex items-center justify-center text-white/70 hover:text-white transition-colors cursor-pointer shrink-0"
+            >
+              <X class="w-4 h-4" />
+            </button>
           </div>
 
-          <button
-            type="submit"
-            :disabled="authStore.isLoading"
-            class="btn-primary w-full py-2.5 px-4 rounded-lg font-medium text-xs sm:text-sm flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
-          >
-            <LogIn class="w-4 h-4" />
-            <span>{{ authStore.isLoading ? '正在验证身份...' : '登录工作台' }}</span>
-          </button>
-        </form>
-
-        <!-- Quick Demo Role Switch Cards (No Plaintext Passwords) -->
-        <div class="pt-5 border-t border-border-subtle space-y-4">
-          <div class="flex items-center justify-between gap-2">
-            <div>
-              <h4 class="text-xs font-semibold text-text-main">快捷演示身份</h4>
-              <p class="text-[11px] text-text-muted mt-0.5">按角色与六大制度域分组，点击即可切换身份上下文</p>
-            </div>
-            <span class="px-2 py-0.5 rounded-md bg-bg-surface border border-border-subtle text-[10px] font-mono text-text-muted shrink-0">
-              {{ authStore.demoIdentities.length }} 账号
-            </span>
-          </div>
-
-          <div class="space-y-3.5">
+          <div class="p-5 sm:p-6 overflow-y-auto space-y-5">
             <div
               v-for="group in groupedLoginIdentities"
               :key="group.key"
-              class="space-y-2"
+              class="space-y-2.5"
             >
-              <div class="flex items-center justify-between text-[11px] font-medium text-text-muted">
+              <div class="flex items-center justify-between text-xs font-medium text-blue-200/75">
                 <span>{{ group.displayLabel }}</span>
-                <span class="font-mono text-[10px]">{{ group.items.length }}</span>
+                <span class="px-2 py-0.5 rounded-full bg-white/5 border border-white/10 text-[10px] text-white/60">
+                  {{ group.items.length }} 账号
+                </span>
               </div>
 
               <div
-                class="grid gap-2"
+                class="grid gap-2.5"
                 :class="group.key === 'manager' ? 'grid-cols-1 sm:grid-cols-2 md:grid-cols-3' : 'grid-cols-1 sm:grid-cols-2'"
               >
                 <button
                   v-for="identity in group.items"
                   :key="identity.username"
                   type="button"
-                  :disabled="authStore.isLoading"
+                  :disabled="isSubmitting"
                   @click="handleQuickSwitch(identity.username)"
-                  class="btn-pressable p-2.5 rounded-lg border border-border-subtle bg-bg-surface hover:bg-bg-hover hover:border-border-strong text-left cursor-pointer group flex flex-col justify-between gap-2 disabled:opacity-50"
+                  class="p-3 rounded-2xl border border-white/10 bg-white/5 hover:bg-white/10 hover:border-blue-400/50 text-left transition-all cursor-pointer group flex flex-col justify-between gap-2 disabled:opacity-50"
                 >
                   <div class="flex items-center justify-between gap-2">
-                    <div class="w-6 h-6 rounded-md bg-bg-card border border-border-subtle text-text-main flex items-center justify-center shrink-0">
+                    <div class="w-7 h-7 rounded-xl bg-[#0052D4]/25 border border-blue-400/25 text-blue-200 flex items-center justify-center shrink-0">
                       <component :is="getRoleIcon(identity.role)" class="w-3.5 h-3.5" />
                     </div>
                     <div class="flex items-center gap-1.5">
                       <span
                         v-if="identity.department_code"
-                        class="px-1.5 py-0.5 rounded bg-bg-card border border-border-subtle text-[9px] font-mono text-text-muted"
+                        class="px-1.5 py-0.5 rounded-md bg-white/5 border border-white/10 text-[10px] font-mono text-white/70"
                       >
                         {{ identity.department_code }}
                       </span>
-                      <ArrowRight class="w-3.5 h-3.5 text-text-muted group-hover:text-text-main group-hover:translate-x-0.5 transition-[transform,color] duration-150" />
+                      <ArrowRight class="w-3.5 h-3.5 text-white/40 group-hover:text-blue-300 group-hover:translate-x-0.5 transition-all" />
                     </div>
                   </div>
 
                   <div class="min-w-0">
-                    <div class="text-xs font-semibold text-text-main truncate">
+                    <div class="text-xs font-semibold text-white truncate">
                       {{ identity.display_name }}
                     </div>
-                    <div class="text-[11px] text-text-secondary mt-0.5 truncate">
+                    <div class="text-[11px] text-blue-200/80 mt-0.5 truncate">
                       {{ identity.role_label }}
                     </div>
-                    <div class="text-[10px] text-text-muted mt-0.5 truncate">
+                    <div class="text-[10px] text-white/50 mt-0.5 truncate">
                       {{ identity.department }} · {{ identity.username }}
                     </div>
                   </div>
@@ -224,45 +361,78 @@
             </div>
           </div>
         </div>
-      </section>
-    </main>
-
-    <!-- Footer -->
-    <footer class="relative z-10 max-w-5xl w-full mx-auto text-center text-[11px] text-text-muted">
-      企业数字员工统一认证中心
-    </footer>
+      </div>
+    </transition>
   </div>
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue';
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue';
 import { useRouter, useRoute } from 'vue-router';
 import {
-  Layers,
-  ShieldCheck,
-  User,
-  Briefcase,
+  Mail,
   Lock,
-  LogIn,
-  ArrowRight,
+  Loader2,
   Sun,
   Moon,
+  Users,
+  ChevronDown,
+  X,
+  CheckCircle2,
+  AlertCircle,
+  ShieldCheck,
+  Briefcase,
+  User,
+  ArrowRight,
 } from 'lucide-vue-next';
+import DarkVeil from '../components/ui/DarkVeil.vue';
+import DecryptedText from '../components/ui/DecryptedText.vue';
 import { useAuthStore } from '../stores/authStore';
 import { usePreferencesStore } from '../stores/preferencesStore';
-import DotGridBackdrop from '../components/ui/DotGridBackdrop.vue';
 
 const authStore = useAuthStore();
 const preferencesStore = usePreferencesStore();
 const router = useRouter();
 const route = useRoute();
 
-const username = ref('');
-const password = ref('');
+const isLogin = ref(true);
+const loading = ref(false);
+const showDemoSwitcher = ref(false);
 const errorMessage = ref('');
-const isDark = computed(() => preferencesStore.isDark);
+const successMessage = ref('');
 
-const noticeMessage = computed(() => authStore.permissionNotice);
+const form = ref({
+  username: '',
+  password: '',
+  confirmPassword: '',
+});
+
+const isDark = computed(() => preferencesStore.isDark);
+const isSubmitting = computed(() => loading.value || authStore.isLoading);
+
+const activeBanner = computed(() => {
+  if (errorMessage.value) {
+    return { type: 'error', text: errorMessage.value };
+  }
+  if (successMessage.value) {
+    return { type: 'success', text: successMessage.value };
+  }
+  if (authStore.permissionNotice) {
+    return { type: 'notice', text: authStore.permissionNotice };
+  }
+  return null;
+});
+
+const bannerClasses = computed(() => {
+  if (!activeBanner.value) return '';
+  if (activeBanner.value.type === 'error') {
+    return 'bg-red-500/15 border-red-400/30 text-red-100';
+  }
+  if (activeBanner.value.type === 'success') {
+    return 'bg-emerald-500/15 border-emerald-400/30 text-emerald-100';
+  }
+  return 'bg-blue-500/15 border-blue-400/30 text-blue-100';
+});
 
 const groupedLoginIdentities = computed(() =>
   authStore.groupedDemoIdentities.map((group) => ({
@@ -276,10 +446,26 @@ const toggleTheme = () => {
   preferencesStore.toggleTheme();
 };
 
+const openDemoSwitcher = () => {
+  showDemoSwitcher.value = true;
+};
+
+const closeDemoSwitcher = () => {
+  showDemoSwitcher.value = false;
+};
+
 const getRoleIcon = (role) => {
   if (role === 'admin') return ShieldCheck;
   if (role === 'manager') return Briefcase;
   return User;
+};
+
+const toggleMode = () => {
+  isLogin.value = !isLogin.value;
+  form.value.password = '';
+  form.value.confirmPassword = '';
+  errorMessage.value = '';
+  successMessage.value = '';
 };
 
 const navigateAfterLogin = () => {
@@ -289,27 +475,133 @@ const navigateAfterLogin = () => {
   router.push(isSafeInternal ? rawRedirect : '/');
 };
 
-const handleFormLogin = async () => {
+const handleAuth = async () => {
   errorMessage.value = '';
-  const res = await authStore.login(username.value, password.value);
-  if (res.success) {
-    navigateAfterLogin();
-  } else {
-    errorMessage.value = res.error || '登录失败，请重试';
+  successMessage.value = '';
+
+  const trimmedUsername = form.value.username.trim();
+  if (!isLogin.value) {
+    if (trimmedUsername.length < 3 || trimmedUsername.length > 64) {
+      errorMessage.value = '用户名长度需为 3 至 64 个字符';
+      return;
+    }
+    if (!/^[A-Za-z0-9_.-]+$/.test(trimmedUsername)) {
+      errorMessage.value = '用户名仅支持英文字母、数字及 _ . - 字符';
+      return;
+    }
+    if (form.value.password.length < 6) {
+      errorMessage.value = '密码长度至少为 6 个字符';
+      return;
+    }
+    if (form.value.password !== form.value.confirmPassword) {
+      errorMessage.value = '两次填写的密码不一致';
+      return;
+    }
+  } else if (!trimmedUsername || !form.value.password) {
+    errorMessage.value = '请输入用户名和密码';
+    return;
+  }
+
+  loading.value = true;
+  try {
+    if (isLogin.value) {
+      const res = await authStore.login(trimmedUsername, form.value.password);
+      if (res.success) {
+        successMessage.value = '登录成功';
+        navigateAfterLogin();
+      } else {
+        errorMessage.value = res.error || '登录失败，请检查用户名或密码';
+      }
+    } else {
+      const res = await authStore.register(trimmedUsername, form.value.password);
+      if (res.success) {
+        form.value.username = res.user?.username || trimmedUsername;
+        form.value.password = '';
+        form.value.confirmPassword = '';
+        isLogin.value = true;
+        successMessage.value = '注册完成，请登录';
+      } else {
+        errorMessage.value = res.error || '注册失败，请检查输入信息';
+      }
+    }
+  } finally {
+    loading.value = false;
   }
 };
 
 const handleQuickSwitch = async (targetUsername) => {
   errorMessage.value = '';
+  successMessage.value = '';
   const res = await authStore.switchRole(targetUsername);
   if (res.success) {
+    closeDemoSwitcher();
     navigateAfterLogin();
   } else {
     errorMessage.value = res.error || '身份切换失败，请检查服务状态';
+    closeDemoSwitcher();
+  }
+};
+
+const handleKeydown = (e) => {
+  if (e.key === 'Escape' && showDemoSwitcher.value) {
+    closeDemoSwitcher();
   }
 };
 
 onMounted(() => {
   authStore.fetchDemoIdentities();
+  window.addEventListener('keydown', handleKeydown);
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', handleKeydown);
 });
 </script>
+
+<style scoped>
+.login-page {
+  font-family: 'Poppins', 'Inter', system-ui, sans-serif;
+}
+
+/* 边缘羽化：让卡片四周渐变透明，融入 WebGL 背景 */
+.login-card {
+  -webkit-mask-image: radial-gradient(
+    ellipse 88% 88% at 50% 50%,
+    black 55%,
+    transparent 100%
+  );
+  mask-image: radial-gradient(
+    ellipse 88% 88% at 50% 50%,
+    black 55%,
+    transparent 100%
+  );
+  overflow: visible;
+}
+
+/* 左侧面板圆角与溢出裁剪 */
+.login-card > div:first-child {
+  overflow: hidden;
+  border-radius: 1.5rem 0 0 1.5rem;
+}
+
+.tagline-row {
+  display: flex;
+  align-items: baseline;
+  gap: 0.75rem;
+}
+
+/* 注册确认密码框展开/收起过渡 */
+.fade-slide-enter-active,
+.fade-slide-leave-active {
+  transition: all 0.4s cubic-bezier(0.4, 0, 0.2, 1);
+  max-height: 100px;
+}
+
+.fade-slide-enter-from,
+.fade-slide-leave-to {
+  opacity: 0;
+  max-height: 0;
+  transform: translateY(-10px);
+  margin-top: 0 !important;
+}
+</style>

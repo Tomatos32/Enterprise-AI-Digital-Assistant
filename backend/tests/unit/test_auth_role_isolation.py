@@ -410,3 +410,173 @@ def test_users_db_backed_auth_no_mock_users_db_and_emp1003_guard(client):
     assert client.post("/api/v1/auth/login", json={"username": "EMP-1003", "password": "emp123"}).status_code == 401
 
 
+def test_register_happy_path_login_me_and_ticket_isolation(client):
+    """Tests POST /api/v1/auth/register happy path, immediate login, /me, and ticket RBAC isolation."""
+    from backend.models.user import User
+
+    reg_resp = client.post(
+        "/api/v1/auth/register",
+        json={"username": "  alice_01  ", "password": "password123"},
+    )
+    assert reg_resp.status_code == 200
+    body = reg_resp.json()
+    assert body["code"] == 200
+    data = body["data"]
+    assert data == {
+        "username": "alice_01",
+        "display_name": "alice_01",
+        "role": "employee",
+        "role_label": "普通员工",
+        "department": "综合事务部",
+        "department_code": "IT",
+    }
+    assert "access_token" not in data
+    assert "password" not in reg_resp.text
+    assert "hashed_password" not in reg_resp.text
+
+    with TestingSessionLocal() as db:
+        user_row = db.query(User).filter(User.username == "alice_01").first()
+        assert user_row is not None
+        assert user_row.employee_id.startswith("EMP-REG-")
+        assert user_row.role == "employee"
+        assert user_row.hashed_password is not None
+        assert user_row.hashed_password != "password123"
+        assert user_row.status == "Active"
+
+    # Immediate login with new credentials succeeds; wrong password fails
+    bad_login = client.post("/api/v1/auth/login", json={"username": "alice_01", "password": "wrongpassword"})
+    assert bad_login.status_code == 401
+
+    login_resp = client.post("/api/v1/auth/login", json={"username": "alice_01", "password": "password123"})
+    assert login_resp.status_code == 200
+    login_data = login_resp.json()["data"]
+    assert login_data["username"] == "alice_01"
+    assert login_data["role"] == "employee"
+    assert login_data["department_code"] == "IT"
+    alice_token = login_data["access_token"]
+    alice_headers = {"Authorization": f"Bearer {alice_token}"}
+
+    # /auth/me resolves newly registered employee identity
+    me_resp = client.get("/api/v1/auth/me", headers=alice_headers)
+    assert me_resp.status_code == 200
+    assert me_resp.json()["data"]["username"] == "alice_01"
+    assert me_resp.json()["data"]["role"] == "employee"
+    assert me_resp.json()["data"]["department_code"] == "IT"
+
+    # Ticket isolation: alice_01 only sees her own tickets and cannot view other employees' tickets
+    emp_headers = {"Authorization": _auth_header_for(client, "employee")["Authorization"]}
+    emp_ticket = client.post(
+        "/api/v1/tickets",
+        json={"title": "员工个人 VPN 异常", "description": "无法连接公司内网", "department": "IT"},
+        headers=emp_headers,
+    )
+    assert emp_ticket.status_code == 200
+    emp_ticket_id = emp_ticket.json()["data"]["ticket_id"]
+
+    alice_ticket = client.post(
+        "/api/v1/tickets",
+        json={"title": "新员工办公电脑申请", "description": "申请配置标准开发笔记本", "department": "IT"},
+        headers=alice_headers,
+    )
+    assert alice_ticket.status_code == 200
+    alice_ticket_id = alice_ticket.json()["data"]["ticket_id"]
+
+    alice_list = client.get("/api/v1/tickets?scope=all", headers=alice_headers)
+    assert alice_list.status_code == 200
+    listed_ids = {item["ticket_id"] for item in alice_list.json()["data"]}
+    assert listed_ids == {alice_ticket_id}
+    assert client.get(f"/api/v1/tickets/{emp_ticket_id}", headers=alice_headers).status_code == 403
+
+
+def test_register_validation_conflicts_and_integrity_guard(client, monkeypatch):
+    """Tests username/password bounds, 72-byte bcrypt limit, duplicate 409, and reserved demo usernames."""
+    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy.orm import Session
+
+    # Invalid usernames (<3 chars, >64 chars, invalid characters) -> 400
+    for bad_username in ("ab", "  a  ", "u" * 65, "alice@corp", "alice smith", "张三_01", "alice/01"):
+        resp = client.post("/api/v1/auth/register", json={"username": bad_username, "password": "password123"})
+        assert resp.status_code == 400, f"Expected 400 for username={bad_username!r}, got {resp.status_code}"
+
+    # Invalid passwords (<6 chars, >128 chars, >72 UTF-8 bytes) -> 400
+    for bad_password in ("12345", "p" * 73, "密码" * 13, "p" * 129):
+        resp = client.post("/api/v1/auth/register", json={"username": "valid_user_01", "password": bad_password})
+        assert resp.status_code == 400, f"Expected 400 for password len={len(bad_password)}"
+
+    # Exact 72-byte boundary and min/max valid username bounds succeed
+    boundary_resp = client.post("/api/v1/auth/register", json={"username": "u_1", "password": "p" * 72})
+    assert boundary_resp.status_code == 200
+    assert client.post("/api/v1/auth/login", json={"username": "u_1", "password": "p" * 72}).status_code == 200
+
+    max_uname = "a" * 64
+    assert client.post("/api/v1/auth/register", json={"username": max_uname, "password": "password123"}).status_code == 200
+
+    # Reserved demo usernames blocked on fresh DB via seed_demo_users() -> 409
+    for reserved in ("admin", "employee", "manager", "mgr_it", "Admin"):
+        res_resp = client.post("/api/v1/auth/register", json={"username": reserved, "password": "password123"})
+        assert res_resp.status_code == 409
+        assert res_resp.json()["message"] == "用户名已存在，请更换其他用户名"
+
+    # Duplicate registered username (with surrounding whitespace) -> 409
+    dup_resp = client.post("/api/v1/auth/register", json={"username": "  u_1  ", "password": "another_password"})
+    assert dup_resp.status_code == 409
+    assert dup_resp.json()["message"] == "用户名已存在，请更换其他用户名"
+
+    # Race-condition IntegrityError during commit -> clean rollback & 409
+    original_commit = Session.commit
+    state = {"triggered": False}
+
+    def commit_raising_integrity(self):
+        if not state["triggered"] and any(getattr(obj, "username", None) == "race_user_01" for obj in self.new):
+            state["triggered"] = True
+            raise IntegrityError("INSERT", {}, Exception("UNIQUE constraint failed: users.username"))
+        return original_commit(self)
+
+    monkeypatch.setattr(Session, "commit", commit_raising_integrity)
+    race_resp = client.post("/api/v1/auth/register", json={"username": "race_user_01", "password": "password123"})
+    assert race_resp.status_code == 409
+    assert race_resp.json()["message"] == "用户名已存在，请更换其他用户名"
+
+
+def test_register_role_lock_and_demo_identity_isolation(client):
+    """Tests server-side employee role lock, /identities 9-account guard, and /switch-role 404 for registered users."""
+    reg_resp = client.post(
+        "/api/v1/auth/register",
+        json={
+            "username": "new_emp_99",
+            "password": "password123",
+            "role": "admin",
+            "role_label": "系统管理员",
+            "department": "财务部",
+            "department_code": "FINANCE",
+            "rank": "M3",
+        },
+    )
+    assert reg_resp.status_code == 200
+    reg_data = reg_resp.json()["data"]
+    assert reg_data["role"] == "employee"
+    assert reg_data["role_label"] == "普通员工"
+    assert reg_data["department"] == "综合事务部"
+    assert reg_data["department_code"] == "IT"
+
+    # Login and verify admin/manager routes reject newly registered user with 403
+    login_resp = client.post("/api/v1/auth/login", json={"username": "new_emp_99", "password": "password123"})
+    assert login_resp.status_code == 200
+    assert login_resp.json()["data"]["role"] == "employee"
+    headers = {"Authorization": f"Bearer {login_resp.json()['data']['access_token']}"}
+    assert client.get("/api/v1/auth/admin-only", headers=headers).status_code == 403
+    assert client.get("/api/v1/approval/pending", headers=headers).status_code == 403
+
+    # /identities remains strictly the 9 preset demo accounts
+    identities_resp = client.get("/api/v1/auth/identities")
+    assert identities_resp.status_code == 200
+    identities = identities_resp.json()["data"]
+    assert len(identities) == 9
+    assert "new_emp_99" not in {item["username"] for item in identities}
+
+    # Passwordless /switch-role cannot target registered accounts
+    assert client.post("/api/v1/auth/switch-role", json={"username": "new_emp_99"}).status_code == 404
+    assert client.post("/api/v1/auth/switch-role", json={"username": "new_emp_99", "role": "admin"}).status_code == 404
+
+
+
