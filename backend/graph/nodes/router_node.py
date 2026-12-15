@@ -1964,8 +1964,8 @@ async def _router_node_dispatch(state: AgentState) -> Dict[str, Any]:
 
     llm_enabled = bool(getattr(settings, "ROUTER_LLM_ENABLED", True))
 
-    # High-confidence unambiguous SOP / enterprise policy inquiry (offline deterministic shortcut)
-    if not llm_enabled and _is_policy_inquiry(q_lower) and not _has_explicit_action_submission(q_lower):
+    # High-confidence unambiguous SOP / enterprise policy inquiry (0ms deterministic shortcut)
+    if _is_policy_inquiry(q_lower) and not _has_explicit_action_submission(q_lower):
         if any(kw in q_lower for kw in ENTERPRISE_KNOWLEDGE_KEYWORDS):
             return _build_route_result(
                 "retrieve",

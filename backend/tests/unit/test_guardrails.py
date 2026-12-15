@@ -214,3 +214,251 @@ class TestStreamingSanitizer:
         emitted_parts.append(sanitizer.flush())
 
         assert "".join(emitted_parts) == original
+
+    def test_streaming_zero_hold_on_ordinary_chinese_chunks(self):
+        """Verify normal Chinese prose & punctuation emit immediately with 0-char hold."""
+        sanitizer = StreamingSanitizer(window_size=32)
+        chunks = [
+            "您好！",
+            "关于员工年假",
+            "折算政策，",
+            "根据《员工手册》",
+            "相关规定执行。",
+        ]
+        for chunk in chunks:
+            assert sanitizer.process_chunk(chunk) == chunk
+        assert sanitizer.flush() == ""
+
+    def test_streaming_all_six_pii_categories_split_boundaries(self):
+        """Verify 1-char & 2-char split redaction across all 6 PII_RULES including >32-char secrets."""
+        cases = [
+            ("联系手机 13812345678，请核对。", "13812345678", "138****5678"),
+            ("身份证 13010119900307234X 已核验。", "13010119900307234X", "130101********234X"),
+            ("工资卡 6222021234567890123 请查收。", "6222021234567890123", "6222***********0123"),
+            ("Key: sk-" + "a" * 48 + ".", "sk-" + "a" * 48, "sk-********************."),
+            (
+                "Auth: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.sig12345.",
+                "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
+                "Bearer ********************.",
+            ),
+            ("邮箱 zhangwei@enterprise.com，请回复。", "zhangwei@enterprise.com", "z***@enterprise.com"),
+        ]
+        for raw, secret, expected_masked in cases:
+            for step in (1, 2):
+                sanitizer = StreamingSanitizer(window_size=32)
+                emitted = []
+                for idx in range(0, len(raw), step):
+                    out = sanitizer.process_chunk(raw[idx : idx + step])
+                    if out:
+                        assert secret not in out
+                        emitted.append(out)
+                tail = sanitizer.flush()
+                if tail:
+                    emitted.append(tail)
+                rendered = "".join(emitted)
+                assert secret not in rendered
+                assert expected_masked in rendered
+
+    def test_streaming_lookbehind_continuity_and_reset(self):
+        """Verify _last_emitted_char preserves lookbehind boundaries and reset() clears state."""
+        sanitizer = StreamingSanitizer(window_size=5)
+        out1 = sanitizer.process_chunk("编号 0")
+        out2 = sanitizer.process_chunk("13812345678 ")
+        out3 = sanitizer.flush()
+        assert out1 + out2 + out3 == "编号 013812345678 "
+
+        sanitizer.reset()
+        p1 = sanitizer.process_chunk("a")
+        p2 = sanitizer.process_chunk("sk-" + "b" * 30 + " ")
+        p3 = sanitizer.flush()
+        assert p1 + p2 + p3 == "ask-" + "b" * 30 + " "
+
+    def test_streaming_delimiter_overflow_and_exact_min_secret_boundaries(self):
+        """Regression test for Review Findings #1 & #2 across 1/2/3-char and full-chunk splits."""
+        cases = [
+            (
+                "13812345678-ticket-reference-2026",
+                "13812345678",
+                "138****5678-ticket-reference-2026",
+            ),
+            (
+                "13010119900307234X_backup_record_v1",
+                "13010119900307234X",
+                "130101********234X_backup_record_v1",
+            ),
+            (
+                "6222021234567890123-reference-12345",
+                "6222021234567890123",
+                "6222***********0123-reference-12345",
+            ),
+            (
+                "sk-12345678901234567890-extra-label",
+                "sk-12345678901234567890",
+                "sk-********************-extra-label",
+            ),
+            (
+                "Bearer " + "a" * 25 + ".. ",
+                "Bearer " + "a" * 25,
+                "Bearer ********************.. ",
+            ),
+            (
+                "Bearer  " + "a" * 25 + ". ",
+                "Bearer  " + "a" * 25,
+                "Bearer ********************. ",
+            ),
+            (
+                "Bearer " + "a" * 25 + "  .",
+                "Bearer " + "a" * 25,
+                "Bearer ********************  .",
+            ),
+            (
+                "sk-" + "a" * 20 + ".. ",
+                "sk-" + "a" * 20,
+                "sk-********************.. ",
+            ),
+            (
+                "sk-" + "a" * 20 + "  .",
+                "sk-" + "a" * 20,
+                "sk-********************  .",
+            ),
+            (
+                "13812345678@corp.com",
+                "13812345678",
+                "138****5***@corp.com",
+            ),
+            (
+                "alice.smith+tag_2026@corp.com",
+                "alice.smith+tag_2026",
+                "a***@corp.com",
+            ),
+            (
+                "user-sk-" + "a" * 30 + " ",
+                "sk-" + "a" * 30,
+                "user-sk-******************** ",
+            ),
+            (
+                "user-Bearer " + "a" * 25 + ".. ",
+                "Bearer " + "a" * 25,
+                "user-Bearer ********************.. ",
+            ),
+        ]
+        for raw, secret, expected in cases:
+            for step in (1, 2, 3, len(raw)):
+                sanitizer = StreamingSanitizer(window_size=32)
+                emitted = []
+                for idx in range(0, len(raw), step):
+                    out = sanitizer.process_chunk(raw[idx : idx + step])
+                    if out:
+                        assert secret not in out, f"Leaked {secret!r} at step={step} in chunk {out!r}"
+                        emitted.append(out)
+                tail = sanitizer.flush()
+                if tail:
+                    assert secret not in tail, f"Leaked {secret!r} at step={step} in flush {tail!r}"
+                    emitted.append(tail)
+                rendered = "".join(emitted)
+                assert secret not in rendered
+                assert rendered == expected, f"Mismatch for {raw!r} (step={step}): {rendered!r} != {expected!r}"
+
+        # Re-verify multi-chunk bank card digits are not prematurely masked as 11-digit phone before boundary
+        card_sanitizer = StreamingSanitizer(window_size=32)
+        c_parts = [card_sanitizer.process_chunk(c) for c in ["62220212345", "67890123", "-ok"]]
+        c_parts.append(card_sanitizer.flush())
+        assert "".join(c_parts) == "6222***********0123-ok"
+
+        # Re-verify 0-char hold on normal Chinese prose chunks
+        zh_sanitizer = StreamingSanitizer(window_size=32)
+        for zh in ["您好！", "制度条款已核验，", "请按流程办理。"]:
+            assert zh_sanitizer.process_chunk(zh) == zh
+        assert zh_sanitizer.flush() == ""
+
+    def test_streaming_long_local_part_emails_and_70_char_overflow_splits(self):
+        """Regression test for Fix Cycle 2: RFC 5321 long local-part emails & 70+ char overflow suffixes."""
+        long_local_64 = "a" * 64
+        long_digit_64 = "9" + "b" * 63
+        cases = [
+            (
+                "抄送 123enterprise_very_long_security_audit_mailbox_2026@corp.example.com 备案。",
+                "123enterprise_very_long_security_audit_mailbox_2026@corp.example.com",
+                "抄送 1***@corp.example.com 备案。",
+            ),
+            (
+                "联系 abcdefghij1234567890abcdefghij123@corp.example.com 处理",
+                "abcdefghij1234567890abcdefghij123@corp.example.com",
+                "联系 a***@corp.example.com 处理",
+            ),
+            (
+                "联系 alice_very_long_enterprise_mailbox_name_2026@corp.example.com 处理",
+                "alice_very_long_enterprise_mailbox_name_2026@corp.example.com",
+                "联系 a***@corp.example.com 处理",
+            ),
+            (
+                f"联系 {long_local_64}@security.audit.corp.example.com 核查",
+                f"{long_local_64}@security.audit.corp.example.com",
+                "联系 a***@security.audit.corp.example.com 核查",
+            ),
+            (
+                f"审计 {long_digit_64}@security.audit.corp.example.com 归档",
+                f"{long_digit_64}@security.audit.corp.example.com",
+                "审计 9***@security.audit.corp.example.com 归档",
+            ),
+            (
+                "13812345678-very_long_audit_mailbox_2026@corp.example.com",
+                "13812345678",
+                "138****5***@corp.example.com",
+            ),
+            (
+                "13812345678-ticket-reference-2026-" + "x" * 50,
+                "13812345678",
+                "138****5678-ticket-reference-2026-" + "x" * 50,
+            ),
+            (
+                "13010119900307234X_backup_record_v1_" + "y" * 50,
+                "13010119900307234X",
+                "130101********234X_backup_record_v1_" + "y" * 50,
+            ),
+            (
+                "6222021234567890123-reference-12345-" + "z" * 50,
+                "6222021234567890123",
+                "6222***********0123-reference-12345-" + "z" * 50,
+            ),
+            (
+                "sk-12345678901234567890-extra-label-" + "k" * 50,
+                "sk-12345678901234567890",
+                "sk-********************-extra-label-" + "k" * 50,
+            ),
+        ]
+        for raw, secret, expected in cases:
+            for step in (1, 2, 3, 5, len(raw)):
+                sanitizer = StreamingSanitizer(window_size=32)
+                emitted = []
+                for idx in range(0, len(raw), step):
+                    out = sanitizer.process_chunk(raw[idx : idx + step])
+                    if out:
+                        assert secret not in out, f"Leaked {secret!r} at step={step} in chunk {out!r}"
+                        emitted.append(out)
+                tail = sanitizer.flush()
+                if tail:
+                    assert secret not in tail, f"Leaked {secret!r} at step={step} in flush {tail!r}"
+                    emitted.append(tail)
+                rendered = "".join(emitted)
+                assert secret not in rendered
+                assert rendered == expected, f"Mismatch for {raw!r} (step={step}): {rendered!r} != {expected!r}"
+
+        # Non-email 80-char ASCII identifier without '@' flushes bounded during streaming (does not hold all 80 chars)
+        slug_80 = "very_long_non_email_configuration_identifier_flag_value_without_at_sign_20260101"
+        assert len(slug_80) == 80
+        slug_sanitizer = StreamingSanitizer(window_size=32)
+        pre_flush_emitted = []
+        for idx in range(0, len(slug_80), 4):
+            out = slug_sanitizer.process_chunk(slug_80[idx : idx + 4])
+            if out:
+                pre_flush_emitted.append(out)
+        assert len("".join(pre_flush_emitted)) > 0
+        assert len(slug_sanitizer._buffer) <= 65
+        assert "".join(pre_flush_emitted) + slug_sanitizer.flush() == slug_80
+
+        # Re-verify 0-char hold on normal Chinese prose chunks
+        zh_only = StreamingSanitizer(window_size=32)
+        for zh in ["您好！", "制度条款已核验，", "请按流程办理。"]:
+            assert zh_only.process_chunk(zh) == zh
+        assert zh_only.flush() == ""

@@ -226,7 +226,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, ref, watch } from 'vue';
+import { computed, nextTick, onUnmounted, ref, watch } from 'vue';
 import {
   User,
   Bot,
@@ -292,9 +292,69 @@ const thoughtTitle = computed(() => {
   return count > 0 ? `参考了 ${count} 篇制度` : '';
 });
 
+const RENDER_INTERVAL_MS = 64;
+const throttledContent = ref(props.message.content || '');
+let renderThrottleTimer = null;
+let lastRenderTimestamp = props.message.content ? Date.now() : 0;
+
+const clearRenderThrottleTimer = () => {
+  if (renderThrottleTimer !== null) {
+    clearTimeout(renderThrottleTimer);
+    renderThrottleTimer = null;
+  }
+};
+
+const syncThrottledContentNow = (nextText) => {
+  clearRenderThrottleTimer();
+  const normalized = nextText || '';
+  if (throttledContent.value !== normalized) {
+    throttledContent.value = normalized;
+  }
+  lastRenderTimestamp = normalized ? Date.now() : 0;
+};
+
+watch(
+  [() => props.message.content, isActivelyTyping],
+  ([nextContent, activeTyping]) => {
+    const normalized = nextContent || '';
+
+    // Not actively typing: cancel pending timer and sync immediately to avoid tail flash.
+    if (!activeTyping) {
+      syncThrottledContentNow(normalized);
+      return;
+    }
+
+    // First non-empty chunk (or cleared content) renders immediately at 0ms.
+    if (!normalized || !throttledContent.value) {
+      syncThrottledContentNow(normalized);
+      return;
+    }
+
+    if (normalized === throttledContent.value) {
+      return;
+    }
+
+    // Leading + trailing 64ms throttle while actively streaming.
+    const elapsed = Date.now() - lastRenderTimestamp;
+    if (elapsed >= RENDER_INTERVAL_MS) {
+      syncThrottledContentNow(normalized);
+    } else if (renderThrottleTimer === null) {
+      const remaining = Math.max(1, RENDER_INTERVAL_MS - elapsed);
+      renderThrottleTimer = setTimeout(() => {
+        renderThrottleTimer = null;
+        syncThrottledContentNow(props.message.content);
+      }, remaining);
+    }
+  }
+);
+
+onUnmounted(() => {
+  clearRenderThrottleTimer();
+});
+
 const renderedHtml = computed(() => {
-  if (!props.message.content) return '';
-  return renderMarkdown(props.message.content);
+  if (!throttledContent.value) return '';
+  return renderMarkdown(throttledContent.value);
 });
 
 const copyContent = async () => {

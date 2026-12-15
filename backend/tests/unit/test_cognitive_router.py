@@ -643,3 +643,49 @@ async def test_router_drift_flags_symptom_fault_elliptical_borrow_and_generate_o
     )
     assert r_gen["intent"] == "generate"
     assert "context" not in r_gen
+
+
+@pytest.mark.asyncio
+async def test_policy_inquiry_0ms_shortcut_with_router_llm_enabled_preserves_issue_0082(monkeypatch):
+    """High-confidence policy inquiries bypass Tier 2 LLM in <300ms while preserving Issue-0082 invariants."""
+    import time
+
+    monkeypatch.setattr(settings, "ROUTER_LLM_ENABLED", True)
+    llm_calls = 0
+
+    async def _fail_if_called(prompt_messages, timeout_sec):
+        nonlocal llm_calls
+        llm_calls += 1
+        raise AssertionError("Tier 2 LLM should not be invoked for unambiguous policy inquiry")
+
+    monkeypatch.setattr(router_module, "_invoke_router_llm", _fail_if_called)
+
+    for q in (
+        "采购超过5000元需要谁审批？",
+        "差旅住宿报销标准是什么？",
+        "P1工单SLA响应时间是多久？",
+    ):
+        t0 = time.perf_counter()
+        res = await router_node({"messages": [HumanMessage(content=q)]})
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        assert res["intent"] == "retrieve"
+        assert res["metadata"]["routing_method"] == "deterministic_guard"
+        assert res["metadata"]["routing_reason"] == "explicit_policy_inquiry"
+        assert elapsed_ms < 300.0
+
+    # Issue-0082 multi-turn symptom-only fault still routes to chat with context=[] even with ROUTER_LLM_ENABLED=True
+    drift_res = await router_node(
+        {
+            "messages": [
+                HumanMessage(content="我如果入职了UI工程师会给我发什么设备"),
+                AIMessage(content="UI/UX 设计师标准配置为 Mac Studio。"),
+                HumanMessage(content="刚好我今天的显示器坏了"),
+            ],
+            "context": [{"content": "stale policy"}],
+        }
+    )
+    assert drift_res["intent"] == "chat"
+    assert drift_res["context"] == []
+    assert drift_res["metadata"]["symptom_only_fault"] is True
+    assert drift_res["metadata"]["topic_drift_detected"] is True
+    assert llm_calls == 0

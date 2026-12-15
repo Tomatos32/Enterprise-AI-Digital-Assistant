@@ -553,7 +553,24 @@ async def test_llm_first_rewriter_and_router_catalog_safety_guards(
     assert "【当前知识库目录摘要】" in msgs[1].content
     assert "量子算力集群配额规范" in msgs[1].content
 
-    # When ROUTER_LLM_ENABLED=True, policy inquiries enter Tier 2 LLM & respect safety guard
+    # 1. Unambiguous policy inquiry routes via Tier 1B 0ms deterministic fast-path even when ROUTER_LLM_ENABLED=True
+    with monkeypatch.context() as mp:
+        mp.setattr(settings, "ROUTER_LLM_ENABLED", True)
+        mp.setattr(settings, "ROUTER_LLM_TIMEOUT", 2.0)
+        captured_fast_msgs: List[List[BaseMessage]] = []
+
+        async def _unexpected_fast_router(prompt_messages: List[BaseMessage], timeout_sec: float) -> str:
+            captured_fast_msgs.append(prompt_messages)
+            return '{"intent":"approval","secondary_intent":null,"tool_hint":null,"confidence":0.95,"reason":"unexpected"}'
+
+        mp.setattr(router_node_module, "_invoke_router_llm", _unexpected_fast_router)
+        fast_policy = await router_node({"messages": [HumanMessage(content="采购超过5000元需要谁审批？")]})
+        assert len(captured_fast_msgs) == 0
+        assert fast_policy["intent"] == "retrieve"
+        assert fast_policy["metadata"]["routing_method"] == "deterministic_guard"
+        assert fast_policy["metadata"]["routing_reason"] == "explicit_policy_inquiry"
+
+    # 2. Action-mixed policy inquiry enters Tier 2 LLM with catalog summary & respects safety guard
     with monkeypatch.context() as mp:
         mp.setattr(settings, "ROUTER_LLM_ENABLED", True)
         mp.setattr(settings, "ROUTER_LLM_TIMEOUT", 2.0)
@@ -564,17 +581,19 @@ async def test_llm_first_rewriter_and_router_catalog_safety_guards(
             return '{"intent":"approval","secondary_intent":null,"tool_hint":null,"confidence":0.95,"reason":"approval word"}'
 
         mp.setattr(router_node_module, "_invoke_router_llm", _fake_misfire_router)
-        routed_policy = await router_node({"messages": [HumanMessage(content="采购超过5000元需要谁审批？")]})
+        routed_policy = await router_node(
+            {"messages": [HumanMessage(content="我想申请采购一台 8000 元的笔记本，需要谁审批？")]}
+        )
         assert len(captured_router_msgs) == 1
         assert "【当前知识库目录摘要】" in captured_router_msgs[0][1].content
         assert routed_policy["intent"] == "retrieve"
         assert routed_policy["metadata"]["routing_reason"] == "safety_guard_policy_over_approval"
 
-    # When live router LLM returns None offline, Tier 3 deterministic fallback still resolves policy to retrieve
+    # 3. When live router LLM returns None offline on unseen-catalog policy query, Tier 3 deterministic fallback resolves to retrieve
     with monkeypatch.context() as mp:
         mp.setattr(settings, "ROUTER_LLM_ENABLED", True)
         mp.setattr(router_node_module, "get_router_llm", lambda timeout_sec=5.0: None)
-        offline_policy = await router_node({"messages": [HumanMessage(content="采购超过5000元需要谁审批？")]})
+        offline_policy = await router_node({"messages": [HumanMessage(content="量子算力超16卡怎么申请配额？")]})
         assert offline_policy["intent"] == "retrieve"
         assert offline_policy["metadata"]["routing_method"] == "fallback_contextual_rules"
 

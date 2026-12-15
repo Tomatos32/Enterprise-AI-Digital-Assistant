@@ -18,6 +18,87 @@ export function useChatStream(clientId = 'vue3_client_stream') {
   let heartbeatTimer = null;
   let reconnectTimer = null;
   let isIntentionalClose = false;
+  let pendingTokenBuffer = '';
+  let pendingThoughtBuffer = '';
+  let pendingTargetMsg = null;
+  let pendingTargetSessionId = '';
+  let pendingTargetThreadId = '';
+  let rafId = null;
+  let rafIsTimeout = false;
+
+  const cancelPendingStreamRaf = () => {
+    if (rafId !== null) {
+      if (rafIsTimeout) {
+        clearTimeout(rafId);
+      } else if (typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(rafId);
+      } else {
+        clearTimeout(rafId);
+      }
+      rafId = null;
+      rafIsTimeout = false;
+    }
+  };
+
+  const flushPendingStreamBuffers = () => {
+    const tokenChunk = pendingTokenBuffer;
+    const thoughtChunk = pendingThoughtBuffer;
+    const targetMsg = pendingTargetMsg;
+    const targetSessionId = pendingTargetSessionId;
+    const targetThreadId = pendingTargetThreadId;
+
+    pendingTokenBuffer = '';
+    pendingThoughtBuffer = '';
+    pendingTargetMsg = null;
+    pendingTargetSessionId = '';
+    pendingTargetThreadId = '';
+
+    if (!targetMsg || (!tokenChunk && !thoughtChunk)) {
+      return;
+    }
+
+    // Cross-session isolation: never mutate messages belonging to another session after switching
+    const activeSid = String(chatStore.activeSessionId || '').trim();
+    const activeTid = String(currentThreadId.value || '').trim();
+    const isSameSession =
+      (!targetSessionId || !activeSid || targetSessionId === activeSid) &&
+      (!targetThreadId || !activeTid || targetThreadId === activeTid);
+    const stillInMessages = messages.value.includes(targetMsg);
+
+    if (!stillInMessages && !isSameSession) {
+      return;
+    }
+
+    if (thoughtChunk) {
+      if (!targetMsg.thought) targetMsg.thought = '';
+      targetMsg.thought += thoughtChunk;
+    }
+    if (tokenChunk) {
+      targetMsg.content += tokenChunk;
+    }
+  };
+
+  const scheduleStreamFlush = () => {
+    if (rafId !== null) return;
+    const useRaf =
+      typeof requestAnimationFrame === 'function' &&
+      (typeof document === 'undefined' || !document.hidden);
+    if (useRaf) {
+      rafIsTimeout = false;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        rafIsTimeout = false;
+        flushPendingStreamBuffers();
+      });
+    } else {
+      rafIsTimeout = true;
+      rafId = setTimeout(() => {
+        rafId = null;
+        rafIsTimeout = false;
+        flushPendingStreamBuffers();
+      }, 16);
+    }
+  };
 
   const nodeNaturalMapping = {
     router: '意图理解与咨询范畴分析',
@@ -218,6 +299,8 @@ export function useChatStream(clientId = 'vue3_client_stream') {
       isConnecting = false;
       isConnected.value = false;
       stopHeartbeat();
+      cancelPendingStreamRaf();
+      flushPendingStreamBuffers();
       if (isIntentionalClose) return;
       if (event && event.code === 4401) {
         authStore.handleUnauthorized();
@@ -234,6 +317,8 @@ export function useChatStream(clientId = 'vue3_client_stream') {
     isIntentionalClose = true;
     clearReconnectTimer();
     stopHeartbeat();
+    cancelPendingStreamRaf();
+    flushPendingStreamBuffers();
     isConnecting = false;
     if (ws) {
       ws.close();
@@ -264,7 +349,7 @@ export function useChatStream(clientId = 'vue3_client_stream') {
       return;
     }
 
-    if (type === 'ticket_draft_confirm' && isForeignSessionEvent(event)) {
+    if (isForeignSessionEvent(event)) {
       return;
     }
 
@@ -281,6 +366,10 @@ export function useChatStream(clientId = 'vue3_client_stream') {
 
     switch (type) {
       case 'start':
+        if (pendingTargetMsg && pendingTargetMsg !== currentMsg) {
+          cancelPendingStreamRaf();
+          flushPendingStreamBuffers();
+        }
         isStreaming.value = true;
         activeNodes.value = ['router'];
         if (currentMsg && currentMsg.sender === 'ai') {
@@ -320,8 +409,23 @@ export function useChatStream(clientId = 'vue3_client_stream') {
 
       case 'thought':
         if (currentMsg) {
-          if (!currentMsg.thought) currentMsg.thought = '';
-          currentMsg.thought += content;
+          const thoughtChunk =
+            typeof content === 'string'
+              ? content
+              : content != null
+                ? String(content)
+                : '';
+          if (thoughtChunk) {
+            if (pendingTargetMsg && pendingTargetMsg !== currentMsg) {
+              cancelPendingStreamRaf();
+              flushPendingStreamBuffers();
+            }
+            pendingTargetMsg = currentMsg;
+            pendingTargetSessionId = String(chatStore.activeSessionId || '').trim();
+            pendingTargetThreadId = String(currentThreadId.value || '').trim();
+            pendingThoughtBuffer += thoughtChunk;
+            scheduleStreamFlush();
+          }
           currentMsg.isStreaming = true;
           currentMsg.isThinking = true;
         }
@@ -329,12 +433,28 @@ export function useChatStream(clientId = 'vue3_client_stream') {
 
       case 'token':
         if (currentMsg) {
-          // 首个正文 token 输出时，锁定实际思考耗时秒数
+          // 首个正文 token 输出时，立即锁定实际思考耗时秒数（不等待 rAF 刷新）
           if (currentMsg.isThinking && currentMsg.thoughtStartTime) {
             currentMsg.isThinking = false;
             currentMsg.durationSeconds = Number(((Date.now() - currentMsg.thoughtStartTime) / 1000).toFixed(1));
           }
-          currentMsg.content += content;
+          const tokenChunk =
+            typeof content === 'string'
+              ? content
+              : content != null
+                ? String(content)
+                : '';
+          if (tokenChunk) {
+            if (pendingTargetMsg && pendingTargetMsg !== currentMsg) {
+              cancelPendingStreamRaf();
+              flushPendingStreamBuffers();
+            }
+            pendingTargetMsg = currentMsg;
+            pendingTargetSessionId = String(chatStore.activeSessionId || '').trim();
+            pendingTargetThreadId = String(currentThreadId.value || '').trim();
+            pendingTokenBuffer += tokenChunk;
+            scheduleStreamFlush();
+          }
           currentMsg.isStreaming = true;
         }
         break;
@@ -370,6 +490,8 @@ export function useChatStream(clientId = 'vue3_client_stream') {
         break;
 
       case 'interrupt':
+        cancelPendingStreamRaf();
+        flushPendingStreamBuffers();
         if (currentMsg) {
           currentMsg.interruptData = approval_data;
           currentMsg.completed = true;
@@ -386,6 +508,8 @@ export function useChatStream(clientId = 'vue3_client_stream') {
         break;
 
       case 'ticket_draft_confirm': {
+        cancelPendingStreamRaf();
+        flushPendingStreamBuffers();
         const draftTargetMsg =
           currentMsg && currentMsg.sender === 'ai'
             ? currentMsg
@@ -444,6 +568,8 @@ export function useChatStream(clientId = 'vue3_client_stream') {
       }
 
       case 'complete':
+        cancelPendingStreamRaf();
+        flushPendingStreamBuffers();
         if (currentMsg) {
           if (final_answer && !currentMsg.content) {
             currentMsg.content = final_answer;
@@ -471,6 +597,8 @@ export function useChatStream(clientId = 'vue3_client_stream') {
         break;
 
       case 'cancelled':
+        cancelPendingStreamRaf();
+        flushPendingStreamBuffers();
         if (currentMsg) {
           currentMsg.content += '\n\n> *已响应您的操作，停止当前生成。*';
           currentMsg.completed = true;
@@ -481,6 +609,8 @@ export function useChatStream(clientId = 'vue3_client_stream') {
         break;
 
       case 'error':
+        cancelPendingStreamRaf();
+        flushPendingStreamBuffers();
         if (currentMsg) {
           const detailText = event.status === 403
             ? (message || '当前账号无权操作该会话。')
@@ -500,6 +630,8 @@ export function useChatStream(clientId = 'vue3_client_stream') {
 
   const sendMessage = (text, customMetadata = {}, explicitSessionId = null) => {
     if (!text.trim() || !isConnected.value || isStreaming.value) return;
+    cancelPendingStreamRaf();
+    flushPendingStreamBuffers();
 
     const userMsg = {
       id: `msg_u_${Date.now()}`,
@@ -560,6 +692,8 @@ export function useChatStream(clientId = 'vue3_client_stream') {
 
   const abortChat = async () => {
     if (!isStreaming.value) return;
+    cancelPendingStreamRaf();
+    flushPendingStreamBuffers();
     try {
       await fetch('/api/v1/chat/abort', {
         method: 'POST',
@@ -567,7 +701,10 @@ export function useChatStream(clientId = 'vue3_client_stream') {
         body: JSON.stringify({ thread_id: currentThreadId.value })
       });
       // 客户端主动停止状态
+      cancelPendingStreamRaf();
+      flushPendingStreamBuffers();
       isStreaming.value = false;
+      activeNodes.value = [];
       const currentMsg = messages.value[messages.value.length - 1];
       if (currentMsg && currentMsg.sender === 'ai' && !currentMsg.completed) {
         currentMsg.completed = true;
@@ -794,9 +931,25 @@ export function useChatStream(clientId = 'vue3_client_stream') {
   };
 
   const resetThread = () => {
+    cancelPendingStreamRaf();
+    flushPendingStreamBuffers();
+    isStreaming.value = false;
+    activeNodes.value = [];
     messages.value = [];
     currentThreadId.value = `thread_ws_${Date.now().toString().slice(-6)}`;
   };
+
+  watch(
+    () => chatStore.activeSessionId,
+    (newSessionId, oldSessionId) => {
+      if (newSessionId === oldSessionId) return;
+      cancelPendingStreamRaf();
+      flushPendingStreamBuffers();
+      isStreaming.value = false;
+      activeNodes.value = [];
+    },
+    { flush: 'sync' }
+  );
 
   watch(
     () => authStore.token,

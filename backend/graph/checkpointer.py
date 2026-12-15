@@ -38,6 +38,44 @@ from backend.models.checkpoint import (
 
 logger = logging.getLogger(__name__)
 
+_CHECKPOINTER_TASKS_LOCK = threading.Lock()
+_PENDING_CHECKPOINTER_TASKS: Set[asyncio.Task[Any]] = set()
+
+
+async def aclose_checkpointer_tasks(timeout_sec: float = 1.0) -> None:
+    """Awaits or cancels pending background Redis L1 checkpointer tasks cleanly on shutdown."""
+    try:
+        running_loop = asyncio.get_running_loop()
+    except RuntimeError:
+        running_loop = None
+
+    with _CHECKPOINTER_TASKS_LOCK:
+        all_tasks = list(_PENDING_CHECKPOINTER_TASKS)
+        _PENDING_CHECKPOINTER_TASKS.clear()
+
+    pending: List[asyncio.Task[Any]] = []
+    for t in all_tasks:
+        if t.done():
+            if not t.cancelled():
+                with suppress(Exception):
+                    t.exception()
+            continue
+        if running_loop is None or t.get_loop() is running_loop:
+            pending.append(t)
+
+    if not pending:
+        return
+
+    done, still_pending = await asyncio.wait(pending, timeout=max(0.05, float(timeout_sec)))
+    for task in done:
+        if not task.cancelled():
+            with suppress(Exception):
+                task.exception()
+    for task in still_pending:
+        task.cancel()
+    if still_pending:
+        await asyncio.gather(*still_pending, return_exceptions=True)
+
 
 def _encode_type_pair(ckpt_type: str, meta_type: str) -> str:
     if ckpt_type == meta_type:
@@ -68,13 +106,21 @@ class SQLAlchemyCheckpointSaver(BaseCheckpointSaver[str]):
         redis_cache_enabled: Optional[bool] = None,
         redis_ttl_seconds: Optional[int] = None,
         redis_client_override: Any = None,
+        async_redis_writes: Optional[bool] = None,
     ) -> None:
         super().__init__(serde=serde)
         self._lock = threading.RLock()
         self._redis_cache_enabled = redis_cache_enabled
         self._redis_ttl_seconds = redis_ttl_seconds
         self._redis_client_override = redis_client_override
+        self._async_redis_writes: bool = (
+            bool(async_redis_writes)
+            if async_redis_writes is not None
+            else (redis_client_override is None)
+        )
         self._dirty_cache_scopes: Set[Tuple[str, str]] = set()
+        self._scope_gen: Dict[Tuple[str, str], int] = {}
+        self._pending_redis_tasks: Set[asyncio.Task[Any]] = set()
 
     def get_next_version(self, current: Optional[str], channel: None) -> str:
         if current is None:
@@ -102,12 +148,50 @@ class SQLAlchemyCheckpointSaver(BaseCheckpointSaver[str]):
         )
         return max(10, int(raw))
 
+    def _using_shared_redis(self) -> bool:
+        return self._redis_client_override is None
+
+    def _mark_scope_dirty_locked(self, thread_id: str, checkpoint_ns: str) -> int:
+        scope = (thread_id, checkpoint_ns)
+        self._dirty_cache_scopes.add(scope)
+        next_gen = self._scope_gen.get(scope, 0) + 1
+        self._scope_gen[scope] = next_gen
+        return next_gen
+
+    def _schedule_redis_task(self, coro: Any) -> Optional[asyncio.Task[Any]]:
+        if self._using_shared_redis():
+            from backend.core.redis import is_redis_circuit_open
+
+            if is_redis_circuit_open():
+                coro.close()
+                return None
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            coro.close()
+            return None
+        task = loop.create_task(coro)
+        with _CHECKPOINTER_TASKS_LOCK:
+            self._pending_redis_tasks.add(task)
+            _PENDING_CHECKPOINTER_TASKS.add(task)
+
+        def _cleanup(done_task: asyncio.Task[Any]) -> None:
+            with _CHECKPOINTER_TASKS_LOCK:
+                self._pending_redis_tasks.discard(done_task)
+                _PENDING_CHECKPOINTER_TASKS.discard(done_task)
+            if not done_task.cancelled():
+                with suppress(Exception):
+                    done_task.exception()
+
+        task.add_done_callback(_cleanup)
+        return task
+
     async def _get_redis(self) -> Any:
         if self._redis_client_override is not None:
             return self._redis_client_override
-        from backend.core.redis import get_redis_client
+        from backend.core.redis import get_optional_redis_client
 
-        return await get_redis_client()
+        return await get_optional_redis_client()
 
     @staticmethod
     def _redis_latest_key(thread_id: str, checkpoint_ns: str) -> str:
@@ -331,7 +415,7 @@ class SQLAlchemyCheckpointSaver(BaseCheckpointSaver[str]):
         combined_type = _encode_type_pair(ckpt_type, meta_type)
 
         with self._lock:
-            self._dirty_cache_scopes.add((thread_id, checkpoint_ns))
+            self._mark_scope_dirty_locked(thread_id, checkpoint_ns)
         with self._session_ctx() as session:
             try:
                 for ch, ver in new_versions.items():
@@ -420,7 +504,7 @@ class SQLAlchemyCheckpointSaver(BaseCheckpointSaver[str]):
         checkpoint_id = str(config["configurable"]["checkpoint_id"])
 
         with self._lock:
-            self._dirty_cache_scopes.add((thread_id, checkpoint_ns))
+            self._mark_scope_dirty_locked(thread_id, checkpoint_ns)
         with self._session_ctx() as session:
             try:
                 existing_rows = (
@@ -468,7 +552,7 @@ class SQLAlchemyCheckpointSaver(BaseCheckpointSaver[str]):
     def delete_thread(self, thread_id: str) -> None:
         tid = str(thread_id)
         with self._lock:
-            self._dirty_cache_scopes.add((tid, ""))
+            self._mark_scope_dirty_locked(tid, "")
         with self._session_ctx() as session:
             try:
                 ns_rows = (
@@ -479,7 +563,7 @@ class SQLAlchemyCheckpointSaver(BaseCheckpointSaver[str]):
                 )
                 with self._lock:
                     for (ns_val,) in ns_rows:
-                        self._dirty_cache_scopes.add((tid, str(ns_val or "")))
+                        self._mark_scope_dirty_locked(tid, str(ns_val or ""))
                 session.query(LangGraphCheckpointWrite).filter(
                     LangGraphCheckpointWrite.thread_id == tid
                 ).delete(synchronize_session=False)
@@ -578,19 +662,38 @@ class SQLAlchemyCheckpointSaver(BaseCheckpointSaver[str]):
         thread_id: str,
         checkpoint_ns: str,
         tup: CheckpointTuple,
+        *,
+        expected_gen: Optional[int] = None,
     ) -> None:
         if not self._is_redis_l1_enabled():
             return
+        scope = (thread_id, checkpoint_ns)
+        with self._lock:
+            if expected_gen is not None and self._scope_gen.get(scope, 0) != expected_gen:
+                return
         try:
             r = await self._get_redis()
+            if r is None:
+                return
             ttl = self._effective_ttl()
             ckpt_id = str(tup.checkpoint["id"])
             serialized = self._serialize_tuple_for_redis(tup)
+            with self._lock:
+                if expected_gen is not None and self._scope_gen.get(scope, 0) != expected_gen:
+                    return
             await r.set(self._redis_item_key(thread_id, checkpoint_ns, ckpt_id), serialized, ex=ttl)
+            with self._lock:
+                if expected_gen is not None and self._scope_gen.get(scope, 0) != expected_gen:
+                    return
             await r.set(self._redis_latest_key(thread_id, checkpoint_ns), ckpt_id, ex=ttl)
             with self._lock:
-                self._dirty_cache_scopes.discard((thread_id, checkpoint_ns))
+                if expected_gen is None or self._scope_gen.get(scope, 0) == expected_gen:
+                    self._dirty_cache_scopes.discard(scope)
         except Exception as exc:
+            if self._using_shared_redis():
+                from backend.core.redis import mark_redis_unavailable
+
+                mark_redis_unavailable(str(exc))
             logger.debug("[Checkpointer] Redis L1 write skipped: %s", exc)
 
     async def _invalidate_redis_scope(
@@ -598,53 +701,105 @@ class SQLAlchemyCheckpointSaver(BaseCheckpointSaver[str]):
         thread_id: str,
         checkpoint_ns: str,
         checkpoint_id: Optional[str] = None,
+        *,
+        expected_gen: Optional[int] = None,
     ) -> None:
+        scope = (thread_id, checkpoint_ns)
         if not self._is_redis_l1_enabled():
             with self._lock:
-                self._dirty_cache_scopes.discard((thread_id, checkpoint_ns))
+                if expected_gen is None or self._scope_gen.get(scope, 0) == expected_gen:
+                    self._dirty_cache_scopes.discard(scope)
             return
         try:
             r = await self._get_redis()
+            if r is None:
+                return
             keys = [self._redis_latest_key(thread_id, checkpoint_ns)]
             if checkpoint_id:
                 keys.append(self._redis_item_key(thread_id, checkpoint_ns, checkpoint_id))
             await r.delete(*keys)
             with self._lock:
-                self._dirty_cache_scopes.discard((thread_id, checkpoint_ns))
+                if expected_gen is None or self._scope_gen.get(scope, 0) == expected_gen:
+                    self._dirty_cache_scopes.discard(scope)
         except Exception as exc:
+            if self._using_shared_redis():
+                from backend.core.redis import mark_redis_unavailable
+
+                mark_redis_unavailable(str(exc))
             logger.debug("[Checkpointer] Redis L1 invalidation skipped: %s", exc)
+
+    async def _delete_redis_thread(self, thread_id: str, *, expected_gen: Optional[int] = None) -> None:
+        if not self._is_redis_l1_enabled():
+            return
+        try:
+            r = await self._get_redis()
+            if r is None:
+                return
+            await r.delete(self._redis_latest_key(thread_id, ""))
+            with self._lock:
+                if expected_gen is None or self._scope_gen.get((thread_id, ""), 0) == expected_gen:
+                    self._dirty_cache_scopes.discard((thread_id, ""))
+        except Exception as exc:
+            if self._using_shared_redis():
+                from backend.core.redis import mark_redis_unavailable
+
+                mark_redis_unavailable(str(exc))
+            logger.debug("[Checkpointer] Redis L1 thread delete skipped: %s", exc)
 
     async def aget_tuple(self, config: RunnableConfig) -> Optional[CheckpointTuple]:
         thread_id = str(config["configurable"]["thread_id"])
         checkpoint_ns = str(config["configurable"].get("checkpoint_ns", ""))
         requested_ckpt_id = get_checkpoint_id(config)
+        scope = (thread_id, checkpoint_ns)
 
         with self._lock:
-            is_dirty = (thread_id, checkpoint_ns) in self._dirty_cache_scopes
+            is_dirty = scope in self._dirty_cache_scopes
 
         if self._is_redis_l1_enabled() and not is_dirty:
             try:
                 r = await self._get_redis()
-                target_ckpt_id = (
-                    str(requested_ckpt_id)
-                    if requested_ckpt_id
-                    else await r.get(self._redis_latest_key(thread_id, checkpoint_ns))
-                )
-                if target_ckpt_id:
-                    raw = await r.get(self._redis_item_key(thread_id, checkpoint_ns, str(target_ckpt_id)))
-                    if raw:
-                        return self._deserialize_tuple_from_redis(
-                            raw,
-                            thread_id=thread_id,
-                            checkpoint_ns=checkpoint_ns,
-                            input_config=config,
-                        )
+                if r is not None:
+                    target_ckpt_id = (
+                        str(requested_ckpt_id)
+                        if requested_ckpt_id
+                        else await r.get(self._redis_latest_key(thread_id, checkpoint_ns))
+                    )
+                    if target_ckpt_id:
+                        raw = await r.get(self._redis_item_key(thread_id, checkpoint_ns, str(target_ckpt_id)))
+                        if raw:
+                            return self._deserialize_tuple_from_redis(
+                                raw,
+                                thread_id=thread_id,
+                                checkpoint_ns=checkpoint_ns,
+                                input_config=config,
+                            )
             except Exception as exc:
+                if self._using_shared_redis():
+                    from backend.core.redis import mark_redis_unavailable
+
+                    mark_redis_unavailable(str(exc))
                 logger.debug("[Checkpointer] Redis L1 read degraded to SQLAlchemy: %s", exc)
 
+        with self._lock:
+            gen_before = self._scope_gen.get(scope, 0)
         tup = await asyncio.to_thread(self.get_tuple, config)
-        if tup is not None:
-            await self._cache_tuple_in_redis(thread_id, checkpoint_ns, tup)
+        if tup is not None and self._is_redis_l1_enabled():
+            if self._async_redis_writes:
+                self._schedule_redis_task(
+                    self._cache_tuple_in_redis(
+                        thread_id,
+                        checkpoint_ns,
+                        tup,
+                        expected_gen=gen_before,
+                    )
+                )
+            else:
+                await self._cache_tuple_in_redis(
+                    thread_id,
+                    checkpoint_ns,
+                    tup,
+                    expected_gen=gen_before,
+                )
         return tup
 
     async def alist(
@@ -672,7 +827,24 @@ class SQLAlchemyCheckpointSaver(BaseCheckpointSaver[str]):
         thread_id = str(updated_cfg["configurable"]["thread_id"])
         checkpoint_ns = str(updated_cfg["configurable"].get("checkpoint_ns", ""))
         checkpoint_id = str(updated_cfg["configurable"]["checkpoint_id"])
-        await self._invalidate_redis_scope(thread_id, checkpoint_ns, checkpoint_id)
+        with self._lock:
+            expected_gen = self._scope_gen.get((thread_id, checkpoint_ns), 0)
+        if self._async_redis_writes:
+            self._schedule_redis_task(
+                self._invalidate_redis_scope(
+                    thread_id,
+                    checkpoint_ns,
+                    checkpoint_id,
+                    expected_gen=expected_gen,
+                )
+            )
+        else:
+            await self._invalidate_redis_scope(
+                thread_id,
+                checkpoint_ns,
+                checkpoint_id,
+                expected_gen=expected_gen,
+            )
         return updated_cfg
 
     async def aput_writes(
@@ -686,15 +858,34 @@ class SQLAlchemyCheckpointSaver(BaseCheckpointSaver[str]):
         thread_id = str(config["configurable"]["thread_id"])
         checkpoint_ns = str(config["configurable"].get("checkpoint_ns", ""))
         checkpoint_id = str(config["configurable"]["checkpoint_id"])
-        await self._invalidate_redis_scope(thread_id, checkpoint_ns, checkpoint_id)
+        with self._lock:
+            expected_gen = self._scope_gen.get((thread_id, checkpoint_ns), 0)
+        if self._async_redis_writes:
+            self._schedule_redis_task(
+                self._invalidate_redis_scope(
+                    thread_id,
+                    checkpoint_ns,
+                    checkpoint_id,
+                    expected_gen=expected_gen,
+                )
+            )
+        else:
+            await self._invalidate_redis_scope(
+                thread_id,
+                checkpoint_ns,
+                checkpoint_id,
+                expected_gen=expected_gen,
+            )
 
     async def adelete_thread(self, thread_id: str) -> None:
         tid = str(thread_id)
         await asyncio.to_thread(self.delete_thread, tid)
-        if self._is_redis_l1_enabled():
-            with suppress(Exception):
-                r = await self._get_redis()
-                await r.delete(self._redis_latest_key(tid, ""))
+        with self._lock:
+            expected_gen = self._scope_gen.get((tid, ""), 0)
+        if self._async_redis_writes:
+            self._schedule_redis_task(self._delete_redis_thread(tid, expected_gen=expected_gen))
+        else:
+            await self._delete_redis_thread(tid, expected_gen=expected_gen)
 
 
 def get_checkpointer() -> BaseCheckpointSaver[Any]:

@@ -7,11 +7,12 @@ import json
 import logging
 import re
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 import uuid
 from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
 from starlette.websockets import WebSocketState
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
+from langgraph.checkpoint.memory import MemorySaver
 from langgraph.errors import GraphInterrupt
 from langgraph.types import Command
 
@@ -38,6 +39,7 @@ from backend.graph.nodes.generate_node import (
 )
 from backend.graph.workflow import build_trace_run_config, graph
 from backend.models.chat import ChatMessage, ChatSession
+from backend.models.checkpoint import LangGraphCheckpoint
 from backend.tools.impl.ticket_tools import build_ticket_draft_confirm_payload
 
 logger = logging.getLogger(__name__)
@@ -610,6 +612,86 @@ async def _get_graph_state(config: Dict[str, Any]) -> Any:
     return await asyncio.to_thread(graph.get_state, config)
 
 
+def _has_existing_thread_checkpoint(thread_id: str) -> bool:
+    """Fast checkpoint existence probe avoiding full state deserialization prior to streaming."""
+    tid = str(thread_id or "").strip()
+    if not tid:
+        return False
+    checkpointer = getattr(graph, "checkpointer", None)
+    if checkpointer is None:
+        return False
+    if isinstance(checkpointer, MemorySaver):
+        storage = getattr(checkpointer, "storage", None)
+        if not isinstance(storage, dict):
+            return False
+        ns_map = storage.get(tid)
+        return bool(ns_map and any(bool(ckpts) for ckpts in ns_map.values()))
+    try:
+        with session_scope(SessionLocal) as db:
+            row = (
+                db.query(LangGraphCheckpoint.thread_id)
+                .filter(LangGraphCheckpoint.thread_id == tid)
+                .first()
+            )
+            return row is not None
+    except Exception as exc:
+        logger.debug("[ChatWS] Fast checkpoint existence check skipped: %s", exc)
+        return False
+
+
+async def _flush_streaming_buffers(
+    *,
+    websocket: WebSocket,
+    tag_filter: StreamingAnswerTagFilter,
+    sanitizer: StreamingSanitizer,
+    thread_id: str,
+    session_id: str,
+    stream_start_time: float,
+    first_token_time: Optional[float],
+    ttft_recorded: bool,
+) -> Tuple[bool, Optional[float], bool]:
+    """Flushes pending tag-filter and PII-sanitizer buffers immediately as WS token frames."""
+    remaining_filtered = tag_filter.flush()
+    if remaining_filtered:
+        if first_token_time is None:
+            first_token_time = time.time()
+        if not ttft_recorded:
+            record_ttft(max(0.0, first_token_time - stream_start_time))
+            ttft_recorded = True
+        extra_token = sanitizer.process_chunk(remaining_filtered)
+        if extra_token:
+            if not await safe_send_json(
+                websocket,
+                {
+                    "type": "token",
+                    "content": extra_token,
+                    "thread_id": thread_id,
+                    "session_id": session_id,
+                },
+            ):
+                return False, first_token_time, ttft_recorded
+
+    flush_token = sanitizer.flush()
+    if flush_token:
+        if first_token_time is None:
+            first_token_time = time.time()
+        if not ttft_recorded:
+            record_ttft(max(0.0, first_token_time - stream_start_time))
+            ttft_recorded = True
+        if not await safe_send_json(
+            websocket,
+            {
+                "type": "token",
+                "content": flush_token,
+                "thread_id": thread_id,
+                "session_id": session_id,
+            },
+        ):
+            return False, first_token_time, ttft_recorded
+
+    return True, first_token_time, ttft_recorded
+
+
 async def process_ws_chat_stream(
     websocket: WebSocket,
     client_id: str,
@@ -665,6 +747,7 @@ async def process_ws_chat_stream(
             None,
         )
         graph_input: Any
+        full_conversation_messages: List[BaseMessage] = []
         if is_resume_request:
             if authenticated_user is not None and authenticated_user.role.value != "admin":
                 snap_check = await _get_graph_state(config)
@@ -687,7 +770,7 @@ async def process_ws_chat_stream(
                 resume_payload = {"action": str(data.get("action") or "approve")}
             graph_input = Command(resume=resume_payload)
         else:
-            # 1. Database Persistence: Ensure session & persist user message off event loop
+            # 1. Database Persistence: Ensure session & enforce ownership before emitting start
             try:
                 full_conversation_messages = await asyncio.to_thread(
                     _ensure_session_and_record_user_message,
@@ -709,18 +792,33 @@ async def process_ws_chat_stream(
                 )
                 return
 
+        # Initialize streaming tag filter, PII sanitizer & timing telemetry
+        tag_filter = StreamingAnswerTagFilter()
+        sanitizer = StreamingSanitizer()
+        stream_start_time = time.time()
+        first_token_time: Optional[float] = None
+        ttft_recorded = False
+        streamed_thought_chunks: List[str] = []
+        thought_steps_history: List[str] = []
+
+        # Send Initial Handshake Response immediately after validation + ownership check
+        await safe_send_json(
+            websocket,
+            {
+                "type": "start",
+                "thread_id": thread_id,
+                "session_id": session_id,
+                "status": "PROCESSING",
+            },
+        )
+
+        if not is_resume_request:
             has_persisted_messages = False
-            try:
-                existing_snapshot = await _get_graph_state(config)
-                if (
-                    existing_snapshot
-                    and getattr(existing_snapshot, "values", None)
-                    and existing_snapshot.values.get("messages")
-                    and not getattr(existing_snapshot, "next", None)
-                ):
-                    has_persisted_messages = True
-            except Exception:
-                has_persisted_messages = False
+            if len(full_conversation_messages) > 1:
+                has_persisted_messages = await asyncio.to_thread(
+                    _has_existing_thread_checkpoint,
+                    thread_id,
+                )
 
             turn_messages = (
                 [HumanMessage(content=user_message)]
@@ -738,26 +836,6 @@ async def process_ws_chat_stream(
                 "ticket_drafts": [],
                 "metadata": metadata,
             }
-
-        # Initialize streaming tag filter, PII sanitizer & timing telemetry
-        tag_filter = StreamingAnswerTagFilter()
-        sanitizer = StreamingSanitizer()
-        stream_start_time = time.time()
-        first_token_time: Optional[float] = None
-        ttft_recorded = False
-        streamed_thought_chunks: List[str] = []
-        thought_steps_history: List[str] = []
-
-        # Send Initial Handshake Response
-        await safe_send_json(
-            websocket,
-            {
-                "type": "start",
-                "thread_id": thread_id,
-                "session_id": session_id,
-                "status": "PROCESSING",
-            },
-        )
 
         try:
             async for event in graph.astream_events(graph_input, config=config, version="v2"):
@@ -852,6 +930,20 @@ async def process_ws_chat_stream(
                                 },
                             )
 
+                elif kind == "on_chain_end" and name == "generate":
+                    flush_ok, first_token_time, ttft_recorded = await _flush_streaming_buffers(
+                        websocket=websocket,
+                        tag_filter=tag_filter,
+                        sanitizer=sanitizer,
+                        thread_id=thread_id,
+                        session_id=session_id,
+                        stream_start_time=stream_start_time,
+                        first_token_time=first_token_time,
+                        ttft_recorded=ttft_recorded,
+                    )
+                    if not flush_ok:
+                        break
+
                 # 2. LLM Streaming Tokens
                 elif kind == "on_chat_model_stream":
                     # Isolate internal router, query-rewriter, slot-extractor, and judge LLM calls so
@@ -944,36 +1036,17 @@ async def process_ws_chat_stream(
                         },
                     )
 
-            # Flush any remaining tokens from tag filter & streaming sanitizer buffer
-            remaining_filtered = tag_filter.flush()
-            if remaining_filtered:
-                if first_token_time is None:
-                    first_token_time = time.time()
-                if not ttft_recorded:
-                    record_ttft(max(0.0, first_token_time - stream_start_time))
-                    ttft_recorded = True
-                extra_token = sanitizer.process_chunk(remaining_filtered)
-                if extra_token:
-                    await safe_send_json(
-                        websocket,
-                        {
-                            "type": "token",
-                            "content": extra_token,
-                            "thread_id": thread_id,
-                            "session_id": session_id,
-                        },
-                    )
-            flush_token = sanitizer.flush()
-            if flush_token:
-                await safe_send_json(
-                    websocket,
-                    {
-                        "type": "token",
-                        "content": flush_token,
-                        "thread_id": thread_id,
-                        "session_id": session_id,
-                    },
-                )
+            # Idempotent post-loop flush for any remaining tokens from tag filter & sanitizer buffer
+            _, first_token_time, ttft_recorded = await _flush_streaming_buffers(
+                websocket=websocket,
+                tag_filter=tag_filter,
+                sanitizer=sanitizer,
+                thread_id=thread_id,
+                session_id=session_id,
+                stream_start_time=stream_start_time,
+                first_token_time=first_token_time,
+                ttft_recorded=ttft_recorded,
+            )
 
         except GraphInterrupt:
             # LangGraph Interrupt Caught (e.g. High-value Purchase Approval required)

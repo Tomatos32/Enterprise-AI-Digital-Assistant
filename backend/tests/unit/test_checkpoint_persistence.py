@@ -323,3 +323,107 @@ def test_checkpoint_orm_longblob_and_utf8mb4_index_budget() -> None:
             assert idx_bytes <= 3072
 
     assert isinstance(get_checkpointer(), SQLAlchemyCheckpointSaver)
+
+
+@pytest.mark.asyncio
+async def test_checkpointer_circuit_breaker_bypass_and_async_redis_offload(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies Redis circuit-breaker 0ms bypass, non-blocking async Redis L1 offload, and _scope_gen race guard."""
+    import asyncio
+    import time
+    from backend.core.redis import mark_redis_unavailable, reset_redis_circuit_breaker
+    from backend.graph.checkpointer import aclose_checkpointer_tasks
+
+    db_file = tmp_path / "ckpt_async_cb.db"
+    eng = create_engine(f"sqlite:///{db_file.as_posix()}", connect_args={"check_same_thread": False})
+    LocalSess = sessionmaker(autocommit=False, autoflush=False, bind=eng)
+    Base.metadata.create_all(bind=eng)
+    monkeypatch.setattr(db_session_module, "SessionLocal", LocalSess)
+
+    try:
+        # 1. Shared-Redis circuit breaker open -> 0ms bypass without calling get_redis_client
+        async def _unexpected_redis():
+            raise AssertionError("get_redis_client should be bypassed when Redis circuit is open")
+
+        monkeypatch.setattr("backend.core.redis.get_redis_client", _unexpected_redis)
+        mark_redis_unavailable("test_offline", cooldown_seconds=30.0)
+
+        cb_saver = SQLAlchemyCheckpointSaver(redis_cache_enabled=True)
+        cfg_cb = {"configurable": {"thread_id": "t_cb_1", "checkpoint_ns": ""}}
+        v1 = cb_saver.get_next_version(None, None)
+        ckpt_cb = {
+            "v": 1,
+            "id": "ckpt_cb_001",
+            "ts": "2026-12-15T00:00:01Z",
+            "channel_values": {"intent": "retrieve"},
+            "channel_versions": {"intent": v1},
+            "versions_seen": {},
+        }
+        t0 = time.perf_counter()
+        await cb_saver.aput(cfg_cb, ckpt_cb, {"source": "loop", "step": 1}, {"intent": v1})
+        tup_cb = await cb_saver.aget_tuple({"configurable": {"thread_id": "t_cb_1"}})
+        assert (time.perf_counter() - t0) < 0.2
+        assert tup_cb is not None
+        assert tup_cb.checkpoint["id"] == "ckpt_cb_001"
+        reset_redis_circuit_breaker()
+
+        # 2. Slow Redis + async_redis_writes=True -> aput/aget_tuple never stall + _scope_gen blocks stale write
+        class _SlowAsyncRedis(_InMemoryAsyncRedis):
+            async def set(self, key: str, val: str, ex: Optional[int] = None) -> bool:
+                await asyncio.sleep(0.25)
+                return await super().set(key, val, ex=ex)
+
+            async def delete(self, *keys: str) -> int:
+                await asyncio.sleep(0.25)
+                return await super().delete(*keys)
+
+        slow_redis = _SlowAsyncRedis()
+        async_saver = SQLAlchemyCheckpointSaver(
+            redis_cache_enabled=True,
+            redis_ttl_seconds=120,
+            redis_client_override=slow_redis,
+            async_redis_writes=True,
+        )
+        cfg_a = {"configurable": {"thread_id": "t_async_1", "checkpoint_ns": ""}}
+        va1 = async_saver.get_next_version(None, None)
+        ckpt_a1 = {
+            "v": 1,
+            "id": "ckpt_0001",
+            "ts": "2026-12-15T00:00:01Z",
+            "channel_values": {"intent": "chat"},
+            "channel_versions": {"intent": va1},
+            "versions_seen": {},
+        }
+        async_saver.put(cfg_a, ckpt_a1, {"source": "loop", "step": 1}, {"intent": va1})
+        # Clear dirty scope so aget_tuple hits SQLite once and schedules background warm-up
+        with async_saver._lock:
+            async_saver._dirty_cache_scopes.clear()
+
+        t_get = time.perf_counter()
+        got1 = await async_saver.aget_tuple({"configurable": {"thread_id": "t_async_1"}})
+        assert (time.perf_counter() - t_get) < 0.15
+        assert got1 is not None and got1.checkpoint["id"] == "ckpt_0001"
+
+        # Bump scope generation via aput before slow warm-up completes; aput also returns without waiting 0.25s
+        va2 = async_saver.get_next_version(va1, None)
+        ckpt_a2 = {
+            "v": 1,
+            "id": "ckpt_0002",
+            "ts": "2026-12-15T00:00:02Z",
+            "channel_values": {"intent": "retrieve"},
+            "channel_versions": {"intent": va2},
+            "versions_seen": {},
+        }
+        t_put = time.perf_counter()
+        await async_saver.aput(cfg_a, ckpt_a2, {"source": "loop", "step": 2}, {"intent": va2})
+        assert (time.perf_counter() - t_put) < 0.15
+
+        await aclose_checkpointer_tasks(timeout_sec=1.0)
+        latest_key = async_saver._redis_latest_key("t_async_1", "")
+        assert slow_redis.store.get(latest_key) != "ckpt_0001"
+    finally:
+        reset_redis_circuit_breaker()
+        await aclose_checkpointer_tasks(timeout_sec=0.5)
+        eng.dispose()

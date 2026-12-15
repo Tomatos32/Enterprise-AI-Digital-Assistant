@@ -325,3 +325,196 @@ async def test_resilient_astream_fails_over_on_usage_only_or_empty_stream() -> N
             streamed_text.append(str(ch.content))
     rendered = "".join(streamed_text)
     assert "数字员工" in rendered or "企业" in rendered
+
+
+@pytest.mark.asyncio
+async def test_redis_localhost_normalization_timeouts_and_circuit_breaker(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verifies localhost->127.0.0.1 normalization, 0.5s/0.8s pool timeouts, and 30s circuit-breaker lifecycle."""
+    import time
+    import backend.core.redis as redis_mod
+
+    redis_mod.reset_redis_circuit_breaker()
+    await redis_mod.aclose_redis_pool()
+
+    try:
+        assert redis_mod.parse_sentinel_hosts("localhost:26379, localhost") == [
+            ("127.0.0.1", 26379),
+            ("127.0.0.1", 26379),
+        ]
+
+        from types import SimpleNamespace
+
+        monkeypatch.setattr(
+            redis_mod,
+            "settings",
+            SimpleNamespace(REDIS_HOST="localhost", REDIS_PORT=6379, REDIS_DB=0, REDIS_USE_SENTINEL=False),
+        )
+        client = await redis_mod.get_redis_client()
+        assert redis_mod.redis_pool is not None
+        assert redis_mod.redis_pool.connection_kwargs["host"] == "127.0.0.1"
+        assert redis_mod.redis_pool.connection_kwargs["socket_connect_timeout"] == 0.5
+        assert redis_mod.redis_pool.connection_kwargs["socket_timeout"] == 0.8
+        assert client is not None
+
+        await redis_mod.aclose_redis_pool()
+        assert redis_mod.redis_pool is None
+
+        # Simulate failing ping -> opens 30s circuit breaker -> skips subsequent probes until cooldown expires
+        ping_calls = 0
+        fail_ping = True
+
+        class _MockHealthRedis:
+            async def ping(self) -> bool:
+                nonlocal ping_calls
+                ping_calls += 1
+                if fail_ping:
+                    raise ConnectionError("Connection refused")
+                return True
+
+        async def _fake_get_client():
+            return _MockHealthRedis()
+
+        monkeypatch.setattr(redis_mod, "get_redis_client", _fake_get_client)
+
+        assert await redis_mod.check_redis_health() is False
+        assert ping_calls == 1
+        assert redis_mod.is_redis_circuit_open() is True
+        assert await redis_mod.get_optional_redis_client() is None
+
+        # While circuit open, check_redis_health returns False immediately without calling ping()
+        assert await redis_mod.check_redis_health() is False
+        assert ping_calls == 1
+
+        # Expire cooldown -> auto-probes and closes circuit upon recovery
+        fail_ping = False
+        monkeypatch.setattr(redis_mod, "_redis_circuit_open_until", time.monotonic() - 1.0)
+        assert await redis_mod.check_redis_health() is True
+        assert ping_calls == 2
+        assert redis_mod.is_redis_circuit_open() is False
+    finally:
+        redis_mod.reset_redis_circuit_breaker()
+        await redis_mod.aclose_redis_pool()
+
+
+@pytest.mark.asyncio
+async def test_semantic_cache_schedule_aset_nonblocking_and_circuit_breaker(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verifies ResilientChatModel._astream offloads cache write via schedule_aset and honors circuit breaker."""
+    import time
+    import backend.core.redis as redis_mod
+    from backend.core.llm import aclose_semantic_cache_tasks
+
+    class _SlowWriteRedis(_MockAsyncRedis):
+        async def set(self, key: str, value: str, ex: Optional[int] = None) -> bool:
+            await asyncio.sleep(0.25)
+            return await super().set(key, value, ex=ex)
+
+    slow_redis = _SlowWriteRedis()
+    cache = SemanticPromptCache(redis_client=slow_redis, ttl_seconds=60, enabled=True)
+    primary = _StubRemoteChatModel(model_name="qwen-plus")
+    llm = ResilientChatModel(primary_model=primary, prompt_cache=cache)
+    msgs = [SystemMessage(content="SYS"), HumanMessage(content="出差住宿限额是多少？")]
+
+    try:
+        t0 = time.perf_counter()
+        streamed = [str(ch.content) async for ch in llm.astream(msgs) if ch.content]
+        elapsed = time.perf_counter() - t0
+        assert "".join(streamed) == "REMOTE:出差住宿限额是多少？"
+        assert elapsed < 0.15  # Streaming tail did NOT block on 0.25s Redis write
+
+        # Rapid sequential read joins pending write cleanly and gets exact hit
+        hit = await cache.aget(msgs, model_name="qwen-plus")
+        assert hit is not None
+        assert hit["cache_type"] == "exact"
+        assert hit["content"] == "REMOTE:出差住宿限额是多少？"
+
+        await aclose_semantic_cache_tasks(timeout_sec=1.0)
+
+        # Shared-Redis cache skips get_redis_client when circuit breaker is open
+        async def _unexpected_redis() -> Any:
+            raise AssertionError("get_redis_client should not be called while Redis circuit is open")
+
+        monkeypatch.setattr(redis_mod, "get_redis_client", _unexpected_redis)
+        redis_mod.mark_redis_unavailable("test_cb", cooldown_seconds=30.0)
+        shared_cache = SemanticPromptCache(enabled=True)
+        assert await shared_cache.aget(msgs, model_name="qwen-plus") is None
+        assert shared_cache.schedule_aset(msgs, content="ans", model_name="qwen-plus") is None
+    finally:
+        redis_mod.reset_redis_circuit_breaker()
+        await aclose_semantic_cache_tasks(timeout_sec=0.5)
+
+
+def test_non_thinking_extra_body_channel_compatibility_matrix(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verifies extra_body={'enable_thinking': False} applies only to compatible OpenAI-style endpoints."""
+    from types import SimpleNamespace
+    import backend.core.llm as llm_mod
+    import backend.core.runtime_config as rc_mod
+
+    assert llm_mod._supports_enable_thinking_toggle("openai", "https://api.siliconflow.cn/v1") is True
+    assert llm_mod._supports_enable_thinking_toggle("auto", "https://dashscope.aliyuncs.com/compatible-mode/v1") is True
+    assert llm_mod._supports_enable_thinking_toggle("vllm", "http://127.0.0.1:8000/v1") is True
+    assert llm_mod._supports_enable_thinking_toggle("auto", "http://127.0.0.1:11434/v1") is True
+    assert llm_mod._supports_enable_thinking_toggle("openai", "https://custom-proxy.corp.local/v1") is True
+    assert llm_mod._supports_enable_thinking_toggle("openai", None) is False
+    assert llm_mod._supports_enable_thinking_toggle("openai", "https://api.openai.com/v1") is False
+    assert llm_mod._supports_enable_thinking_toggle("deepseek", None) is False
+    assert llm_mod._supports_enable_thinking_toggle("deepseek", "https://api.deepseek.com/v1") is False
+    assert llm_mod._supports_enable_thinking_toggle("ollama", None) is False
+    assert llm_mod._supports_enable_thinking_toggle("local_fallback", None) is False
+
+    monkeypatch.setattr(llm_mod.settings, "LLM_API_KEY", "test-key")
+    monkeypatch.setattr(llm_mod.settings, "LLM_SECONDARY_PROVIDER", None)
+    monkeypatch.setattr(llm_mod.settings, "LLM_SECONDARY_API_BASE", None)
+    monkeypatch.setattr(llm_mod.settings, "LLM_SECONDARY_API_KEY", None)
+
+    def _set_runtime(provider: str, base: Optional[str], model: str = "Qwen/Qwen3-8B", thinking: bool = False):
+        cfg = SimpleNamespace(
+            llm_provider=provider,
+            llm_api_base=base,
+            llm_model=model,
+            llm_temperature=0.2,
+            llm_max_tokens=1024,
+            llm_thinking=thinking,
+        )
+        monkeypatch.setattr(rc_mod, "get_runtime_config", lambda: cfg)
+
+    # 1. SiliconFlow -> extra_body={'enable_thinking': False} on internal, chat(thinking=False), and agent LLM
+    _set_runtime("openai", "https://api.siliconflow.cn/v1")
+    light_sf = llm_mod._build_lightweight_non_thinking_llm()
+    assert light_sf is not None
+    assert light_sf.streaming is False
+    assert getattr(light_sf, "extra_body", None) == {"enable_thinking": False}
+
+    chat_sf_off = llm_mod.get_chat_llm(thinking=False)
+    assert getattr(chat_sf_off.primary_model, "extra_body", None) == {"enable_thinking": False}  # type: ignore[attr-defined]
+    chat_sf_on = llm_mod.get_chat_llm(thinking=True)
+    assert getattr(chat_sf_on.primary_model, "extra_body", None) is None  # type: ignore[attr-defined]
+
+    agent_sf = llm_mod.get_agent_llm()
+    assert getattr(agent_sf.primary_model, "extra_body", None) == {"enable_thinking": False}  # type: ignore[attr-defined]
+    assert getattr(agent_sf.primary_model, "streaming", None) is False  # type: ignore[attr-defined]
+
+    # 2. Official OpenAI & DeepSeek -> extra_body stays unset (None)
+    _set_runtime("openai", "https://api.openai.com/v1", model="gpt-4o-mini")
+    light_oai = llm_mod._build_lightweight_non_thinking_llm()
+    assert light_oai is not None and getattr(light_oai, "extra_body", None) is None
+
+    _set_runtime("deepseek", "https://api.deepseek.com/v1", model="deepseek-chat")
+    light_ds = llm_mod._build_lightweight_non_thinking_llm()
+    assert light_ds is not None and getattr(light_ds, "extra_body", None) is None
+
+    # 3. Native Ollama -> NativeOllamaChatModel with think=False, streaming=False
+    _set_runtime("ollama", None, model="qwen3:4b")
+    light_ol = llm_mod._build_lightweight_non_thinking_llm()
+    assert isinstance(light_ol, llm_mod.NativeOllamaChatModel)
+    assert light_ol.think is False
+    assert light_ol.streaming is False
+
+    # 4. Secondary model (vLLM) with thinking=False -> extra_body={'enable_thinking': False}
+    monkeypatch.setattr(llm_mod.settings, "LLM_SECONDARY_PROVIDER", "vllm")
+    monkeypatch.setattr(llm_mod.settings, "LLM_SECONDARY_API_BASE", "http://127.0.0.1:8000/v1")
+    monkeypatch.setattr(llm_mod.settings, "LLM_SECONDARY_API_KEY", "vllm-key")
+    sec_models = llm_mod._build_secondary_chat_models(
+        temperature=0.0, max_tokens=512, streaming=False, thinking=False
+    )
+    assert len(sec_models) == 1
+    assert getattr(sec_models[0], "extra_body", None) == {"enable_thinking": False}

@@ -178,15 +178,24 @@ async def test_colloquial_onboarding_equipment_recall_top3(
 async def test_router_tier2_safety_guard_blocks_inventory_misrouting_on_policy_inquiry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Even if Tier 2 LLM mistakenly emits query_inventory for onboarding equipment policy, guard forces retrieve."""
+    """Verifies 0ms Tier 1B shortcut for known policy inquiries and Tier 2 safety guard for unseen-catalog queries."""
     fake_llm = _FakeRouterLLM(
         '{"intent":"tool","secondary_intent":null,"tool_hint":"query_inventory","confidence":0.91,"reason":"equipment"}'
     )
     monkeypatch.setattr(settings, "ROUTER_LLM_ENABLED", True)
     monkeypatch.setattr(router_node_module, "get_router_llm", lambda timeout_sec=5.0: fake_llm)
 
-    res = await router_node({"messages": [HumanMessage(content="刚加入团队不同岗位能领哪些电脑")]})
+    # Known domain policy inquiry routes via 0ms deterministic guard without invoking Tier 2 LLM
+    fast_res = await router_node({"messages": [HumanMessage(content="刚加入团队不同岗位能领哪些电脑")]})
+    assert fast_res["intent"] == "retrieve"
+    assert fast_res["metadata"].get("routing_method") == "deterministic_guard"
+    assert fast_res["metadata"].get("tool_hint") is None
+    assert fake_llm.http_async_client.closed is False
+
+    # Unseen-catalog policy inquiry hits Tier 2 LLM; safety guard forces retrieve and closes ephemeral client
+    res = await router_node({"messages": [HumanMessage(content="刚加入这个项目组能领哪些实验仪器？")]})
     assert res["intent"] == "retrieve"
+    assert res["metadata"].get("routing_reason") == "safety_guard_policy_over_tool"
     assert res["metadata"].get("tool_hint") is None
     assert fake_llm.http_async_client.closed is True
 

@@ -179,3 +179,54 @@ async def test_astream_events_token_streaming():
     full_streamed_text = "".join(streamed_tokens)
     assert "[RAG Answer]" not in full_streamed_text
     assert "考勤" in full_streamed_text or "迟到" in full_streamed_text
+
+
+def test_streaming_tag_filter_and_on_demand_sanitizer_zero_stall_and_zero_leak():
+    """Verifies combined StreamingAnswerTagFilter + on-demand StreamingSanitizer streams Chinese cleanly without PII/tag leaks."""
+    from backend.api.v1.chat_ws import StreamingAnswerTagFilter
+    from backend.core.guardrails import StreamingSanitizer
+
+    tag_filter = StreamingAnswerTagFilter()
+    sanitizer = StreamingSanitizer(window_size=32)
+
+    chunks = [
+        "[",
+        "RAG ",
+        "Answer]: ",
+        "根据规定，",
+        "一线城市",
+        "住宿上限",
+        "为600元，",
+        "联系138",
+        "1234",
+        "5678",
+        "。",
+        "\n【依据制度】：《04.md》",
+    ]
+    emitted: list[str] = []
+    for ch in chunks:
+        filtered = tag_filter.feed(ch)
+        if filtered:
+            safe = sanitizer.process_chunk(filtered)
+            if safe:
+                emitted.append(safe)
+                assert "13812345678" not in safe
+
+    # Ordinary Chinese chunk "一线城市" emits immediately inside the loop with zero stall
+    assert "一线城市" in emitted
+
+    rem = tag_filter.flush()
+    if rem:
+        extra = sanitizer.process_chunk(rem)
+        if extra:
+            emitted.append(extra)
+    tail = sanitizer.flush()
+    if tail:
+        emitted.append(tail)
+
+    final_stream = "".join(emitted)
+    assert "[RAG Answer]" not in final_stream
+    assert "【依据制度】" not in final_stream
+    assert "13812345678" not in final_stream
+    assert "138****5678" in final_stream
+    assert "一线城市住宿上限为600元" in final_stream

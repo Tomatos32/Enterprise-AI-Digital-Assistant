@@ -237,3 +237,101 @@ async def test_ws_process_stream_strips_split_tags_and_forwards_answer_kind(monk
     assert "一线城市住宿上限 600 元。" in streamed
     assert completes[0]["final_answer"] == "一线城市住宿上限 600 元。"
     assert completes[0]["answer_kind"] == "rag"
+
+
+@pytest.mark.asyncio
+async def test_ws_early_start_skips_pre_stream_get_state_and_flushes_on_generate_end(monkeypatch):
+    """Verifies zero pre-stream _get_graph_state(), early start, and immediate flush on generate on_chain_end."""
+    import asyncio
+    import json
+    import time
+    from types import SimpleNamespace
+    from langchain_core.messages import AIMessage, AIMessageChunk
+    from langgraph.checkpoint.memory import MemorySaver
+    from starlette.websockets import WebSocketState
+    import backend.api.v1.chat_ws as chat_ws_module
+    from backend.api.v1.chat_ws import process_ws_chat_stream
+
+    class _FakeWS:
+        def __init__(self) -> None:
+            self.client_state = WebSocketState.CONNECTED
+            self.sent: list[tuple[float, dict]] = []
+
+        async def send_text(self, text: str) -> None:
+            self.sent.append((time.perf_counter(), json.loads(text)))
+
+    stream_started_at = 0.0
+    post_generate_sleep_done_at = 0.0
+
+    class _TimingGraph:
+        def __init__(self) -> None:
+            self.checkpointer = MemorySaver()
+            self.seen_messages_count: list[int] = []
+            self.get_state_calls = 0
+
+        async def astream_events(self, initial_state, config, version="v2"):
+            nonlocal stream_started_at, post_generate_sleep_done_at
+            stream_started_at = time.perf_counter()
+            self.seen_messages_count.append(len(initial_state.get("messages", [])))
+            yield {"event": "on_chain_start", "name": "generate", "metadata": {}, "tags": [], "data": {}}
+            for tok in ["您好，", "联系 13812345678，", "标准为 600 元。"]:
+                yield {
+                    "event": "on_chat_model_stream",
+                    "name": "LocalEnterpriseChatModel",
+                    "metadata": {"langgraph_node": "generate"},
+                    "tags": [],
+                    "data": {"chunk": AIMessageChunk(content=tok)},
+                }
+            yield {"event": "on_chain_end", "name": "generate", "metadata": {}, "tags": [], "data": {}}
+            # Simulate post-generate checkpointer / persistence delay
+            await asyncio.sleep(0.25)
+            post_generate_sleep_done_at = time.perf_counter()
+
+        def get_state(self, config):
+            self.get_state_calls += 1
+            return SimpleNamespace(
+                next=(),
+                tasks=[],
+                values={
+                    "messages": [AIMessage(content="您好，联系 13812345678，标准为 600 元。")],
+                    "context": [],
+                    "intent": "retrieve",
+                    "current_step": "completed",
+                    "metadata": {"answer_kind": "rag"},
+                },
+            )
+
+    timing_graph = _TimingGraph()
+    monkeypatch.setattr(chat_ws_module, "SessionLocal", TestingSessionLocal)
+    monkeypatch.setattr(chat_ws_module, "graph", timing_graph)
+
+    # Turn 1: zero _get_graph_state calls before astream_events; tokens flush BEFORE post-generate 0.25s delay
+    ws1 = _FakeWS()
+    await process_ws_chat_stream(
+        ws1,  # type: ignore[arg-type]
+        "client_early_1",
+        {"message": "差旅住宿标准", "session_id": "sess_early_1", "thread_id": "t_early_1"},
+    )
+    assert timing_graph.get_state_calls == 1  # Post-stream snapshot ONLY
+    assert timing_graph.seen_messages_count == [1]
+
+    frames1 = [p for _, p in ws1.sent]
+    assert frames1[0]["type"] == "start"
+    assert frames1[-1]["type"] == "complete"
+    token_entries = [(ts, p["content"]) for ts, p in ws1.sent if p.get("type") == "token"]
+    combined_tokens = "".join(txt for _, txt in token_entries)
+    assert combined_tokens == "您好，联系 138****5678，标准为 600 元。"
+    assert "13812345678" not in combined_tokens
+    # All tokens (including trailing "600 元。") flushed at on_chain_end("generate") BEFORE post-generate sleep finished
+    assert all(ts < post_generate_sleep_done_at - 0.1 for ts, _ in token_entries)
+
+    # Turn 2 with populated MemorySaver checkpoint -> _has_existing_thread_checkpoint passes only current turn message
+    timing_graph.checkpointer.storage["t_early_1"][""]["ckpt_1"] = {}  # type: ignore[index]
+    ws2 = _FakeWS()
+    await process_ws_chat_stream(
+        ws2,  # type: ignore[arg-type]
+        "client_early_2",
+        {"message": "二线城市呢", "session_id": "sess_early_1", "thread_id": "t_early_1"},
+    )
+    assert timing_graph.get_state_calls == 2  # Still 0 pre-stream + 1 post-stream
+    assert timing_graph.seen_messages_count[-1] == 1

@@ -9,12 +9,13 @@ Supports:
 """
 
 import asyncio
+from contextlib import suppress
 import hashlib
 import json
 import logging
 import re
 import threading
-from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Sequence, Tuple, Type, Union
+from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Sequence, Set, Tuple, Type, Union
 import httpx
 
 from langchain_core.callbacks import AsyncCallbackManagerForLLMRun, CallbackManagerForLLMRun
@@ -944,6 +945,43 @@ _POLITE_FILLER_RE = re.compile(
 )
 _CACHE_LOCK = threading.RLock()
 _GLOBAL_SEMANTIC_CACHE: Optional["SemanticPromptCache"] = None
+_SEMANTIC_CACHE_TASKS_LOCK = threading.Lock()
+_PENDING_SEMANTIC_CACHE_TASKS: Set[asyncio.Task[Any]] = set()
+
+
+async def aclose_semantic_cache_tasks(timeout_sec: float = 1.0) -> None:
+    """Awaits or cancels pending background SemanticPromptCache write tasks on shutdown."""
+    try:
+        running_loop = asyncio.get_running_loop()
+    except RuntimeError:
+        running_loop = None
+
+    with _SEMANTIC_CACHE_TASKS_LOCK:
+        all_tasks = list(_PENDING_SEMANTIC_CACHE_TASKS)
+        _PENDING_SEMANTIC_CACHE_TASKS.clear()
+
+    pending: List[asyncio.Task[Any]] = []
+    for t in all_tasks:
+        if t.done():
+            if not t.cancelled():
+                with suppress(Exception):
+                    t.exception()
+            continue
+        if running_loop is None or t.get_loop() is running_loop:
+            pending.append(t)
+
+    if not pending:
+        return
+
+    done, still_pending = await asyncio.wait(pending, timeout=max(0.05, float(timeout_sec)))
+    for task in done:
+        if not task.cancelled():
+            with suppress(Exception):
+                task.exception()
+    for task in still_pending:
+        task.cancel()
+    if still_pending:
+        await asyncio.gather(*still_pending, return_exceptions=True)
 
 
 def _normalize_cache_query(text: str) -> str:
@@ -1006,14 +1044,15 @@ class SemanticPromptCache:
             enabled if enabled is not None else getattr(settings, "LLM_CACHE_ENABLED", True)
         )
         self.max_bucket_entries = max(1, int(max_bucket_entries))
+        self._pending_writes: Dict[str, asyncio.Task[bool]] = {}
 
     async def _get_redis(self) -> Optional[Any]:
         if self._redis_client is not None:
             return self._redis_client
         try:
-            from backend.core.redis import get_redis_client
+            from backend.core.redis import get_optional_redis_client
 
-            return await get_redis_client()
+            return await get_optional_redis_client()
         except Exception as exc:
             logger.debug("[SemanticPromptCache] Redis client unavailable: %s", exc)
             return None
@@ -1077,16 +1116,31 @@ class SemanticPromptCache:
     ) -> Optional[Dict[str, Any]]:
         if not self.enabled:
             return None
-        redis = await self._get_redis()
-        if redis is None:
-            return None
-
-        from backend.core.metrics import record_cache_hit, record_cache_miss
 
         keys = self.build_cache_keys(messages, model_name=model_name, metadata=metadata)
         query_text = keys["query_text"]
         if not query_text.strip():
             return None
+
+        pending_task = self._pending_writes.get(keys["bucket_key"])
+        if pending_task is not None and not pending_task.done():
+            try:
+                running_loop = asyncio.get_running_loop()
+            except RuntimeError:
+                running_loop = None
+            if running_loop is not None and pending_task.get_loop() is running_loop:
+                if self._explicit_redis:
+                    with suppress(Exception):
+                        await asyncio.shield(pending_task)
+                else:
+                    with suppress(Exception):
+                        await asyncio.wait_for(asyncio.shield(pending_task), timeout=0.05)
+
+        redis = await self._get_redis()
+        if redis is None:
+            return None
+
+        from backend.core.metrics import record_cache_hit, record_cache_miss
 
         try:
             raw_exact = await redis.get(keys["exact_key"])
@@ -1124,6 +1178,10 @@ class SemanticPromptCache:
                             "similarity": best_score,
                         }
         except Exception as exc:
+            if not self._explicit_redis:
+                from backend.core.redis import mark_redis_unavailable
+
+                mark_redis_unavailable(str(exc))
             logger.debug("[SemanticPromptCache] Read degraded cleanly: %s", exc)
             return None
 
@@ -1176,8 +1234,65 @@ class SemanticPromptCache:
             await redis.set(keys["bucket_key"], json.dumps(bucket, ensure_ascii=False), ex=ttl)
             return True
         except Exception as exc:
+            if not self._explicit_redis:
+                from backend.core.redis import mark_redis_unavailable
+
+                mark_redis_unavailable(str(exc))
             logger.debug("[SemanticPromptCache] Write degraded cleanly: %s", exc)
             return False
+
+    def schedule_aset(
+        self,
+        messages: Sequence[BaseMessage],
+        *,
+        content: str,
+        model_name: str,
+        metadata: Optional[Dict[str, Any]] = None,
+        ttl_seconds: Optional[int] = None,
+    ) -> Optional[asyncio.Task[bool]]:
+        """Offloads cache persistence to a tracked background task so streaming tail never stalls."""
+        if not self.enabled or not (content or "").strip():
+            return None
+        if not self._explicit_redis:
+            from backend.core.redis import is_redis_circuit_open
+
+            if is_redis_circuit_open():
+                return None
+
+        keys = self.build_cache_keys(messages, model_name=model_name, metadata=metadata)
+        if not keys["query_text"].strip():
+            return None
+        bucket_key = keys["bucket_key"]
+
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return None
+
+        task: asyncio.Task[bool] = loop.create_task(
+            self.aset(
+                messages,
+                content=content,
+                model_name=model_name,
+                metadata=metadata,
+                ttl_seconds=ttl_seconds,
+            )
+        )
+        with _SEMANTIC_CACHE_TASKS_LOCK:
+            self._pending_writes[bucket_key] = task
+            _PENDING_SEMANTIC_CACHE_TASKS.add(task)
+
+        def _cleanup(done_task: asyncio.Task[bool]) -> None:
+            with _SEMANTIC_CACHE_TASKS_LOCK:
+                if self._pending_writes.get(bucket_key) is done_task:
+                    self._pending_writes.pop(bucket_key, None)
+                _PENDING_SEMANTIC_CACHE_TASKS.discard(done_task)
+            if not done_task.cancelled():
+                with suppress(Exception):
+                    done_task.exception()
+
+        task.add_done_callback(_cleanup)
+        return task
 
 
 def get_semantic_prompt_cache() -> SemanticPromptCache:
@@ -1440,12 +1555,20 @@ class ResilientChatModel(BaseChatModel):
                     if cache is not None and not saw_tool_chunks:
                         full_text = "".join(streamed_parts)
                         if full_text.strip():
-                            await cache.aset(
-                                messages,
-                                content=full_text,
-                                model_name=cache_model,
-                                metadata=cache_meta,
-                            )
+                            if hasattr(cache, "schedule_aset"):
+                                cache.schedule_aset(
+                                    messages,
+                                    content=full_text,
+                                    model_name=cache_model,
+                                    metadata=cache_meta,
+                                )
+                            else:
+                                await cache.aset(
+                                    messages,
+                                    content=full_text,
+                                    model_name=cache_model,
+                                    metadata=cache_meta,
+                                )
                     return
             except asyncio.CancelledError:
                 raise
@@ -1459,6 +1582,28 @@ class ResilientChatModel(BaseChatModel):
 
         async for gen_chunk in self._effective_fallback(kwargs)._astream(messages, stop=stop, run_manager=run_manager, **invoke_kwargs):
             yield gen_chunk
+
+
+def _supports_enable_thinking_toggle(
+    provider: Optional[str],
+    base_url: Optional[str],
+) -> bool:
+    """Returns True for OpenAI-compatible channels accepting extra_body={'enable_thinking': False}."""
+    prov = (provider or "").strip().lower()
+    base = (base_url or "").strip().lower()
+    if prov == "local_fallback":
+        return False
+    if "api.openai.com" in base or "api.deepseek.com" in base:
+        return False
+    if prov == "openai" and not base:
+        return False
+    if prov == "deepseek" and not base:
+        return False
+    if prov == "ollama":
+        return "/v1" in base
+    if prov in ("vllm", "siliconflow", "dashscope", "qwen", "openai_compatible"):
+        return True
+    return bool(base)
 
 
 def _resolve_provider_base(provider: str, base: Optional[str]) -> Optional[str]:
@@ -1517,6 +1662,9 @@ def _build_secondary_chat_models(
         )
         async_client = get_async_http_client_or_ephemeral(trust_env=not is_local, timeout=timeout_cfg)
         sync_client = httpx.Client(trust_env=not is_local, timeout=timeout_cfg)
+        sec_extra: Dict[str, Any] = {}
+        if not thinking and _supports_enable_thinking_toggle(sec_provider, sec_base):
+            sec_extra["extra_body"] = {"enable_thinking": False}
         return [
             EnterpriseChatOpenAI(
                 model=model_name,
@@ -1528,6 +1676,7 @@ def _build_secondary_chat_models(
                 max_retries=0,
                 http_async_client=async_client,
                 http_client=sync_client,
+                **sec_extra,
             )
         ]
     except Exception as exc:
@@ -1644,6 +1793,10 @@ def get_chat_llm(
                 timeout=chat_timeout,
             )
 
+            chat_extra: Dict[str, Any] = {}
+            if not effective_thinking and _supports_enable_thinking_toggle(effective_provider, effective_base):
+                chat_extra["extra_body"] = {"enable_thinking": False}
+
             chat_openai = EnterpriseChatOpenAI(
                 model=effective_model,
                 api_key=SecretStr(effective_key or "ollama"),
@@ -1655,6 +1808,7 @@ def get_chat_llm(
                 max_retries=0,
                 http_async_client=custom_async_client,
                 http_client=custom_sync_client,
+                **chat_extra,
             )
             secondary_models = _build_secondary_chat_models(
                 temperature=effective_temp,
@@ -1753,6 +1907,9 @@ def _build_lightweight_non_thinking_llm(
                 pool=min(2.0, bounded_timeout),
             ),
         )
+        light_extra: Dict[str, Any] = {}
+        if _supports_enable_thinking_toggle(effective_provider, effective_base):
+            light_extra["extra_body"] = {"enable_thinking": False}
         return ChatOpenAI(
             model=effective_model,
             api_key=SecretStr(effective_key or "ollama"),
@@ -1762,6 +1919,7 @@ def _build_lightweight_non_thinking_llm(
             streaming=False,
             max_retries=0,
             http_async_client=custom_async_client,
+            **light_extra,
         )
     except Exception as exc:
         logger.debug("[LLM] Unable to instantiate lightweight %s LLM: %s", purpose, exc)
@@ -1918,6 +2076,9 @@ def get_agent_llm(
                 pool=min(5.0, effective_timeout),
             ),
         )
+        agent_extra: Dict[str, Any] = {}
+        if _supports_enable_thinking_toggle(effective_provider, effective_base):
+            agent_extra["extra_body"] = {"enable_thinking": False}
         primary_openai = EnterpriseChatOpenAI(
             model=effective_model,
             api_key=SecretStr(effective_key or "ollama"),
@@ -1927,6 +2088,7 @@ def get_agent_llm(
             streaming=False,
             max_retries=0,
             http_async_client=custom_async_client,
+            **agent_extra,
         )
         secondary_models = _build_secondary_chat_models(
             temperature=0.0,

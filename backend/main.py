@@ -43,7 +43,9 @@ async def lifespan(app: FastAPI):
     """Warms up core singleton engines and gracefully closes shared async pools on shutdown."""
     from backend.core.context_window import aclose_background_summaries
     from backend.core.http_pool import aclose_all_http_clients
+    from backend.core.llm import aclose_semantic_cache_tasks
     from backend.core.redis import aclose_redis_pool
+    from backend.graph.checkpointer import aclose_checkpointer_tasks
     from backend.rag import vector_store as vector_store_module
     from backend.rag.retriever import get_hybrid_retriever
 
@@ -59,6 +61,8 @@ async def lifespan(app: FastAPI):
                 pass
         await aclose_faithfulness_tasks()
         await aclose_background_summaries()
+        await aclose_semantic_cache_tasks()
+        await aclose_checkpointer_tasks()
         await aclose_all_http_clients()
         await aclose_redis_pool()
         aclose_qdrant = getattr(vector_store_module, "aclose_qdrant_client", None)
