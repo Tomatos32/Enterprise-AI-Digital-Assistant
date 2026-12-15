@@ -3753,12 +3753,12 @@
           "action": {
             "type": "string",
             "title": "Action",
-            "description": "流转动作: approve|reject|start|resolve|close|reopen|cancel"
+            "description": "流转动作: approve|reject|start|resolve|close|reopen|cancel|transfer"
           },
           "comment": {
             "type": "string",
             "title": "Comment",
-            "description": "处理意见或验收备注",
+            "description": "处理意见、验收备注或转移原因",
             "default": ""
           },
           "assignee_username": {
@@ -3772,6 +3772,42 @@
             ],
             "title": "Assignee Username",
             "description": "指定处理人账号"
+          },
+          "target_ticket_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Ticket Type",
+            "description": "转单目标工单类型"
+          },
+          "target_department": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Department",
+            "description": "转单目标受理部门"
+          },
+          "target_priority": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Priority",
+            "description": "转单目标优先级 (P0-P4)"
           }
         },
         "type": "object",

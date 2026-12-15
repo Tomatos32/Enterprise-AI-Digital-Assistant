@@ -977,12 +977,12 @@
 > - **规范受理部门 (`CANONICAL_DEPARTMENTS`)**：`IT`（IT运维部）、`HR`（行政人事部）、`PROCUREMENT`（采购管理部）、`FINANCE`（财务部）、`SECURITY`（信息安全与合规部）、`CS`（客户服务部）。
 > - **8 类工单类型 (`TICKET_TYPE_REGISTRY`)**：`ASSET_LOAN`（设备借用，`requires_approval=True`）、`REPAIR`（故障报修，`False`）、`HR_SERVICE`（行政人事，`False`）、`FINANCE_REQUEST`（财务特批，`True`）、`SECURITY_REVIEW`（安全合规，`True`）、`CS_SUPPORT`（客户售后，`False`）、`PROCUREMENT_SERVICE`（采购验收，`True`）、`GENERAL`（通用工单，`False`）。
 > - **闭环状态机 (`TRANSITION_TABLE`)**：
->   - `PENDING_APPROVAL` --(`approve`/`reject`/`cancel`)--> `APPROVED` / `REJECTED` / `CANCELLED`
->   - `OPEN` / `APPROVED` / `REOPENED` --(`start`/`resolve`/`cancel`)--> `IN_PROGRESS` / `RESOLVED` / `CANCELLED`
->   - `IN_PROGRESS` --(`resolve`/`cancel`)--> `RESOLVED` / `CANCELLED`
+>   - `PENDING_APPROVAL` --(`approve`/`reject`/`cancel`/`transfer`)--> `APPROVED` / `REJECTED` / `CANCELLED` / (`PENDING_APPROVAL` | `OPEN`)
+>   - `OPEN` / `APPROVED` / `REOPENED` --(`start`/`resolve`/`cancel`/`transfer`)--> `IN_PROGRESS` / `RESOLVED` / `CANCELLED` / (`PENDING_APPROVAL` | `OPEN`)
+>   - `IN_PROGRESS` --(`resolve`/`cancel`/`transfer`)--> `RESOLVED` / `CANCELLED` / (`PENDING_APPROVAL` | `OPEN`)
 >   - `RESOLVED` --(`close`/`reopen`/`cancel`)--> `CLOSED` / `REOPENED` / `CANCELLED`
->   - `CLOSED` --(`reopen`)--> `REOPENED`（`REJECTED` 与 `CANCELLED` 为终态）
-> - **权限边界**：`employee` 仅可查看与操作本人发起的工单（允许 `close`/`reopen`/`cancel`，执行 `approve`/`reject`/`start`/`resolve` 返回 HTTP `403`）；`manager` 仅可审批/受理本部门工单及追踪本人提交工单，跨部门查询详情或执行操作返回 HTTP `403`；`admin` 拥有跨部门全量只读与操作权限；未携带 Bearer Token 的无头测试保持向后兼容。
+>   - `CLOSED` --(`reopen`)--> `REOPENED`（`RESOLVED`、`CLOSED`、`REJECTED` 与 `CANCELLED` 终态严禁执行 `transfer`，调用返回 HTTP `400`）
+> - **权限边界**：`employee` 仅可查看与操作本人发起的工单（允许 `close`/`reopen`/`cancel` 及本人未终结工单的 `transfer`，执行 `approve`/`reject`/`start`/`resolve` 返回 HTTP `403`）；当前被指派的处理人（`assignee_username == user.username`）可通过 `_can_view_ticket` / `scope="auto"` 查看并执行 `transfer`（转单清空指派后即丧失处理人视角）；`manager` 仅可审批/受理/转派本部门工单及追踪本人提交工单，跨部门查询详情或执行操作返回 HTTP `403`；`admin` 拥有跨部门全量只读与操作权限；未携带 Bearer Token 的无头测试保持向后兼容。
 
 #### 2.10.1 获取闭环工单列表
 - **接口路径**：`GET /tickets`（完整路径：`GET /api/v1/tickets`）
@@ -1037,11 +1037,12 @@
             "timestamp": "2026-12-02 10:00:00"
           }
         ],
-        "allowed_actions": ["cancel"],
+        "allowed_actions": ["cancel", "transfer"],
         "approved_at": null,
         "started_at": null,
         "resolved_at": null,
         "closed_at": null,
+        "last_transferred_at": null,
         "created_at": "2026-12-02 10:00:00",
         "updated_at": "2026-12-02 10:00:00",
         "sla_response_deadline": "2026-12-02T11:00:00Z",
@@ -1059,9 +1060,10 @@
   }
   ```
 
-> **标准 SLA 倒计时基准字段约定 (`Issue-0085`)**：
-> - 上述 8 个 SLA 字段由 `backend/core/departments.py :: compute_ticket_sla_fields()` 统一计算，并在 `GET /api/v1/tickets`、`GET /api/v1/tickets/{ticket_id}`、`POST /api/v1/tickets`、`POST /api/v1/tickets/{ticket_id}/action` 的 `TicketItem` 以及 `MockOAAdapter.create_ticket`（含 WS `ticket_created` 载荷）中保持一致输出（零 ORM 变更）。
-> - **UTC `Z` 时钟对齐**：`sla_response_deadline`、`sla_resolve_deadline` 与 `sla_server_now` 均将数据库 naive UTC 时间戳强制视为 UTC（aware 时间戳归一化至 UTC），统一以 `%Y-%m-%dT%H:%M:%SZ` 输出，消除浏览器 UTC+8 本地解析产生的 8 小时偏移。
+> **标准 SLA 倒计时基准字段约定 (`Issue-0085` & `Issue-0088`)**：
+> - 上述 8 个 SLA 字段由 `backend/core/departments.py :: compute_ticket_sla_fields(..., sla_anchor_at=None)` 统一计算，并在 `GET /api/v1/tickets`、`GET /api/v1/tickets/{ticket_id}`、`POST /api/v1/tickets`、`POST /api/v1/tickets/{ticket_id}/action` 的 `TicketItem` 以及 `MockOAAdapter.create_ticket`（含 WS `ticket_created` 载荷）中保持一致输出（零 ORM 变更）。
+> - **零迁移转单倒计时重置 (`sla_anchor_at`, `Issue-0088`)**：`extract_latest_transfer_at(workflow_logs)` 从 `workflow_logs` 逆序提取最新 `action == "transfer"` 节点的 UTC 时间作为 `sla_anchor_at`（序列化同时输出 `last_transferred_at`）；若存在转单锚点，则响应截止时间与未开工解决截止时间以 `max(created_at, sla_anchor_at)` 为起算基准（完整保留原始 `created_at` 不变，避免旧单跨部门/跨类型转单后立即误判超时）。
+> - **UTC `Z` 时钟对齐**：`sla_response_deadline`、`sla_resolve_deadline`、`sla_server_now` 与 `last_transferred_at` 均将数据库 naive UTC 时间戳强制视为 UTC（aware 时间戳归一化至 UTC），统一以 `%Y-%m-%dT%H:%M:%SZ` 输出，消除浏览器 UTC+8 本地解析产生的 8 小时偏移。
 > - **优先级基准秒数 (`TICKET_SLA_DURATIONS`)**：`P0` (`300s / 1800s`)、`P1` (`900s / 7200s`)、`P2` (`3600s / 28800s`)、`P3` (`14400s / 86400s`，未知优先级兜底)、`P4` (`28800s / 172800s`)。
 > - **阶段与超时判定**：`sla_stage` 取值 `response`（响应阶段，如 `PENDING_APPROVAL`/`OPEN`/`APPROVED`）、`resolve`（解决阶段，如 `IN_PROGRESS`/`REOPENED`）、`completed`（终态 `RESOLVED`/`CLOSED`/`REJECTED`）或 `cancelled`（`CANCELLED`）；`sla_total_seconds` 对应当前阶段总秒数，`sla_is_overdue` 标明是否已超过当前阶段截止时间（终态与取消态恒为 `false`）。
 
@@ -1115,26 +1117,91 @@
   ```
 - **功能描述**：结合 `resolve_ticket_creation_fields()` 规范化六大部门代码与工单类型，自动绑定当前认证用户 `applicant_username`/`applicant_name`/`applicant_department`，按 `requires_approval` 决定初始状态为 `PENDING_APPROVAL` 或 `OPEN` 并初始化 `workflow_logs` 审计轨迹。
 
-#### 2.10.5 执行工单闭环状态流转
+#### 2.10.5 执行工单闭环状态流转（含跨类型/跨部门转移 `transfer`）
 - **接口路径**：`POST /tickets/{ticket_id}/action`（完整路径：`POST /api/v1/tickets/{ticket_id}/action`）
-- **请求 Body (JSON)**:
-  ```json
-  {
-    "action": "approve",
-    "comment": "同意借用备用机，请按期归还",
-    "assignee_username": "mgr_it"
-  }
-  ```
-  - `action` 支持：`approve`、`reject`、`start`、`resolve`、`close`、`reopen`、`cancel`（非法状态流转返回 `400`，无权角色或跨部门操作返回 `403`）。
-- **响应 Data**:
+- **请求 Body (`TicketActionPayload` JSON)**:
+  - 常规状态流转示例：
+    ```json
+    {
+      "action": "approve",
+      "comment": "同意借用备用机，请按期归还",
+      "assignee_username": "mgr_it"
+    }
+    ```
+  - 转移工单示例（`action="transfer"`，`Issue-0088`）：
+    ```json
+    {
+      "action": "transfer",
+      "target_ticket_type": "REPAIR",
+      "target_department": "IT",
+      "target_priority": "P2",
+      "comment": "备用机暂无库存，转为设备故障报修处理"
+    }
+    ```
+  - `action` 支持：`approve`、`reject`、`start`、`resolve`、`close`、`reopen`、`cancel`、`transfer`。
+  - **可选转移参数（向后 100% 兼容原有请求体）**：
+    - `target_ticket_type`（可选 `str | null`）：目标工单类型（`TICKET_TYPE_REGISTRY` 合法枚举，缺省沿用原类型；非法值返回 HTTP `400`）。
+    - `target_department`（可选 `str | null`）：目标受理部门（`CANONICAL_DEPARTMENTS` 或别名，缺省且 `target_ticket_type` 变化时自动联动该类型默认负责部门，否则沿用原部门；非法值返回 HTTP `400`）。
+    - `target_priority`（可选 `str | null`）：目标优先级（`P0`~`P4`，缺省沿用原优先级；非法值返回 HTTP `400`）。
+  - **转移语义、旧字段清理与错误码**：
+    - 允许全部 5 个非终态（`PENDING_APPROVAL`、`OPEN`、`APPROVED`、`IN_PROGRESS`、`REOPENED`）执行 `transfer`；4 个终态（`RESOLVED`、`CLOSED`、`CANCELLED`、`REJECTED`）严禁转单，返回 HTTP `400`。
+    - `target_ticket_type` 与 `target_department` 均未实质变化时拦截空转单，返回 HTTP `400`（`"转单时目标工单类型或目标受理部门至少需变更一项"`）。
+    - 保留原 `ticket_id`、`created_at` 与历史 `workflow_logs`；按目标类型重算 `requires_approval` 与新状态（需审批入 `PENDING_APPROVAL`，免审批直达 `OPEN`），同步更新 `response_sla` / `resolution_sla` / `action_taken`；自动清理失效的旧指派/审批/解决字段（`assignee_username`、`assignee_name`、`reviewer_username`、`reviewer_name`、`review_comment`、`resolution_note`、`approved_at`、`started_at`、`resolved_at`、`closed_at` 置 `null`）。
+    - 在 `workflow_logs` 追加结构化 `transfer` 节点（含 `from_status`、`to_status`、`from_type`、`to_type`、`from_type_label`、`to_type_label`、`from_department`、`to_department`、`from_department_name`、`to_department_name`、`from_priority`、`to_priority`、`actor_username`、`actor_name`、`actor_role`、`reason`、`comment`、`timestamp`、`timestamp_utc`），并在序列化响应输出 `last_transferred_at`（UTC `Z`）与基于 `sla_anchor_at` 重算的 8 项倒计时字段。
+    - **RBAC 权限校验**：仅允许 `admin`、当前所属部门 `manager`、当前指派处理人（`assignee_username == user.username`）与工单申请人本人（仅限非终态）执行 `transfer`（无头测试 `user=None` 保持兼容）；无关部门主管或非本人/非处理人员工越权操作返回 HTTP `403`。
+- **响应 Data (`200 OK`)**:
   ```json
   {
     "status": "SUCCESS",
-    "ticket_id": "TICK-20261202-1001",
-    "action": "approve",
+    "ticket_id": "TICK-20261215-1001",
+    "action": "transfer",
     "previous_status": "PENDING_APPROVAL",
-    "current_status": "APPROVED",
-    "data": { "...": "更新后的完整 TicketItem（含最新 workflow_logs 与 allowed_actions）" }
+    "current_status": "OPEN",
+    "data": {
+      "ticket_id": "TICK-20261215-1001",
+      "ticket_type": "REPAIR",
+      "ticket_type_label": "故障报修",
+      "requires_approval": false,
+      "priority": "P2",
+      "department": "IT",
+      "department_name": "IT运维部",
+      "status": "OPEN",
+      "status_label": "待受理",
+      "assignee_username": null,
+      "approved_at": null,
+      "started_at": null,
+      "last_transferred_at": "2026-12-15T05:40:00Z",
+      "sla_response_deadline": "2026-12-15T06:40:00Z",
+      "sla_resolve_deadline": "2026-12-15T13:40:00Z",
+      "sla_server_now": "2026-12-15T05:40:00Z",
+      "sla_stage": "response",
+      "sla_is_overdue": false,
+      "allowed_actions": ["cancel", "transfer"],
+      "workflow_logs": [
+        {
+          "action": "transfer",
+          "from_status": "PENDING_APPROVAL",
+          "to_status": "OPEN",
+          "from_type": "ASSET_LOAN",
+          "to_type": "REPAIR",
+          "from_type_label": "设备借用",
+          "to_type_label": "故障报修",
+          "from_department": "IT",
+          "to_department": "IT",
+          "from_department_name": "IT运维部",
+          "to_department_name": "IT运维部",
+          "from_priority": "P2",
+          "to_priority": "P2",
+          "actor_username": "mgr_it",
+          "actor_name": "张伟",
+          "actor_role": "manager",
+          "reason": "备用机暂无库存，转为设备故障报修处理",
+          "comment": "由IT运维部（设备借用）转移至IT运维部（故障报修）：备用机暂无库存，转为设备故障报修处理",
+          "timestamp": "2026-12-15 05:40:00",
+          "timestamp_utc": "2026-12-15T05:40:00Z"
+        }
+      ]
+    }
   }
   ```
 

@@ -24,6 +24,8 @@ from backend.core.departments import (
     build_initial_workflow_logs,
     compute_ticket_sla_fields,
     default_requires_approval,
+    extract_latest_transfer_at,
+    format_utc_iso,
     get_department_name,
     get_ticket_type_meta,
     list_departments_meta,
@@ -31,6 +33,7 @@ from backend.core.departments import (
     normalize_department_code,
     normalize_ticket_type,
     resolve_ticket_creation_fields,
+    resolve_ticket_transfer_fields,
 )
 from backend.core.exceptions import PermissionDeniedError
 from backend.core.guardrails import sanitize_text
@@ -44,16 +47,16 @@ from backend.models.user import User
 
 router = APIRouter()
 
-VALID_TICKET_ACTIONS = {"approve", "reject", "start", "resolve", "close", "reopen", "cancel"}
+VALID_TICKET_ACTIONS = {"approve", "reject", "start", "resolve", "close", "reopen", "cancel", "transfer"}
 MANAGER_ONLY_ACTIONS = {"approve", "reject", "start", "resolve"}
 PARTICIPANT_ACTIONS = {"close", "reopen", "cancel"}
 
 TRANSITION_TABLE: Dict[str, Dict[str, str]] = {
-    "PENDING_APPROVAL": {"approve": "APPROVED", "reject": "REJECTED", "cancel": "CANCELLED"},
-    "OPEN": {"start": "IN_PROGRESS", "resolve": "RESOLVED", "cancel": "CANCELLED"},
-    "APPROVED": {"start": "IN_PROGRESS", "resolve": "RESOLVED", "cancel": "CANCELLED"},
-    "IN_PROGRESS": {"resolve": "RESOLVED", "cancel": "CANCELLED"},
-    "REOPENED": {"start": "IN_PROGRESS", "resolve": "RESOLVED", "cancel": "CANCELLED"},
+    "PENDING_APPROVAL": {"approve": "APPROVED", "reject": "REJECTED", "cancel": "CANCELLED", "transfer": "OPEN"},
+    "OPEN": {"start": "IN_PROGRESS", "resolve": "RESOLVED", "cancel": "CANCELLED", "transfer": "OPEN"},
+    "APPROVED": {"start": "IN_PROGRESS", "resolve": "RESOLVED", "cancel": "CANCELLED", "transfer": "OPEN"},
+    "IN_PROGRESS": {"resolve": "RESOLVED", "cancel": "CANCELLED", "transfer": "OPEN"},
+    "REOPENED": {"start": "IN_PROGRESS", "resolve": "RESOLVED", "cancel": "CANCELLED", "transfer": "OPEN"},
     "RESOLVED": {"close": "CLOSED", "reopen": "REOPENED", "cancel": "CANCELLED"},
     "CLOSED": {"reopen": "REOPENED"},
     "REJECTED": {},
@@ -73,9 +76,12 @@ class TicketCreatePayload(BaseModel):
 
 
 class TicketActionPayload(BaseModel):
-    action: str = Field(..., description="流转动作: approve|reject|start|resolve|close|reopen|cancel")
-    comment: str = Field("", description="处理意见或验收备注")
+    action: str = Field(..., description="流转动作: approve|reject|start|resolve|close|reopen|cancel|transfer")
+    comment: str = Field("", description="处理意见、验收备注或转移原因")
     assignee_username: Optional[str] = Field(None, description="指定处理人账号")
+    target_ticket_type: Optional[str] = Field(None, description="转单目标工单类型")
+    target_department: Optional[str] = Field(None, description="转单目标受理部门")
+    target_priority: Optional[str] = Field(None, description="转单目标优先级 (P0-P4)")
 
 
 class TicketDraftEditItem(BaseModel):
@@ -121,14 +127,24 @@ def _is_applicant_for_ticket(user: Optional[UserPayload], ticket: Ticket) -> boo
     return bool(ticket.applicant_username and ticket.applicant_username == user.username)
 
 
+def _is_assignee_for_ticket(user: Optional[UserPayload], ticket: Ticket) -> bool:
+    if user is None:
+        return True
+    return bool(ticket.assignee_username and ticket.assignee_username == user.username)
+
+
 def _can_view_ticket(user: Optional[UserPayload], ticket: Ticket) -> bool:
     if user is None:
         return True
     if user.role == RoleEnum.ADMIN:
         return True
     if user.role == RoleEnum.MANAGER:
-        return _is_dept_manager_for_ticket(user, ticket) or _is_applicant_for_ticket(user, ticket)
-    return _is_applicant_for_ticket(user, ticket)
+        return (
+            _is_dept_manager_for_ticket(user, ticket)
+            or _is_assignee_for_ticket(user, ticket)
+            or _is_applicant_for_ticket(user, ticket)
+        )
+    return _is_applicant_for_ticket(user, ticket) or _is_assignee_for_ticket(user, ticket)
 
 
 def _can_perform_action(user: Optional[UserPayload], ticket: Ticket, action: str) -> bool:
@@ -136,6 +152,12 @@ def _can_perform_action(user: Optional[UserPayload], ticket: Ticket, action: str
         return True
     if user.role == RoleEnum.ADMIN:
         return True
+    if action == "transfer":
+        return (
+            _is_dept_manager_for_ticket(user, ticket)
+            or _is_assignee_for_ticket(user, ticket)
+            or _is_applicant_for_ticket(user, ticket)
+        )
     if action in MANAGER_ONLY_ACTIONS:
         return _is_dept_manager_for_ticket(user, ticket)
     if action in PARTICIPANT_ACTIONS:
@@ -185,11 +207,14 @@ def _serialize_ticket(ticket: Ticket, current_user: Optional[UserPayload] = None
     req_approval = bool(req_approval_raw) if req_approval_raw is not None else default_requires_approval(t_type)
     created_str = _format_dt(ticket.created_at) or datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
     updated_str = _format_dt(getattr(ticket, "updated_at", None)) or created_str
+    parsed_logs = _parse_workflow_logs(ticket)
+    latest_transfer_at = extract_latest_transfer_at(parsed_logs)
     sla_fields = compute_ticket_sla_fields(
         priority=priority_upper,
         status=status_upper,
         created_at=getattr(ticket, "created_at", None),
         started_at=getattr(ticket, "started_at", None),
+        sla_anchor_at=latest_transfer_at,
     )
 
     return {
@@ -216,12 +241,13 @@ def _serialize_ticket(ticket: Ticket, current_user: Optional[UserPayload] = None
         "response_sla": ticket.response_sla or "< 4 小时",
         "resolution_sla": ticket.resolution_sla or "< 24 小时",
         "action_taken": ticket.action_taken or "标准工单队列处理",
-        "workflow_logs": _parse_workflow_logs(ticket),
+        "workflow_logs": parsed_logs,
         "allowed_actions": _compute_allowed_actions(current_user, ticket),
         "approved_at": _format_dt(getattr(ticket, "approved_at", None)),
         "started_at": _format_dt(getattr(ticket, "started_at", None)),
         "resolved_at": _format_dt(getattr(ticket, "resolved_at", None)),
         "closed_at": _format_dt(getattr(ticket, "closed_at", None)),
+        "last_transferred_at": format_utc_iso(latest_transfer_at),
         "created_at": created_str,
         "updated_at": updated_str,
         **sla_fields,
@@ -241,7 +267,13 @@ def _filter_tickets_by_scope(
         return tickets
 
     if current_user.role == RoleEnum.EMPLOYEE:
-        return [t for t in tickets if _is_applicant_for_ticket(current_user, t)]
+        if norm_scope == "mine":
+            return [t for t in tickets if _is_applicant_for_ticket(current_user, t)]
+        return [
+            t
+            for t in tickets
+            if _is_applicant_for_ticket(current_user, t) or _is_assignee_for_ticket(current_user, t)
+        ]
 
     if current_user.role == RoleEnum.MANAGER:
         if norm_scope == "mine":
@@ -251,7 +283,9 @@ def _filter_tickets_by_scope(
         return [
             t
             for t in tickets
-            if _is_dept_manager_for_ticket(current_user, t) or _is_applicant_for_ticket(current_user, t)
+            if _is_dept_manager_for_ticket(current_user, t)
+            or _is_assignee_for_ticket(current_user, t)
+            or _is_applicant_for_ticket(current_user, t)
         ]
 
     # ADMIN role
@@ -728,6 +762,7 @@ def _resolve_action_default_comment(
     actor_name: str,
     actor_role: str,
     is_self_applicant: bool,
+    transfer_fields: Optional[Dict[str, Any]] = None,
 ) -> str:
     """Builds natural-language default workflow comment attributed to the real actor."""
     if action == "approve":
@@ -763,6 +798,22 @@ def _resolve_action_default_comment(
         if actor_role == "manager":
             return f"由部门主管 {actor_name} 取消工单"
         return f"由系统管理员 {actor_name} 取消工单"
+    if action == "transfer":
+        route = (
+            f"由{transfer_fields['from_department_name']}（{transfer_fields['from_type_label']}）"
+            f"转移至{transfer_fields['to_department_name']}（{transfer_fields['to_type_label']}）"
+            if transfer_fields
+            else "工单已转移至新受理流程"
+        )
+        if current_user is None:
+            return f"{route}，由系统管理员发起转移"
+        if is_self_applicant:
+            return f"{route}，由申请人 {actor_name} 发起转移"
+        if actor_role == "manager":
+            return f"{route}，由部门主管 {actor_name} 发起转移"
+        if actor_role == "admin":
+            return f"{route}，由系统管理员 {actor_name} 发起转移"
+        return f"{route}，由当前处理人 {actor_name} 发起转移"
     return action
 
 
@@ -793,6 +844,21 @@ def perform_ticket_action(
             detail=f"工单当前处于 '{prev_status}' 状态，无法执行 '{action}' 操作",
         )
 
+    transfer_fields: Optional[Dict[str, Any]] = None
+    if action == "transfer":
+        try:
+            transfer_fields = resolve_ticket_transfer_fields(
+                current_ticket_type=getattr(ticket, "ticket_type", None),
+                current_department=ticket.department,
+                current_priority=ticket.priority,
+                target_ticket_type=req.target_ticket_type,
+                target_department=req.target_department,
+                target_priority=req.target_priority,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        next_status = str(transfer_fields["next_status"])
+
     now_utc = datetime.utcnow()
     comment = (req.comment or "").strip()
     actor_username = current_user.username if current_user else "system"
@@ -807,6 +873,7 @@ def perform_ticket_action(
         actor_name=actor_name,
         actor_role=actor_role,
         is_self_applicant=is_self_applicant,
+        transfer_fields=transfer_fields,
     )
 
     if action == "approve":
@@ -829,20 +896,59 @@ def perform_ticket_action(
         ticket.closed_at = now_utc
     elif action == "reopen":
         ticket.closed_at = None
+    elif action == "transfer" and transfer_fields is not None:
+        ticket.ticket_type = str(transfer_fields["to_type"])
+        ticket.department = str(transfer_fields["to_department"])
+        ticket.priority = str(transfer_fields["to_priority"])
+        ticket.requires_approval = bool(transfer_fields["requires_approval"])
+        ticket.response_sla = str(transfer_fields["response_sla"])
+        ticket.resolution_sla = str(transfer_fields["resolution_sla"])
+        ticket.action_taken = str(transfer_fields["action_taken"])
+        ticket.assignee_username = None
+        ticket.assignee_name = None
+        ticket.reviewer_username = None
+        ticket.reviewer_name = None
+        ticket.review_comment = None
+        ticket.resolution_note = None
+        ticket.approved_at = None
+        ticket.started_at = None
+        ticket.resolved_at = None
+        ticket.closed_at = None
 
     logs = _parse_workflow_logs(ticket)
-    logs.append(
-        {
-            "action": action,
-            "from_status": prev_status,
-            "to_status": next_status,
-            "actor_username": actor_username,
-            "actor_name": actor_name,
-            "actor_role": actor_role,
-            "comment": comment or default_comment,
-            "timestamp": now_utc.strftime("%Y-%m-%d %H:%M:%S"),
-        }
-    )
+    log_entry: Dict[str, Any] = {
+        "action": action,
+        "from_status": prev_status,
+        "to_status": next_status,
+        "actor_username": actor_username,
+        "actor_name": actor_name,
+        "actor_role": actor_role,
+        "comment": comment or default_comment,
+        "timestamp": now_utc.strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    if transfer_fields is not None:
+        route_prefix = (
+            f"由{transfer_fields['from_department_name']}（{transfer_fields['from_type_label']}）"
+            f"转移至{transfer_fields['to_department_name']}（{transfer_fields['to_type_label']}）"
+        )
+        log_entry.update(
+            {
+                "from_type": transfer_fields["from_type"],
+                "to_type": transfer_fields["to_type"],
+                "from_type_label": transfer_fields["from_type_label"],
+                "to_type_label": transfer_fields["to_type_label"],
+                "from_department": transfer_fields["from_department"],
+                "to_department": transfer_fields["to_department"],
+                "from_department_name": transfer_fields["from_department_name"],
+                "to_department_name": transfer_fields["to_department_name"],
+                "from_priority": transfer_fields["from_priority"],
+                "to_priority": transfer_fields["to_priority"],
+                "reason": comment or "流程调整转交处理",
+                "comment": f"{route_prefix}：{comment}" if comment else default_comment,
+                "timestamp_utc": format_utc_iso(now_utc),
+            }
+        )
+    logs.append(log_entry)
 
     ticket.status = next_status
     ticket.workflow_logs = json.dumps(logs, ensure_ascii=False)

@@ -27,6 +27,24 @@ const extractApiError = (json, fallbackMsg) => {
   return fallbackMsg;
 };
 
+const resolveAuthHeaders = (headers = {}) => {
+  const merged = { ...(headers && typeof headers === 'object' ? headers : {}) };
+  if (!merged.Authorization && !merged.authorization && typeof localStorage !== 'undefined') {
+    try {
+      const raw = localStorage.getItem('enterprise_ai_auth_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.token) {
+          merged.Authorization = `Bearer ${parsed.token}`;
+        }
+      }
+    } catch {
+      // ignore storage read failures
+    }
+  }
+  return merged;
+};
+
 /**
  * Submits user confirmation, edits, or cancellation for pending ticket drafts.
  *
@@ -139,5 +157,164 @@ export async function confirmTicketDrafts(
       error: err?.message || '网络请求异常，工单确认暂未提交，请稍后重试。',
     };
   }
+}
+
+/**
+ * Executes a closed-loop state transition or transfer action on a ticket.
+ * Matches backend POST /api/v1/tickets/{ticket_id}/action (`TicketActionPayload`).
+ *
+ * @param {string} ticketId
+ * @param {Object} payload
+ * @param {string} payload.action
+ * @param {string} [payload.comment]
+ * @param {string|null} [payload.assignee_username]
+ * @param {string|null} [payload.target_ticket_type]
+ * @param {string|null} [payload.target_department]
+ * @param {string|null} [payload.target_priority]
+ * @param {Object} [options]
+ * @param {Object} [options.headers]
+ * @param {Function|null} [options.onUnauthorized]
+ * @returns {Promise<{ ok: boolean, status: number, data: Object|null, error: string }>}
+ */
+export async function executeTicketAction(
+  ticketId,
+  payload = {},
+  { headers = {}, onUnauthorized = null } = {}
+) {
+  const cleanTicketId = String(ticketId || '').trim();
+  const cleanAction = String(payload?.action || '').trim().toLowerCase();
+
+  if (!cleanTicketId) {
+    return {
+      ok: false,
+      status: 400,
+      data: null,
+      error: '缺少工单编号，无法执行流转操作。',
+    };
+  }
+
+  if (!cleanAction) {
+    return {
+      ok: false,
+      status: 400,
+      data: null,
+      error: '缺少工单操作类型，请刷新后重试。',
+    };
+  }
+
+  const body = {
+    action: cleanAction,
+    comment: String(payload?.comment || '').trim(),
+    assignee_username: payload?.assignee_username
+      ? String(payload.assignee_username).trim()
+      : null,
+  };
+
+  if (payload?.target_ticket_type !== undefined && payload?.target_ticket_type !== null) {
+    const cleanType = String(payload.target_ticket_type).trim().toUpperCase();
+    if (cleanType) body.target_ticket_type = cleanType;
+  }
+
+  if (payload?.target_department !== undefined && payload?.target_department !== null) {
+    const cleanDept = String(payload.target_department).trim().toUpperCase();
+    if (cleanDept) body.target_department = cleanDept;
+  }
+
+  if (payload?.target_priority !== undefined && payload?.target_priority !== null) {
+    const cleanPriority = String(payload.target_priority).trim().toUpperCase();
+    if (cleanPriority) body.target_priority = cleanPriority;
+  }
+
+  try {
+    const resp = await fetch(`/api/v1/tickets/${encodeURIComponent(cleanTicketId)}/action`, {
+      method: 'POST',
+      headers: resolveAuthHeaders({
+        'Content-Type': 'application/json',
+        ...headers,
+      }),
+      body: JSON.stringify(body),
+    });
+
+    const data = await resp.json().catch(() => ({}));
+
+    if (resp.status === 401) {
+      if (typeof onUnauthorized === 'function') {
+        onUnauthorized();
+      }
+      return {
+        ok: false,
+        status: 401,
+        data: null,
+        error: extractApiError(data, '登录状态已失效，请重新登录后再试。'),
+      };
+    }
+
+    if (!resp.ok || (typeof data?.code === 'number' && data.code >= 400)) {
+      const errorStatus = !resp.ok ? resp.status : data.code;
+      const defaultMsg =
+        errorStatus === 403
+          ? '当前身份无权对该工单执行此操作，请确认所属部门与权限。'
+          : errorStatus === 404
+            ? '未找到对应工单，请刷新列表后再试。'
+            : errorStatus === 400
+              ? '工单流转参数有误或当前状态不支持此操作，请检查后重试。'
+              : '工单流转操作失败，请稍后重试。';
+      return {
+        ok: false,
+        status: errorStatus,
+        data: data && typeof data === 'object' ? data : null,
+        error: extractApiError(data, defaultMsg),
+      };
+    }
+
+    return {
+      ok: true,
+      status: resp.status,
+      data: data && typeof data === 'object' ? data : {},
+      error: '',
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 0,
+      data: null,
+      error: err?.message || '网络请求异常，工单流转暂未提交，请稍后重试。',
+    };
+  }
+}
+
+/**
+ * Transfers an active ticket across ticket types and/or departments while preserving ticket_id and logs.
+ *
+ * @param {string} ticketId
+ * @param {Object} params
+ * @param {string} [params.target_ticket_type]
+ * @param {string} [params.target_department]
+ * @param {string|null} [params.target_priority]
+ * @param {string} [params.comment]
+ * @param {Object} [options]
+ * @returns {Promise<{ ok: boolean, status: number, data: Object|null, error: string }>}
+ */
+export async function transferTicket(
+  ticketId,
+  {
+    target_ticket_type = '',
+    target_department = '',
+    target_priority = '',
+    comment = '',
+  } = {},
+  options = {}
+) {
+  return executeTicketAction(
+    ticketId,
+    {
+      action: 'transfer',
+      target_ticket_type,
+      target_department,
+      target_priority,
+      comment,
+    },
+    options
+  );
 }
 

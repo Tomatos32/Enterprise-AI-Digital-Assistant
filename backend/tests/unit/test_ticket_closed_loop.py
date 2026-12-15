@@ -22,8 +22,13 @@ from backend.core.departments import (
     TICKET_SLA_METRICS,
     build_initial_workflow_logs,
     compute_ticket_sla_fields,
+    extract_latest_transfer_at,
     format_utc_iso,
     get_ticket_sla_durations,
+    resolve_ticket_transfer_fields,
+    validate_department_code,
+    validate_priority_code,
+    validate_ticket_type_code,
 )
 from backend.db.session import Base, get_db
 from backend.graph.nodes.router_node import router_node
@@ -178,7 +183,7 @@ def test_asset_loan_full_closed_loop_with_reopen_and_rbac(client: TestClient):
     assert t["department"] == "IT"
     assert t["applicant_username"] == "emp_rd"
     assert t["applicant_name"] == "李娜"
-    assert t["allowed_actions"] == ["cancel"]
+    assert t["allowed_actions"] == ["cancel", "transfer"]
     assert len(t["workflow_logs"]) == 1
     assert t["workflow_logs"][0]["action"] == "create"
 
@@ -1167,3 +1172,560 @@ def test_serialize_ticket_and_sla_backward_compatibility(client: TestClient):
     assert sla_calc["sla_stage"] == "response"
     assert sla_calc["sla_total_seconds"] == 900
     assert sla_calc["sla_is_overdue"] is False
+
+
+def test_transfer_validators_extract_anchor_and_resolve_fields():
+    """Unit tests for strict validators, extract_latest_transfer_at, resolve_ticket_transfer_fields, and sla_anchor_at."""
+    assert validate_department_code("it") == "IT"
+    assert validate_department_code("行政人事部") == "HR"
+    assert validate_ticket_type_code("repair") == "REPAIR"
+    assert validate_priority_code("p1") == "P1"
+
+    for bad_dept in (None, "", "   ", "UNKNOWN_DEPT", "IT部门测试"):
+        with pytest.raises(ValueError, match="受理部门"):
+            validate_department_code(bad_dept)
+
+    for bad_type in (None, "", "   ", "UNKNOWN_TYPE"):
+        with pytest.raises(ValueError, match="工单类型"):
+            validate_ticket_type_code(bad_type)
+
+    for bad_prio in (None, "", "   ", "P9", "HIGH"):
+        with pytest.raises(ValueError, match="工单优先级"):
+            validate_priority_code(bad_prio)
+
+    # extract_latest_transfer_at supports None, invalid JSON, list[dict], and reverse scan
+    assert extract_latest_transfer_at(None) is None
+    assert extract_latest_transfer_at("") is None
+    assert extract_latest_transfer_at("not-json") is None
+    assert extract_latest_transfer_at([{"action": "create", "timestamp": "2026-12-10 08:00:00"}]) is None
+
+    logs_payload = [
+        {"action": "create", "timestamp": "2026-12-10 08:00:00"},
+        {"action": "transfer", "timestamp": "2026-12-12 09:30:00"},
+        {"action": "start", "timestamp": "2026-12-12 10:00:00"},
+        {"action": "transfer", "timestamp": "2026-12-15 05:40:00", "timestamp_utc": "2026-12-15T05:40:00Z"},
+    ]
+    extracted_from_list = extract_latest_transfer_at(logs_payload)
+    extracted_from_json = extract_latest_transfer_at(json.dumps(logs_payload, ensure_ascii=False))
+    expected_anchor = datetime(2026, 12, 15, 5, 40, 0, tzinfo=timezone.utc)
+    assert extracted_from_list == expected_anchor
+    assert extracted_from_json == expected_anchor
+
+    # resolve_ticket_transfer_fields: type change auto-syncs default department and recomputes approval
+    loan_to_repair = resolve_ticket_transfer_fields(
+        current_ticket_type="ASSET_LOAN",
+        current_department="IT",
+        current_priority="P2",
+        target_ticket_type="repair",
+    )
+    assert loan_to_repair["to_type"] == "REPAIR"
+    assert loan_to_repair["to_department"] == "IT"
+    assert loan_to_repair["to_priority"] == "P2"
+    assert loan_to_repair["requires_approval"] is False
+    assert loan_to_repair["next_status"] == "OPEN"
+
+    repair_to_hr = resolve_ticket_transfer_fields(
+        current_ticket_type="REPAIR",
+        current_department="IT",
+        current_priority="P3",
+        target_ticket_type="HR_SERVICE",
+    )
+    assert repair_to_hr["to_department"] == "HR"
+    assert repair_to_hr["requires_approval"] is False
+    assert repair_to_hr["next_status"] == "OPEN"
+
+    repair_to_proc_p1 = resolve_ticket_transfer_fields(
+        current_ticket_type="REPAIR",
+        current_department="IT",
+        current_priority="P3",
+        target_ticket_type="PROCUREMENT_SERVICE",
+        target_priority="p1",
+    )
+    assert repair_to_proc_p1["to_department"] == "PROCUREMENT"
+    assert repair_to_proc_p1["to_priority"] == "P1"
+    assert repair_to_proc_p1["requires_approval"] is True
+    assert repair_to_proc_p1["next_status"] == "PENDING_APPROVAL"
+    assert repair_to_proc_p1["response_sla"] == TICKET_SLA_METRICS["P1"]["response_sla"]
+    assert repair_to_proc_p1["resolution_sla"] == TICKET_SLA_METRICS["P1"]["resolution_sla"]
+
+    # Department-only override keeps current ticket type
+    dept_only = resolve_ticket_transfer_fields(
+        current_ticket_type="GENERAL",
+        current_department="IT",
+        current_priority="P3",
+        target_department="财务部",
+    )
+    assert dept_only["to_type"] == "GENERAL"
+    assert dept_only["to_department"] == "FINANCE"
+
+    # Substantive change guard rejects identical type & department even if priority changed
+    with pytest.raises(ValueError, match="至少需变更一项"):
+        resolve_ticket_transfer_fields(
+            current_ticket_type="REPAIR",
+            current_department="IT",
+            current_priority="P3",
+            target_ticket_type="REPAIR",
+            target_department="IT",
+            target_priority="P0",
+        )
+
+    # compute_ticket_sla_fields resets countdown from sla_anchor_at when older created_at exists
+    old_created = datetime(2026, 12, 10, 0, 0, 0)
+    transfer_at = datetime(2026, 12, 15, 5, 40, 0, tzinfo=timezone.utc)
+    after_transfer = compute_ticket_sla_fields(
+        priority="P2",
+        status="OPEN",
+        created_at=old_created,
+        started_at=None,
+        now_utc=datetime(2026, 12, 15, 5, 45, 0, tzinfo=timezone.utc),
+        sla_anchor_at=transfer_at,
+    )
+    assert after_transfer == {
+        "sla_response_deadline": "2026-12-15T06:40:00Z",
+        "sla_resolve_deadline": "2026-12-15T13:40:00Z",
+        "sla_server_now": "2026-12-15T05:45:00Z",
+        "sla_total_seconds": 3600,
+        "sla_response_total_seconds": 3600,
+        "sla_resolve_total_seconds": 28800,
+        "sla_stage": "response",
+        "sla_is_overdue": False,
+    }
+
+    # Once started after transfer, resolve stage anchors on started_at
+    started_after = compute_ticket_sla_fields(
+        priority="P2",
+        status="IN_PROGRESS",
+        created_at=old_created,
+        started_at=datetime(2026, 12, 15, 6, 0, 0, tzinfo=timezone.utc),
+        now_utc=datetime(2026, 12, 15, 13, 50, 0, tzinfo=timezone.utc),
+        sla_anchor_at=transfer_at,
+    )
+    assert started_after["sla_stage"] == "resolve"
+    assert started_after["sla_resolve_deadline"] == "2026-12-15T14:00:00Z"
+    assert started_after["sla_is_overdue"] is False
+
+
+def test_ticket_transfer_all_statuses_and_stale_cleanup(client: TestClient):
+    """Covers transfer across all 5 non-terminal statuses, 4 terminal 400 rejections, stale cleanup, and approval toggling."""
+    emp_rd_headers = _auth_header(client, "emp_rd")
+    mgr_it_headers = _auth_header(client, "mgr_it")
+    mgr_proc_headers = _auth_header(client, "manager")
+    admin_headers = _auth_header(client, "admin")
+
+    def _create(ticket_type: str, department: str, priority: str = "P2") -> dict:
+        resp = client.post(
+            "/api/v1/tickets",
+            json={
+                "title": f"转单测试-{ticket_type}",
+                "description": "验证跨类型跨部门转单闭环",
+                "department": department,
+                "ticket_type": ticket_type,
+                "priority": priority,
+            },
+            headers=emp_rd_headers,
+        )
+        assert resp.status_code == 200
+        return resp.json()["data"]
+
+    # 1. PENDING_APPROVAL -> transfer ASSET_LOAN to REPAIR (no approval -> OPEN)
+    t_pa = _create("ASSET_LOAN", "IT")
+    resp_pa = client.post(
+        f"/api/v1/tickets/{t_pa['ticket_id']}/action",
+        json={
+            "action": "transfer",
+            "target_ticket_type": "REPAIR",
+            "target_department": "IT",
+            "comment": "备用机暂无库存，转为设备故障报修处理",
+        },
+        headers=mgr_it_headers,
+    )
+    assert resp_pa.status_code == 200
+    body_pa = resp_pa.json()
+    assert body_pa["previous_status"] == "PENDING_APPROVAL"
+    assert body_pa["current_status"] == "OPEN"
+    d_pa = body_pa["data"]
+    assert d_pa["ticket_id"] == t_pa["ticket_id"]
+    assert d_pa["ticket_type"] == "REPAIR"
+    assert d_pa["ticket_type_label"] == "故障报修"
+    assert d_pa["requires_approval"] is False
+    assert d_pa["status"] == "OPEN"
+    assert d_pa["status_label"] == "待受理"
+    assert d_pa["last_transferred_at"] is not None
+    _parse_utc_z(d_pa["last_transferred_at"])
+    assert len(d_pa["workflow_logs"]) == 2
+    t_log = d_pa["workflow_logs"][-1]
+    assert t_log["action"] == "transfer"
+    assert t_log["from_type"] == "ASSET_LOAN"
+    assert t_log["to_type"] == "REPAIR"
+    assert t_log["from_type_label"] == "设备借用"
+    assert t_log["to_type_label"] == "故障报修"
+    assert t_log["from_department"] == "IT"
+    assert t_log["to_department"] == "IT"
+    assert t_log["from_department_name"] == "IT运维部"
+    assert t_log["to_department_name"] == "IT运维部"
+    assert t_log["from_priority"] == "P2"
+    assert t_log["to_priority"] == "P2"
+    assert t_log["actor_username"] == "mgr_it"
+    assert t_log["actor_name"] == "张伟"
+    assert t_log["actor_role"] == "manager"
+    assert t_log["reason"] == "备用机暂无库存，转为设备故障报修处理"
+    assert t_log["comment"] == "由IT运维部（设备借用）转移至IT运维部（故障报修）：备用机暂无库存，转为设备故障报修处理"
+    _parse_utc_z(t_log["timestamp_utc"])
+    for forbidden in ("归口", "SLA", "manager", "admin", "employee"):
+        assert forbidden not in t_log["comment"]
+
+    # 2. OPEN -> transfer REPAIR to PROCUREMENT_SERVICE (requires approval -> PENDING_APPROVAL, auto dept PROCUREMENT, priority P1)
+    t_open = _create("REPAIR", "IT", priority="P3")
+    resp_open = client.post(
+        f"/api/v1/tickets/{t_open['ticket_id']}/action",
+        json={
+            "action": "transfer",
+            "target_ticket_type": "PROCUREMENT_SERVICE",
+            "target_priority": "P1",
+            "comment": "确认需采购新硬件配件，转交采购管理部审核",
+        },
+        headers=mgr_it_headers,
+    )
+    assert resp_open.status_code == 200
+    d_open = resp_open.json()["data"]
+    assert d_open["status"] == "PENDING_APPROVAL"
+    assert d_open["requires_approval"] is True
+    assert d_open["department"] == "PROCUREMENT"
+    assert d_open["department_name"] == "采购管理部"
+    assert d_open["priority"] == "P1"
+    assert d_open["response_sla"] == TICKET_SLA_METRICS["P1"]["response_sla"]
+    assert d_open["resolution_sla"] == TICKET_SLA_METRICS["P1"]["resolution_sla"]
+    assert d_open["action_taken"] == TICKET_SLA_METRICS["P1"]["action"]
+    # IT manager no longer sees the ticket in department scope; PROCUREMENT manager does
+    it_dept_list = client.get("/api/v1/tickets?scope=department", headers=mgr_it_headers).json()["data"]
+    assert all(item["ticket_id"] != t_open["ticket_id"] for item in it_dept_list)
+    proc_dept_list = client.get("/api/v1/tickets?scope=department", headers=mgr_proc_headers).json()["data"]
+    assert any(item["ticket_id"] == t_open["ticket_id"] for item in proc_dept_list)
+
+    # 3. APPROVED -> transfer clears reviewer_* and approved_at
+    t_app = _create("ASSET_LOAN", "IT")
+    assert (
+        client.post(
+            f"/api/v1/tickets/{t_app['ticket_id']}/action",
+            json={"action": "approve", "comment": "初审通过"},
+            headers=mgr_it_headers,
+        ).status_code
+        == 200
+    )
+    resp_app = client.post(
+        f"/api/v1/tickets/{t_app['ticket_id']}/action",
+        json={"action": "transfer", "target_ticket_type": "REPAIR", "comment": "核查需转故障维修"},
+        headers=mgr_it_headers,
+    )
+    assert resp_app.status_code == 200
+    d_app = resp_app.json()["data"]
+    assert d_app["status"] == "OPEN"
+    assert d_app["reviewer_username"] is None
+    assert d_app["reviewer_name"] is None
+    assert d_app["review_comment"] is None
+    assert d_app["approved_at"] is None
+    assert len(d_app["workflow_logs"]) == 3
+
+    # 4. IN_PROGRESS -> transfer clears assignee_* and started_at
+    t_prog = _create("ASSET_LOAN", "IT")
+    assert (
+        client.post(
+            f"/api/v1/tickets/{t_prog['ticket_id']}/action",
+            json={"action": "approve"},
+            headers=mgr_it_headers,
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            f"/api/v1/tickets/{t_prog['ticket_id']}/action",
+            json={"action": "start", "assignee_username": "employee"},
+            headers=mgr_it_headers,
+        ).status_code
+        == 200
+    )
+    resp_prog = client.post(
+        f"/api/v1/tickets/{t_prog['ticket_id']}/action",
+        json={"action": "transfer", "target_ticket_type": "SECURITY_REVIEW", "comment": "涉及安全权限评估"},
+        headers=mgr_it_headers,
+    )
+    assert resp_prog.status_code == 200
+    d_prog = resp_prog.json()["data"]
+    assert d_prog["status"] == "PENDING_APPROVAL"
+    assert d_prog["department"] == "SECURITY"
+    assert d_prog["assignee_username"] is None
+    assert d_prog["assignee_name"] is None
+    assert d_prog["reviewer_username"] is None
+    assert d_prog["approved_at"] is None
+    assert d_prog["started_at"] is None
+
+    # 5. REOPENED -> transfer clears resolution_note and resolved_at
+    t_reopen = _create("REPAIR", "IT")
+    assert (
+        client.post(
+            f"/api/v1/tickets/{t_reopen['ticket_id']}/action",
+            json={"action": "resolve", "comment": "初次处理完成"},
+            headers=mgr_it_headers,
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            f"/api/v1/tickets/{t_reopen['ticket_id']}/action",
+            json={"action": "reopen", "comment": "需跨部门核验"},
+            headers=emp_rd_headers,
+        ).status_code
+        == 200
+    )
+    resp_reopen = client.post(
+        f"/api/v1/tickets/{t_reopen['ticket_id']}/action",
+        json={"action": "transfer", "target_ticket_type": "HR_SERVICE", "comment": "实际属行政人事范畴"},
+        headers=mgr_it_headers,
+    )
+    assert resp_reopen.status_code == 200
+    d_reopen = resp_reopen.json()["data"]
+    assert d_reopen["status"] == "OPEN"
+    assert d_reopen["department"] == "HR"
+    assert d_reopen["resolution_note"] is None
+    assert d_reopen["resolved_at"] is None
+    assert d_reopen["assignee_username"] is None
+
+    # 6. Terminal statuses (RESOLVED, CLOSED, CANCELLED, REJECTED) must block transfer with 400
+    t_res = _create("REPAIR", "IT")
+    assert client.post(f"/api/v1/tickets/{t_res['ticket_id']}/action", json={"action": "resolve"}, headers=mgr_it_headers).status_code == 200
+    res_detail = client.get(f"/api/v1/tickets/{t_res['ticket_id']}", headers=admin_headers).json()["data"]
+    assert "transfer" not in res_detail["allowed_actions"]
+    assert (
+        client.post(
+            f"/api/v1/tickets/{t_res['ticket_id']}/action",
+            json={"action": "transfer", "target_department": "HR", "comment": "终态转单"},
+            headers=admin_headers,
+        ).status_code
+        == 400
+    )
+
+    assert client.post(f"/api/v1/tickets/{t_res['ticket_id']}/action", json={"action": "close"}, headers=emp_rd_headers).status_code == 200
+    assert (
+        client.post(
+            f"/api/v1/tickets/{t_res['ticket_id']}/action",
+            json={"action": "transfer", "target_department": "HR"},
+            headers=admin_headers,
+        ).status_code
+        == 400
+    )
+
+    t_cancel = _create("REPAIR", "IT")
+    assert client.post(f"/api/v1/tickets/{t_cancel['ticket_id']}/action", json={"action": "cancel"}, headers=emp_rd_headers).status_code == 200
+    assert (
+        client.post(
+            f"/api/v1/tickets/{t_cancel['ticket_id']}/action",
+            json={"action": "transfer", "target_department": "HR"},
+            headers=admin_headers,
+        ).status_code
+        == 400
+    )
+
+    t_reject = _create("ASSET_LOAN", "IT")
+    assert client.post(f"/api/v1/tickets/{t_reject['ticket_id']}/action", json={"action": "reject"}, headers=mgr_it_headers).status_code == 200
+    assert (
+        client.post(
+            f"/api/v1/tickets/{t_reject['ticket_id']}/action",
+            json={"action": "transfer", "target_ticket_type": "REPAIR"},
+            headers=admin_headers,
+        ).status_code
+        == 400
+    )
+
+
+def test_ticket_transfer_zero_migration_sla_reset_and_validation_errors(client: TestClient):
+    """Verifies old ticket transfer resets SLA countdown from transfer time without altering created_at, and 400 guards."""
+    emp_rd_headers = _auth_header(client, "emp_rd")
+    mgr_it_headers = _auth_header(client, "mgr_it")
+    mgr_hr_headers = _auth_header(client, "mgr_hr")
+
+    create_resp = client.post(
+        "/api/v1/tickets",
+        json={
+            "title": "历史遗留借用工单",
+            "description": "三天前提交，现转报修",
+            "department": "IT",
+            "ticket_type": "ASSET_LOAN",
+            "priority": "P2",
+        },
+        headers=emp_rd_headers,
+    )
+    assert create_resp.status_code == 200
+    ticket_id = create_resp.json()["data"]["ticket_id"]
+
+    # Backdate created_at by 3 days so the ticket is overdue before transfer
+    old_created = (datetime.utcnow() - timedelta(days=3)).replace(microsecond=0)
+    db = TestingSessionLocal()
+    try:
+        db_ticket = db.query(Ticket).filter(Ticket.ticket_id == ticket_id).first()
+        assert db_ticket is not None
+        db_ticket.created_at = old_created
+        db.commit()
+    finally:
+        db.close()
+
+    pre_detail = client.get(f"/api/v1/tickets/{ticket_id}", headers=mgr_it_headers).json()["data"]
+    assert pre_detail["sla_is_overdue"] is True
+    assert pre_detail["last_transferred_at"] is None
+
+    # Invalid codes & no-op guard return 400
+    for bad_payload in [
+        {"action": "transfer", "target_ticket_type": "INVALID_TYPE"},
+        {"action": "transfer", "target_department": "INVALID_DEPT"},
+        {"action": "transfer", "target_priority": "P9"},
+        {"action": "transfer", "target_ticket_type": "ASSET_LOAN", "target_department": "IT"},
+        {"action": "transfer", "target_priority": "P0"},
+        {"action": "transfer"},
+    ]:
+        bad_resp = client.post(f"/api/v1/tickets/{ticket_id}/action", json=bad_payload, headers=mgr_it_headers)
+        assert bad_resp.status_code == 400
+        err_msg = bad_resp.json().get("detail") or bad_resp.json().get("message") or ""
+        assert "归口" not in err_msg
+        assert "SLA" not in err_msg
+
+    # Transfer to HR_SERVICE (P2 -> 1h response / 8h resolve)
+    tr_resp = client.post(
+        f"/api/v1/tickets/{ticket_id}/action",
+        json={"action": "transfer", "target_ticket_type": "HR_SERVICE", "comment": "转为行政后勤协助"},
+        headers=mgr_it_headers,
+    )
+    assert tr_resp.status_code == 200
+    tr_data = tr_resp.json()["data"]
+    assert tr_data["created_at"] == old_created.strftime("%Y-%m-%d %H:%M:%S")
+    assert tr_data["sla_stage"] == "response"
+    assert tr_data["sla_is_overdue"] is False
+    transfer_dt = _parse_utc_z(tr_data["last_transferred_at"])
+    resp_dl = _parse_utc_z(tr_data["sla_response_deadline"])
+    res_dl = _parse_utc_z(tr_data["sla_resolve_deadline"])
+    assert resp_dl == transfer_dt + timedelta(seconds=3600)
+    assert res_dl == transfer_dt + timedelta(seconds=28800)
+
+    # Start processing in target department switches SLA stage to resolve anchored on started_at
+    start_resp = client.post(
+        f"/api/v1/tickets/{ticket_id}/action",
+        json={"action": "start", "comment": "行政人事已接手"},
+        headers=mgr_hr_headers,
+    )
+    assert start_resp.status_code == 200
+    started_data = start_resp.json()["data"]
+    assert started_data["sla_stage"] == "resolve"
+    assert started_data["sla_is_overdue"] is False
+    started_at_dt = datetime.strptime(started_data["started_at"], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+    assert _parse_utc_z(started_data["sla_resolve_deadline"]) == started_at_dt + timedelta(seconds=28800)
+
+
+def test_ticket_transfer_rbac_matrix_and_headless_compat(client: TestClient):
+    """Verifies RBAC matrix: current dept manager, admin, assignee, applicant allowed; unrelated manager/other employee 403; headless compat."""
+    emp_rd_headers = _auth_header(client, "emp_rd")
+    emp_other_headers = _auth_header(client, "employee")
+    mgr_it_headers = _auth_header(client, "mgr_it")
+    mgr_hr_headers = _auth_header(client, "mgr_hr")
+    admin_headers = _auth_header(client, "admin")
+
+    def _create_it_repair(title: str) -> str:
+        resp = client.post(
+            "/api/v1/tickets",
+            json={
+                "title": title,
+                "description": f"{title}详情",
+                "department": "IT",
+                "ticket_type": "REPAIR",
+                "priority": "P2",
+            },
+            headers=emp_rd_headers,
+        )
+        assert resp.status_code == 200
+        return resp.json()["data"]["ticket_id"]
+
+    # 1. Unrelated dept manager & non-applicant/non-assignee employee -> 403
+    tid_1 = _create_it_repair("权限矩阵工单1")
+    for bad_headers in (mgr_hr_headers, emp_other_headers):
+        forbidden_resp = client.post(
+            f"/api/v1/tickets/{tid_1}/action",
+            json={"action": "transfer", "target_department": "HR", "comment": "越权转单"},
+            headers=bad_headers,
+        )
+        assert forbidden_resp.status_code == 403
+        msg = forbidden_resp.json()["message"]
+        for bad_word in ("归口", "SLA", "manager", "admin", "employee"):
+            assert bad_word not in msg
+
+    # 2. Applicant (emp_rd) can transfer own active ticket
+    app_tr = client.post(
+        f"/api/v1/tickets/{tid_1}/action",
+        json={"action": "transfer", "target_department": "CS", "target_ticket_type": "CS_SUPPORT"},
+        headers=emp_rd_headers,
+    )
+    assert app_tr.status_code == 200
+    assert "申请人 李娜 发起转移" in app_tr.json()["data"]["workflow_logs"][-1]["comment"]
+
+    # 3. Assigned handler (employee) can view and transfer assigned ticket, then loses access once reassigned
+    tid_2 = _create_it_repair("指派处理人转单工单")
+    assert (
+        client.post(
+            f"/api/v1/tickets/{tid_2}/action",
+            json={"action": "start", "assignee_username": "employee"},
+            headers=mgr_it_headers,
+        ).status_code
+        == 200
+    )
+    emp_list = client.get("/api/v1/tickets", headers=emp_other_headers).json()["data"]
+    assert any(item["ticket_id"] == tid_2 and "transfer" in item["allowed_actions"] for item in emp_list)
+    assignee_tr = client.post(
+        f"/api/v1/tickets/{tid_2}/action",
+        json={"action": "transfer", "target_ticket_type": "HR_SERVICE", "comment": "需人事核实"},
+        headers=emp_other_headers,
+    )
+    assert assignee_tr.status_code == 200
+    assert assignee_tr.json()["data"]["assignee_username"] is None
+    assignee_log = assignee_tr.json()["data"]["workflow_logs"][-1]
+    assert assignee_log["actor_username"] == "employee"
+    assert assignee_log["actor_name"] == "林小晴"
+    assert assignee_log["reason"] == "需人事核实"
+    assert assignee_log["comment"] == "由IT运维部（故障报修）转移至行政人事部（行政人事）：需人事核实"
+    assert client.get(f"/api/v1/tickets/{tid_2}", headers=emp_other_headers).status_code == 403
+
+    # Also verify assignee default comment when comment is omitted
+    assert (
+        client.post(
+            f"/api/v1/tickets/{tid_2}/action",
+            json={"action": "start", "assignee_username": "employee"},
+            headers=mgr_hr_headers,
+        ).status_code
+        == 200
+    )
+    assignee_default_tr = client.post(
+        f"/api/v1/tickets/{tid_2}/action",
+        json={"action": "transfer", "target_ticket_type": "CS_SUPPORT"},
+        headers=emp_other_headers,
+    )
+    assert assignee_default_tr.status_code == 200
+    assert "当前处理人 林小晴 发起转移" in assignee_default_tr.json()["data"]["workflow_logs"][-1]["comment"]
+
+    # 4. Admin override transfer across any department
+    adm_tr = client.post(
+        f"/api/v1/tickets/{tid_2}/action",
+        json={"action": "transfer", "target_ticket_type": "FINANCE_REQUEST"},
+        headers=admin_headers,
+    )
+    assert adm_tr.status_code == 200
+    assert adm_tr.json()["data"]["department"] == "FINANCE"
+    assert "系统管理员 周明辉 发起转移" in adm_tr.json()["data"]["workflow_logs"][-1]["comment"]
+
+    # 5. Headless compatibility (user is None)
+    tid_3 = _create_it_repair("无头转单兼容测试")
+    headless_tr = client.post(
+        f"/api/v1/tickets/{tid_3}/action",
+        json={"action": "transfer", "target_ticket_type": "GENERAL", "target_department": "CS"},
+    )
+    assert headless_tr.status_code == 200
+    h_log = headless_tr.json()["data"]["workflow_logs"][-1]
+    assert h_log["actor_username"] == "system"
+    assert h_log["actor_name"] == "系统管理员"
+    assert h_log["actor_role"] == "admin"
+    for bad_word in ("归口", "SLA", "manager", "admin", "employee"):
+        assert bad_word not in h_log["comment"]

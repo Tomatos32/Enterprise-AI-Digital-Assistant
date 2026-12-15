@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia';
 import { ref, computed } from 'vue';
 import { useAuthStore } from './authStore';
+import { executeTicketAction, transferTicket as transferTicketApi } from '../api/tickets';
 
 export const DEFAULT_DEPARTMENTS = [
   { code: 'IT', name: 'IT运维部', domain: '03_IT · IT服务与资产规范' },
@@ -146,6 +147,7 @@ export const useTicketStore = defineStore('ticket', () => {
   const seenEventKeys = new Set();
   let pollInFlight = false;
   let pollSeq = 0;
+  let mutationSeq = 0;
 
   const activeCount = computed(() => Number(stats.value?.active_count || 0));
   const unreadNotifications = computed(() => notifications.value.filter((item) => !item.read));
@@ -182,11 +184,69 @@ export const useTicketStore = defineStore('ticket', () => {
     }
   };
 
-  const buildSnapshotEntry = (ticket) => ({
-    status: String(ticket?.status || 'OPEN').trim().toUpperCase(),
-    assignee_username: String(ticket?.assignee_username || '').trim(),
-    updated_at: String(ticket?.updated_at || '').trim(),
-  });
+  const extractTransferMeta = (ticket) => {
+    const logs = Array.isArray(ticket?.workflow_logs) ? ticket.workflow_logs : [];
+    let transferCount = 0;
+    let latestLog = null;
+    for (const entry of logs) {
+      if (
+        entry &&
+        typeof entry === 'object' &&
+        String(entry.action || '').trim().toLowerCase() === 'transfer'
+      ) {
+        transferCount += 1;
+        latestLog = entry;
+      }
+    }
+    const latestTransferTs = String(
+      latestLog?.timestamp_utc ||
+        latestLog?.timestamp ||
+        ticket?.last_transferred_at ||
+        ''
+    ).trim();
+    return {
+      transferCount,
+      latestLog,
+      latestTransferTs,
+    };
+  };
+
+  const buildSnapshotEntry = (ticket) => {
+    const { transferCount, latestTransferTs } = extractTransferMeta(ticket);
+    return {
+      status: String(ticket?.status || 'OPEN').trim().toUpperCase(),
+      department: String(ticket?.department || '').trim().toUpperCase(),
+      ticket_type: String(ticket?.ticket_type || '').trim().toUpperCase(),
+      assignee_username: String(ticket?.assignee_username || '').trim(),
+      updated_at: String(ticket?.updated_at || '').trim(),
+      transfer_count: transferCount,
+      latest_transfer_ts: latestTransferTs,
+    };
+  };
+
+  const buildTransferDedupKey = (ticketId, entry) =>
+    `transfer:${ticketId}:${entry.transfer_count}:${entry.latest_transfer_ts || entry.updated_at}:${entry.department}:${entry.ticket_type}`;
+
+  const applyTicketMutation = (updatedTicket) => {
+    if (!updatedTicket || typeof updatedTicket !== 'object') return;
+    mutationSeq += 1;
+    syncServerClockFromTickets([updatedTicket]);
+    const targetId = String(updatedTicket.ticket_id || '').trim();
+    if (!targetId) return;
+    const idx = tickets.value.findIndex((item) => item.ticket_id === targetId);
+    if (idx !== -1) {
+      tickets.value[idx] = updatedTicket;
+    }
+    if (activeTicket.value && activeTicket.value.ticket_id === targetId) {
+      activeTicket.value = updatedTicket;
+    }
+    const entry = buildSnapshotEntry(updatedTicket);
+    ticketSnapshotMap.set(targetId, entry);
+    rememberSeenKey(`status:${targetId}:${entry.status}:${entry.updated_at}`);
+    if (entry.transfer_count > 0 || entry.latest_transfer_ts) {
+      rememberSeenKey(buildTransferDedupKey(targetId, entry));
+    }
+  };
 
   const recordSnapshotOnly = (list) => {
     if (!Array.isArray(list)) return;
@@ -429,6 +489,7 @@ export const useTicketStore = defineStore('ticket', () => {
         return { success: false, error: msg };
       }
       if (json.data) {
+        mutationSeq += 1;
         syncServerClockFromTickets([json.data]);
         tickets.value.unshift(json.data);
         totalTickets.value += 1;
@@ -448,50 +509,107 @@ export const useTicketStore = defineStore('ticket', () => {
     }
   };
 
-  const performAction = async (ticketId, action, comment = '', assigneeUsername = null) => {
+  const performAction = async (
+    ticketId,
+    action,
+    comment = '',
+    assigneeUsername = null,
+    extra = {}
+  ) => {
     if (!authStore.isAuthenticated) {
       return { success: false, error: '请先登录后再操作工单' };
     }
     actionLoading.value = true;
     error.value = '';
     try {
-      const resp = await fetch(`/api/v1/tickets/${encodeURIComponent(ticketId)}/action`, {
-        method: 'POST',
-        headers: authStore.getAuthHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({
-          action,
-          comment: String(comment || '').trim(),
-          assignee_username: assigneeUsername || null,
-        }),
+      const payload =
+        action && typeof action === 'object'
+          ? action
+          : {
+              action,
+              comment,
+              assignee_username: assigneeUsername,
+              ...(extra && typeof extra === 'object' ? extra : {}),
+            };
+
+      const res = await executeTicketAction(ticketId, payload, {
+        headers: authStore.getAuthHeaders(),
+        onUnauthorized: () => authStore.handleUnauthorized(),
       });
-      if (resp.status === 401) {
-        authStore.handleUnauthorized();
-        return { success: false, error: '会话凭证已失效' };
-      }
-      const json = await resp.json();
-      if (!resp.ok || json.code >= 400) {
-        const msg = extractErrorMessage(json, '工单流转操作失败');
+
+      if (!res.ok) {
+        if (res.status === 401) {
+          return { success: false, error: res.error || '会话凭证已失效' };
+        }
+        const msg = res.error || '工单流转操作失败';
         error.value = msg;
-        return { success: false, error: msg };
+        return { success: false, error: msg, status: res.status };
       }
-      if (json.data) {
-        syncServerClockFromTickets([json.data]);
-        const idx = tickets.value.findIndex((item) => item.ticket_id === ticketId);
-        if (idx !== -1) {
-          tickets.value[idx] = json.data;
-        }
-        if (activeTicket.value && activeTicket.value.ticket_id === ticketId) {
-          activeTicket.value = json.data;
-        }
-        if (json.data.ticket_id) {
-          const entry = buildSnapshotEntry(json.data);
-          ticketSnapshotMap.set(json.data.ticket_id, entry);
-          rememberSeenKey(`status:${json.data.ticket_id}:${entry.status}:${entry.updated_at}`);
-        }
+
+      const updatedTicket = res.data?.data || null;
+      if (updatedTicket) {
+        applyTicketMutation(updatedTicket);
       }
-      return { success: true, data: json.data };
+      return { success: true, data: updatedTicket };
     } catch (err) {
-      const msg = err.message || '工单流转请求失败';
+      const msg = err?.message || '工单流转请求失败';
+      error.value = msg;
+      return { success: false, error: msg };
+    } finally {
+      actionLoading.value = false;
+    }
+  };
+
+  const transferTicket = async (
+    ticketId,
+    {
+      target_ticket_type = '',
+      target_department = '',
+      target_priority = '',
+      comment = '',
+      scope = 'auto',
+      refreshStats = true,
+    } = {}
+  ) => {
+    if (!authStore.isAuthenticated) {
+      return { success: false, error: '请先登录后再操作工单' };
+    }
+    actionLoading.value = true;
+    error.value = '';
+    try {
+      const res = await transferTicketApi(
+        ticketId,
+        {
+          target_ticket_type,
+          target_department,
+          target_priority,
+          comment,
+        },
+        {
+          headers: authStore.getAuthHeaders(),
+          onUnauthorized: () => authStore.handleUnauthorized(),
+        }
+      );
+
+      if (!res.ok) {
+        if (res.status === 401) {
+          return { success: false, error: res.error || '会话凭证已失效' };
+        }
+        const msg = res.error || '工单转移操作失败';
+        error.value = msg;
+        return { success: false, error: msg, status: res.status };
+      }
+
+      const updatedTicket = res.data?.data || null;
+      if (updatedTicket) {
+        applyTicketMutation(updatedTicket);
+        if (refreshStats) {
+          await fetchStats(scope || 'auto');
+        }
+      }
+      return { success: true, data: updatedTicket };
+    } catch (err) {
+      const msg = err?.message || '工单转移请求失败';
       error.value = msg;
       return { success: false, error: msg };
     } finally {
@@ -547,19 +665,13 @@ export const useTicketStore = defineStore('ticket', () => {
       const statusLabel = String(rawTicket.status_label || statusUpper).trim();
       const departmentName = String(rawTicket.department_name || rawTicket.department || '').trim();
       const title = String(rawTicket.title || ticketId).trim();
-      const assignee = String(rawTicket.assignee_username || '').trim();
-      const updatedAt = String(rawTicket.updated_at || '').trim();
 
       const existingIdx = tickets.value.findIndex((item) => item.ticket_id === ticketId);
       if (existingIdx !== -1) {
         tickets.value[existingIdx] = { ...tickets.value[existingIdx], ...rawTicket };
       }
 
-      ticketSnapshotMap.set(ticketId, {
-        status: statusUpper,
-        assignee_username: assignee,
-        updated_at: updatedAt,
-      });
+      ticketSnapshotMap.set(ticketId, buildSnapshotEntry(rawTicket));
 
       if (notify) {
         const summary = departmentName ? `${departmentName} · ${statusLabel}` : `当前状态：${statusLabel}`;
@@ -586,6 +698,7 @@ export const useTicketStore = defineStore('ticket', () => {
     if (!authStore.isAuthenticated) return { success: false };
     if (pollInFlight && !silentBaseline) return { success: false };
     const mySeq = ++pollSeq;
+    const startMutationSeq = mutationSeq;
     pollInFlight = true;
     const requestUser = authStore.currentUsername;
     try {
@@ -598,7 +711,11 @@ export const useTicketStore = defineStore('ticket', () => {
         authStore.handleUnauthorized();
         return { success: false };
       }
-      if (mySeq !== pollSeq || requestUser !== authStore.currentUsername) {
+      if (
+        mySeq !== pollSeq ||
+        requestUser !== authStore.currentUsername ||
+        startMutationSeq !== mutationSeq
+      ) {
         return { success: false };
       }
 
@@ -629,54 +746,125 @@ export const useTicketStore = defineStore('ticket', () => {
       for (const item of items) {
         const ticketId = String(item?.ticket_id || '').trim();
         if (!ticketId) continue;
-        const statusUpper = String(item.status || 'OPEN').trim().toUpperCase();
+        const nextEntry = buildSnapshotEntry(item);
+        const statusUpper = nextEntry.status;
         const statusLabel = String(item.status_label || statusUpper).trim();
         const departmentName = String(item.department_name || item.department || '').trim();
-        const assignee = String(item.assignee_username || '').trim();
+        const assignee = nextEntry.assignee_username;
         const assigneeLabel = String(item.assignee_name || assignee).trim();
-        const updatedAt = String(item.updated_at || '').trim();
+        const updatedAt = nextEntry.updated_at;
+        const { latestLog: latestTransferLog } = extractTransferMeta(item);
+        const logs = Array.isArray(item?.workflow_logs) ? item.workflow_logs : [];
+        const latestWorkflowEntry = logs.length > 0 ? logs[logs.length - 1] : null;
+        const latestIsTransfer =
+          Boolean(latestWorkflowEntry && typeof latestWorkflowEntry === 'object') &&
+          String(latestWorkflowEntry.action || '').trim().toLowerCase() === 'transfer';
         const prev = ticketSnapshotMap.get(ticketId);
 
         if (!prev) {
-          pushNotification({
-            dedupKey: `created:${ticketId}`,
-            ticketId,
-            title: item.title || ticketId,
-            status: statusUpper,
-            statusLabel,
-            departmentName,
-            summary: departmentName ? `${departmentName} · ${statusLabel}` : `已提交工单（${statusLabel}）`,
-            eventType: 'created',
-          });
-        } else if (prev.status !== statusUpper) {
-          pushNotification({
-            dedupKey: `status:${ticketId}:${statusUpper}:${updatedAt}`,
-            ticketId,
-            title: item.title || ticketId,
-            status: statusUpper,
-            statusLabel,
-            departmentName,
-            summary: `状态已更新为「${statusLabel}」`,
-            eventType: 'status_changed',
-          });
-        } else if (assignee && prev.assignee_username !== assignee) {
-          pushNotification({
-            dedupKey: `assigned:${ticketId}:${assignee}`,
-            ticketId,
-            title: item.title || ticketId,
-            status: statusUpper,
-            statusLabel,
-            departmentName,
-            summary: `已指派给 ${assigneeLabel} 处理`,
-            eventType: 'assigned',
-          });
+          if (latestIsTransfer) {
+            const fromDeptName = String(
+              latestWorkflowEntry.from_department_name || latestWorkflowEntry.from_department || ''
+            ).trim();
+            const toDeptName = String(
+              latestWorkflowEntry.to_department_name || departmentName || ''
+            ).trim();
+            const toTypeLabel = String(
+              latestWorkflowEntry.to_type_label || item.ticket_type_label || ''
+            ).trim();
+            const summaryParts = [];
+            if (fromDeptName && toDeptName && fromDeptName !== toDeptName) {
+              summaryParts.push(`由${fromDeptName}转入${toDeptName}`);
+            } else if (toDeptName) {
+              summaryParts.push(`转入${toDeptName}`);
+            }
+            if (toTypeLabel) summaryParts.push(toTypeLabel);
+            summaryParts.push(statusLabel);
+
+            pushNotification({
+              dedupKey: buildTransferDedupKey(ticketId, nextEntry),
+              ticketId,
+              title: `收到转入工单：${item.title || ticketId}`,
+              status: statusUpper,
+              statusLabel,
+              departmentName,
+              summary: summaryParts.join(' · '),
+              eventType: 'transferred',
+            });
+          } else {
+            pushNotification({
+              dedupKey: `created:${ticketId}`,
+              ticketId,
+              title: item.title || ticketId,
+              status: statusUpper,
+              statusLabel,
+              departmentName,
+              summary: departmentName ? `${departmentName} · ${statusLabel}` : `已提交工单（${statusLabel}）`,
+              eventType: 'created',
+            });
+          }
+        } else {
+          const transferChanged =
+            prev.department !== nextEntry.department ||
+            prev.ticket_type !== nextEntry.ticket_type ||
+            prev.transfer_count !== nextEntry.transfer_count ||
+            (nextEntry.latest_transfer_ts && prev.latest_transfer_ts !== nextEntry.latest_transfer_ts);
+
+          if (transferChanged) {
+            const toDeptName = String(
+              latestTransferLog?.to_department_name || departmentName || nextEntry.department || ''
+            ).trim();
+            const toTypeLabel = String(
+              latestTransferLog?.to_type_label || item.ticket_type_label || nextEntry.ticket_type || ''
+            ).trim();
+            const summaryParts = [];
+            if (toDeptName && toTypeLabel) {
+              summaryParts.push(`已转移至${toDeptName}（${toTypeLabel}）`);
+            } else if (toDeptName) {
+              summaryParts.push(`已转移至${toDeptName}`);
+            } else if (toTypeLabel) {
+              summaryParts.push(`已转类型为「${toTypeLabel}」`);
+            } else {
+              summaryParts.push('工单流转已更新');
+            }
+            summaryParts.push(`当前状态：${statusLabel}`);
+
+            pushNotification({
+              dedupKey: buildTransferDedupKey(ticketId, nextEntry),
+              ticketId,
+              title: `工单已转移：${item.title || ticketId}`,
+              status: statusUpper,
+              statusLabel,
+              departmentName,
+              summary: summaryParts.join(' · '),
+              eventType: 'transferred',
+            });
+          } else if (prev.status !== statusUpper) {
+            pushNotification({
+              dedupKey: `status:${ticketId}:${statusUpper}:${updatedAt}`,
+              ticketId,
+              title: item.title || ticketId,
+              status: statusUpper,
+              statusLabel,
+              departmentName,
+              summary: `状态已更新为「${statusLabel}」`,
+              eventType: 'status_changed',
+            });
+          } else if (assignee && prev.assignee_username !== assignee) {
+            pushNotification({
+              dedupKey: `assigned:${ticketId}:${assignee}`,
+              ticketId,
+              title: item.title || ticketId,
+              status: statusUpper,
+              statusLabel,
+              departmentName,
+              summary: `已指派给 ${assigneeLabel} 处理`,
+              eventType: 'assigned',
+            });
+          }
         }
 
-        ticketSnapshotMap.set(ticketId, {
-          status: statusUpper,
-          assignee_username: assignee,
-          updated_at: updatedAt,
-        });
+        ticketSnapshotMap.set(ticketId, nextEntry);
       }
 
       return { success: true, data: items };
@@ -732,6 +920,7 @@ export const useTicketStore = defineStore('ticket', () => {
     fetchTicketDetail,
     createTicket,
     performAction,
+    transferTicket,
     fetchMyApprovals,
     ingestTicketEvents,
     pollTicketUpdates,

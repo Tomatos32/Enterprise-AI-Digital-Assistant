@@ -329,6 +329,41 @@ def list_ticket_types_meta() -> List[Dict[str, Any]]:
     return [dict(item) for item in TICKET_TYPE_REGISTRY.values()]
 
 
+def validate_department_code(raw: Optional[str]) -> str:
+    """Strictly validates a department code or alias; raises ValueError without silent fallback."""
+    if raw is None or not str(raw).strip():
+        raise ValueError("受理部门不能为空")
+    cleaned = str(raw).strip()
+    upper = cleaned.upper()
+    if upper in CANONICAL_DEPARTMENTS:
+        return upper
+    if cleaned in DEPARTMENT_ALIASES:
+        return DEPARTMENT_ALIASES[cleaned]
+    if upper in DEPARTMENT_ALIASES:
+        return DEPARTMENT_ALIASES[upper]
+    raise ValueError(f"无效的受理部门 '{raw}'")
+
+
+def validate_ticket_type_code(raw: Optional[str]) -> str:
+    """Strictly validates a canonical ticket type code; raises ValueError without silent fallback."""
+    if raw is None or not str(raw).strip():
+        raise ValueError("工单类型不能为空")
+    upper = str(raw).strip().upper()
+    if upper in TICKET_TYPE_REGISTRY:
+        return upper
+    raise ValueError(f"无效的工单类型 '{raw}'")
+
+
+def validate_priority_code(raw: Optional[str]) -> str:
+    """Strictly validates a priority code (P0-P4); raises ValueError without silent fallback."""
+    if raw is None or not str(raw).strip():
+        raise ValueError("工单优先级不能为空")
+    upper = str(raw).strip().upper()
+    if upper in TICKET_SLA_METRICS:
+        return upper
+    raise ValueError(f"无效的工单优先级 '{raw}'")
+
+
 def resolve_ticket_creation_fields(
     priority: Optional[str] = "P3",
     department: Optional[str] = "IT",
@@ -346,6 +381,63 @@ def resolve_ticket_creation_fields(
     initial_status = "PENDING_APPROVAL" if req_app else "OPEN"
     sla = TICKET_SLA_METRICS[p_code]
     return p_code, dept_code, t_type, req_app, initial_status, sla
+
+
+def resolve_ticket_transfer_fields(
+    current_ticket_type: Optional[str],
+    current_department: Optional[str],
+    current_priority: Optional[str],
+    target_ticket_type: Optional[str] = None,
+    target_department: Optional[str] = None,
+    target_priority: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Validates and computes target ticket type, department, priority, approval gate, status & response metrics."""
+    from_dept = normalize_department_code(current_department, default="IT")
+    from_type = normalize_ticket_type(current_ticket_type, department=from_dept)
+    from_priority = str(current_priority or "P3").strip().upper()
+    if from_priority not in TICKET_SLA_METRICS:
+        from_priority = "P3"
+
+    type_raw = str(target_ticket_type).strip() if target_ticket_type is not None else ""
+    to_type = validate_ticket_type_code(type_raw) if type_raw else from_type
+
+    dept_raw = str(target_department).strip() if target_department is not None else ""
+    if dept_raw:
+        to_dept = validate_department_code(dept_raw)
+    elif to_type != from_type:
+        to_dept = str(TICKET_TYPE_REGISTRY[to_type]["default_department"])
+    else:
+        to_dept = from_dept
+
+    prio_raw = str(target_priority).strip() if target_priority is not None else ""
+    to_priority = validate_priority_code(prio_raw) if prio_raw else from_priority
+
+    if to_type == from_type and to_dept == from_dept:
+        raise ValueError("转单时目标工单类型或目标受理部门至少需变更一项")
+
+    requires_approval = default_requires_approval(to_type)
+    next_status = "PENDING_APPROVAL" if requires_approval else "OPEN"
+    metrics = dict(TICKET_SLA_METRICS[to_priority])
+    from_type_meta = get_ticket_type_meta(from_type)
+    to_type_meta = get_ticket_type_meta(to_type)
+
+    return {
+        "from_type": from_type,
+        "to_type": to_type,
+        "from_type_label": str(from_type_meta["label"]),
+        "to_type_label": str(to_type_meta["label"]),
+        "from_department": from_dept,
+        "to_department": to_dept,
+        "from_department_name": get_department_name(from_dept),
+        "to_department_name": get_department_name(to_dept),
+        "from_priority": from_priority,
+        "to_priority": to_priority,
+        "requires_approval": requires_approval,
+        "next_status": next_status,
+        "response_sla": metrics["response_sla"],
+        "resolution_sla": metrics["resolution_sla"],
+        "action_taken": metrics["action"],
+    }
 
 
 def build_initial_workflow_logs(
@@ -410,24 +502,79 @@ def format_utc_iso(dt: Optional[datetime]) -> Optional[str]:
     return _ensure_utc_datetime(dt).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _parse_workflow_timestamp_utc(raw_ts: Any) -> Optional[datetime]:
+    """Parses a workflow log timestamp string (ISO Z or '%Y-%m-%d %H:%M:%S') into UTC-aware datetime."""
+    if isinstance(raw_ts, datetime):
+        return _ensure_utc_datetime(raw_ts)
+    if not isinstance(raw_ts, str):
+        return None
+    text = raw_ts.strip()
+    if not text:
+        return None
+    normalized = f"{text[:-1]}+00:00" if text.endswith("Z") else text
+    try:
+        return _ensure_utc_datetime(datetime.fromisoformat(normalized))
+    except ValueError:
+        pass
+    for fmt in ("%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S"):
+        try:
+            return datetime.strptime(text, fmt).replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+    return None
+
+
+def extract_latest_transfer_at(workflow_logs: Any) -> Optional[datetime]:
+    """Scans workflow_logs (JSON string or list[dict]) in reverse for the latest transfer UTC timestamp."""
+    if workflow_logs is None:
+        return None
+    parsed: Any = workflow_logs
+    if isinstance(workflow_logs, str):
+        cleaned = workflow_logs.strip()
+        if not cleaned:
+            return None
+        try:
+            parsed = json.loads(cleaned)
+        except (TypeError, ValueError):
+            return None
+    if not isinstance(parsed, list):
+        return None
+
+    for entry in reversed(parsed):
+        if not isinstance(entry, dict):
+            continue
+        if str(entry.get("action") or "").strip().lower() != "transfer":
+            continue
+        dt = _parse_workflow_timestamp_utc(entry.get("timestamp_utc"))
+        if dt is not None:
+            return dt
+        dt = _parse_workflow_timestamp_utc(entry.get("timestamp"))
+        if dt is not None:
+            return dt
+    return None
+
+
 def compute_ticket_sla_fields(
     priority: Optional[str],
     status: Optional[str],
     created_at: Optional[datetime],
     started_at: Optional[datetime] = None,
     now_utc: Optional[datetime] = None,
+    sla_anchor_at: Optional[datetime] = None,
 ) -> Dict[str, Any]:
     """Computes standardized UTC Z SLA deadlines, active stage, total seconds, and overdue flag."""
     now_dt = _ensure_utc_datetime(now_utc) if now_utc is not None else datetime.now(timezone.utc)
     created_dt = _ensure_utc_datetime(created_at) if created_at is not None else now_dt
     started_dt = _ensure_utc_datetime(started_at) if started_at is not None else None
+    anchor_dt = _ensure_utc_datetime(sla_anchor_at) if sla_anchor_at is not None else None
+    base_dt = max(created_dt, anchor_dt) if anchor_dt is not None else created_dt
 
     durations = get_ticket_sla_durations(priority)
     response_seconds = durations["response"]
     resolve_seconds = durations["resolve"]
 
-    response_deadline_dt = created_dt + timedelta(seconds=response_seconds)
-    resolve_base_dt = started_dt if started_dt is not None else created_dt
+    response_deadline_dt = base_dt + timedelta(seconds=response_seconds)
+    resolve_base_dt = started_dt if started_dt is not None else base_dt
     resolve_deadline_dt = resolve_base_dt + timedelta(seconds=resolve_seconds)
 
     status_upper = str(status or "OPEN").strip().upper() or "OPEN"

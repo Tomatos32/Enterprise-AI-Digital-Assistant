@@ -1,7 +1,7 @@
 # Enterprise AI Digital Assistant - 前端现代化与 ChatGPT/Gemini 范式重构全景背书白皮书
 
 > **项目名称**：企业级 AI 数字员工平台 - 现代化终端体验重塑与 Copilot 架构升级  
-> **当前运行模式**：**PRODUCTION HARDENING MODE (Sprint F-01~F-09、R-01~R-07、P-01~P-03、Issue-0079~0085 全量闭环；Sprint U-03 / Issue-0086~0087 闭环)**  
+> **当前运行模式**：**PRODUCTION HARDENING MODE (Sprint F-01~F-09、R-01~R-07、P-01~P-03、Issue-0079~0085 全量闭环；Sprint U-03 / Issue-0086~0088 闭环)**  
 > **设计范式标准**：**ChatGPT / Gemini 极简沉浸式 Web 范式 + UI/UX Pro Max 企业级生产力标准**  
 > **基准规范**：[Summary.md](file:///g:/LLM_Learning/product/Summary.md) · [docs/PROJECT_PROGRESS.md](file:///g:/LLM_Learning/product/docs/PROJECT_PROGRESS.md) · [docs/SPEC.MD](file:///g:/LLM_Learning/product/docs/SPEC.MD) · [AGENTS.md](file:///g:/LLM_Learning/product/AGENTS.md) · `ui-ux-pro-max`  
 > **系统最后更新**：2026-12-15  
@@ -25,6 +25,7 @@
 [PHASE 11: 工单SLA倒计时与通知]   ████████████████████████████████ 100% (Sprint U-02: Issue-0085 全部闭环)
 [PHASE 12: 工单去黑话与主体纠偏]   ████████████████████████████████ 100% (Sprint U-03: Issue-0086 闭环)
 [PHASE 13: WebGL流体登录与注册]   ████████████████████████████████ 100% (Sprint U-03: Issue-0087 闭环)
+[PHASE 14: 工单转移流转闭环]     ████████████████████████████████ 100% (Sprint U-03: Issue-0088 闭环)
 ====================================================================================================
 ```
 
@@ -730,7 +731,12 @@ npx shadcn@latest add @vue-bits/PromptBar @vue-bits/ThoughtLine @vue-bits/CallCh
 
 ---
 
-### 三、当前运行验证与健康度状态 (2026-12-15 实测基线 · Sprint U-03 / Issue-0086~0087 闭环，Sprint U-01~U-02 全量完成)
+### 三、当前运行验证与健康度状态 (2026-12-15 实测基线 · Sprint U-03 / Issue-0086~0088 闭环，Sprint U-01~U-02 全量完成)
+
+- **Issue-0088 工单转移流转闭环（跨类型/跨部门无缝转单）交付清单 (`3` 个前端核心文件 + `3` 个后端/测试文件)**:
+  - `frontend/src/api/tickets.js` (新增 `resolveAuthHeaders`、`executeTicketAction(ticketId, payload, options)` 与 `transferTicket(ticketId, payload, options)`，清晰透传 `action: 'transfer'`、`target_ticket_type`、`target_department`、`target_priority` 与 `comment`，统一 `401`/`400`/`403`/`404` 语义解析)
+  - `frontend/src/stores/ticketStore.js` (接入 `executeTicketAction`/`transferTicket` 并导出 `transferTicket` store action；新增 `extractTransferMeta`、`buildTransferDedupKey` 与 `applyTicketMutation` 引入 `mutationSeq` 竞态锁与操作者自触发去重；升级 `buildSnapshotEntry` 与 `pollTicketUpdates` 追踪 `department`、`ticket_type`、`transfer_count` 与 `latest_transfer_ts`，精准识别跨部门转入与 `OPEN -> OPEN` 等同状态转单以触发未读角标与 `SwipeToast`，全程零 `SLA`/黑话)
+  - `frontend/src/views/TicketCenterView.vue` (Pure JS Vue 3.4 `<script setup>`：在 `ACTION_META`、`getActionIcon` (`ArrowRightLeft`) 与操作栏接入「转移工单」入口，仅当 `allowed_actions.includes('transfer')` 展示；新增 `<teleport to="body">` 转单弹窗，支持目标类型/部门智能联动与手动跨部门调整、可选优先级、必填原因、自然语言流转预览、无实质变更拦截，提交后实时刷新卡片/统计/`<Stepper>`/`<Counter>`/`<CometDial>`/时间线路由胶囊 `getTransferRouteMeta` 及跨部门离队提示；双主题语义 Token 对齐、零系统 Emoji)
 
 - **Issue-0087 WebGL 流体登录/注册一体化页面与 RBAC 安全注册交付清单 (`7` 个前端核心文件 + `3` 个后端/测试文件)**:
   - `frontend/package.json` & `frontend/package-lock.json` & `frontend/index.html` (安装 `ogl@^1.0.11` 轻量化 WebGL 渲染库，并在 `<head>` 非阻塞加载 `Poppins:wght@300;400;500;600;700` 与本地系统字体回退)
@@ -757,19 +763,19 @@ npx shadcn@latest add @vue-bits/PromptBar @vue-bits/ThoughtLine @vue-bits/CallCh
   - `frontend/src/components/chat/TicketDraftCard.vue` (对话内生成式 UI 确认卡片：单草稿行内编辑 + `<teleport>` 响应式核对弹窗，复合拆单接入 `@vue-bits/Stepper` 逐张核对/编辑/单条移除/批量提交；修改任意字段或移除条目包括删至 1 条均精确走 `action: "edit"`；校验非空/200 字上限与内联报错；提交后收敛为只读回执并隐藏 `draft_id`/`thread_ws_*` 等内部标识与冗长 SLA 明细，提供“查看工单进度”按钮直达 `/tickets`；100% 载荷驱动、零系统 Emoji)
   - `frontend/src/composables/useChatStream.js` & `frontend/src/stores/chatStore.js` (`nodeNaturalMapping.ticket_confirm` 自然语言进度映射、`ticket_draft_confirm` 终态解锁 `isStreaming=false` 并绑定载荷、`ticket_created` 跨会话隔离与按 `ticket_id` 幂等合并去重 + 单次 `ticketStore.fetchStats('auto')` 角标刷新、`submitTicketConfirmAction` 以及 `sessionTicketDrafts` 会话切换/历史消息恢复)
   - `frontend/src/components/chat/MessageItem.vue` & `frontend/src/components/ChatContainer.vue` (渲染 `<TicketDraftCard>`、透传 `ticketConfirmAction` 与 loading/error 状态、待确认空正文引导语及会话切换前 `syncSessionRuntimeMessages` 快照同步)
-- **单元测试与静态检查基线 (`Issue-0087` 实测)**:
-  - 定向 `pytest` (`backend/tests/unit/test_auth_role_isolation.py`) -> `11 passed, 0 failed` (`1 warning in 8.02s`, `EXIT=0`)；全仓 `backend/.venv/Scripts/python.exe -m pytest backend/tests/ -q --tb=line --no-header` -> `608 passed, 0 failed` (`25 warnings in 360.15s`, `EXIT=0`，`+3` 新增用例，零回归)
-  - 代码静态质量：`backend/.venv/Scripts/python.exe -m ruff check backend/ benchmark/` -> `0` errors (`All checks passed!`)；`mypy` 修改的 3 个 `.py` 文件（`auth.py`, `rbac.py`, `test_auth_role_isolation.py`）`0` errors，全仓维持 `45 errors in 9 files` 既有基线（`0` 新增错误）；Reviewer 11 维审查 `95/100 APPROVED`（`0` Critical、`1` Warning、`3` Info）
-- **前端生产构建、SFC 编译与去术语门禁 (`Issue-0087` 实测)**:
-  - `frontend/` `npm run build` (`vite build`) -> `8,005` modules transformed，`0` errors（`built in 10.17s`；`dist/assets/LoginView-4v-bYMGG.js 74.50 kB`；`dist/assets/index-ASM0QViM.js 541.14 kB`）
+- **单元测试与静态检查基线 (`Issue-0088` 实测)**:
+  - 定向 `pytest` (`backend/tests/unit/test_ticket_closed_loop.py`) -> `46 passed, 0 failed` (`2 warnings in 25.24s`, `EXIT=0`)；全仓 `backend/.venv/Scripts/python.exe -m pytest backend/tests/ -q --tb=line --no-header` -> `612 passed, 0 failed` (`24 warnings in 270.61s`, `EXIT=0`，`+4` 新增用例，零回归)
+  - 代码静态质量：`backend/.venv/Scripts/python.exe -m ruff check backend/ benchmark/` -> `0` errors (`All checks passed!`)；`mypy` 修改的 3 个 `.py` 文件（`departments.py`, `tickets.py`, `test_ticket_closed_loop.py`）`0` errors，全仓维持 `45 errors in 9 files` 既有基线（`0` 新增错误）；Reviewer 11 维审查 `100/100 APPROVED`（`0` Critical、`0` Warning、`1` Info）
+- **前端生产构建、SFC 编译与去术语门禁 (`Issue-0088` 实测)**:
+  - `frontend/` `npm run build` (`vite build`) -> `8,005` modules transformed，`0` errors（`built in 8.94s`；`dist/assets/index-BpW9cPLv.js 546.16 kB`；`dist/assets/TicketCenterView-D8wq-vZZ.js 78.76 kB`）
   - `scripts/verify_frontend_dejargon.py` -> 扫描 `63` 个前端源文件：`0` Developer Jargon violations、`0` Prohibited Emojis
-  - `@vue/compiler-sfc` 纯 JS Vue 3.4 编译检查：`DarkVeil.vue`、`DecryptedText.vue`、`LoginView.vue` 均通过（`0` TS、`0` Vue 3.5 API、`0` forbidden tokens）
+  - `@vue/compiler-sfc` 纯 JS Vue 3.4 编译检查：`TicketCenterView.vue` 通过（`SFC_OK lang=js bindings=129`，`0` TS、`0` Vue 3.5 API）
   - `Issue-0080` 跨代码页启停体系与 `Issue-0079` `vite.config.js` 代理同步、`frontend/Dockerfile` / `frontend/nginx.conf` 保持全量通过，零回归
-- **契约与向量库**：`docs/generated/openapi-spec.json` 已更新至 `45` 条 API 路径（新增 `POST /api/v1/auth/register`，`IN_SYNC=True`，SHA-256 前缀 `6660e337811cd153`）；`get_qdrant_info()` 实测：`status=healthy`（本地存储文件夹存在并发进程锁时探针按设计降级为 `in_memory`），`collection_name=enterprise_knowledge`, `vector_size=1024`, `embedding_engine=siliconflow:BAAI/bge-m3:1024`（`Issue-0087` 零 KB/RAG 变更）
+- **契约与向量库**：`docs/generated/openapi-spec.json` 已更新至 `45` 条 API 路径（`118,777` bytes，`TicketActionPayload` 新增可选 `target_ticket_type`/`target_department`/`target_priority` 且 `POST /api/v1/tickets/{ticket_id}/action` 支持 `action="transfer"`，`IN_SYNC=True`，SHA-256 前缀 `40409BA0097A8DAD`）；`get_qdrant_info()` 实测：`status="healthy"`, `client_mode="local_storage"`, `storage_location="backend/data/qdrant_storage"`, `collection_name="enterprise_knowledge"`, `points_count=82`, `vector_size=1024`, `embedding_engine="siliconflow:BAAI/bge-m3:1024"`, `chunking_version="parent_child_v1"`, `dimension_aligned=True`（`Issue-0088` 零 KB/RAG 变更）
 - **健康探针**：`TestClient(app)` 3x `GET /api/v1/health` 返回 `[200, 200, 200]`
-- **当前工程态**：`PRODUCTION HARDENING & UX DEEPENING MODE`（`Sprint R-06 ~ R-07`、`Sprint P-01 ~ P-03`、`Issue-0079 ~ Issue-0080`、`Sprint U-01 ~ U-02 / Issue-0081 ~ Issue-0085` 全量闭环；`Sprint U-03 / Issue-0086~0087` 已闭环）
+- **当前工程态**：`PRODUCTION HARDENING & UX DEEPENING MODE`（`Sprint R-06 ~ R-07`、`Sprint P-01 ~ P-03`、`Issue-0079 ~ Issue-0080`、`Sprint U-01 ~ U-02 / Issue-0081 ~ Issue-0085` 全量闭环；`Sprint U-03 / Issue-0086~0088` 已闭环）
 
 ---
-*全景背书白皮书已于 2026-12-15 升级对齐，全面完成 Sprint U-03 / Issue-0087 实测基线归档。*
+*全景背书白皮书已于 2026-12-15 升级对齐，全面完成 Sprint U-03 / Issue-0088 实测基线归档。*
 
 
