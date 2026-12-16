@@ -39,6 +39,7 @@
         <ThoughtBadge
           :status="thoughtStatus"
           :title="thoughtTitle"
+          :phase-title="activeThoughtPhaseTitle"
           :sources="message.sources || []"
           :thought-text="message.thought || ''"
           :duration-seconds="message.durationSeconds"
@@ -272,6 +273,7 @@ const showThoughtBadge = computed(() => {
     props.message.isThinking ||
     (props.message.isStreaming && !props.message.content) ||
     !!props.message.thought ||
+    (props.message.nodeSteps && props.message.nodeSteps.length > 0) ||
     (props.message.sources && props.message.sources.length > 0) ||
     (props.message.toolLogs && props.message.toolLogs.length > 0)
   );
@@ -284,9 +286,25 @@ const thoughtStatus = computed(() => {
   return 'completed';
 });
 
+const activeThoughtPhaseTitle = computed(() => {
+  const rawTitle =
+    typeof props.message.thoughtTitle === 'string' ? props.message.thoughtTitle.trim() : '';
+  if (rawTitle) return rawTitle;
+  const steps = props.message.nodeSteps;
+  if (Array.isArray(steps) && steps.length > 0) {
+    const latest = steps[steps.length - 1];
+    const latestText =
+      typeof latest === 'string'
+        ? latest.trim()
+        : String(latest?.title || latest?.detail || '').trim();
+    if (latestText) return latestText;
+  }
+  return '正在思考';
+});
+
 const thoughtTitle = computed(() => {
   if (thoughtStatus.value === 'thinking') {
-    return '正在分析与检索...';
+    return activeThoughtPhaseTitle.value;
   }
   const count = (props.message.sources || []).length;
   return count > 0 ? `参考了 ${count} 篇制度` : '';

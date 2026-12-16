@@ -1,134 +1,191 @@
-﻿<script setup lang="ts">
-import { ArrowDown01Icon, Tick02Icon } from '@hugeicons/core-free-icons';
-import { HugeiconsIcon, type IconArray } from '@hugeicons/vue';
-import { animate, useReducedMotion, type AnimationPlaybackControls } from 'motion-v';
-import {
-  computed,
-  defineComponent,
-  h,
-  onMounted,
-  ref,
-  useSlots,
-  watch,
-  type CSSProperties,
-  type FunctionalComponent,
-  type VNodeChild
-} from 'vue';
+﻿<script setup>
+import { computed, defineComponent, h, onMounted, onUnmounted, ref, useSlots, watch } from 'vue';
+import { Check, ChevronDown, Sparkles } from 'lucide-vue-next';
 
-export type ThoughtLineGlyph = 'sparkle' | 'dot' | 'none';
+const fmt = (ds) =>
+  ds < 600
+    ? `${(ds / 10).toFixed(1)}s`
+    : `${Math.floor(ds / 600)}m ${((ds % 600) / 10).toFixed(1)}s`;
 
-interface ThoughtLineProps {
-  label?: string;
-  doneLabel?: string;
-  renderLabel?: (text: string, working: boolean) => VNodeChild;
-  glyph?: ThoughtLineGlyph;
-  steps?: string[];
-  preview?: string;
-  collapsible?: boolean;
-  collapseOnSettle?: boolean;
-  color?: string;
-  glyphColor?: string;
-  fontSize?: number;
-  breathPeriod?: number;
-  breathDepth?: number;
-  shimmer?: boolean;
-  shimmerDuration?: number;
-  settleDuration?: number;
-  settleBlur?: number;
-  working?: boolean;
-  settleAfter?: number;
-  elapsed?: number;
-  showTimer?: boolean;
-  className?: string;
-}
-
-const EASE_OUT: [number, number, number, number] = [0.23, 1, 0.32, 1];
-const EASE_IN_OUT: [number, number, number, number] = [0.77, 0, 0.175, 1];
-const GLYPH_DONE = 0.55;
-
-const fmt = (ds: number) =>
-  ds < 600 ? `${(ds / 10).toFixed(1)}s` : `${Math.floor(ds / 600)}m ${((ds % 600) / 10).toFixed(1)}s`;
-const spoken = (ds: number) =>
+const spoken = (ds) =>
   ds < 600
     ? `${(ds / 10).toFixed(1)} 秒`
     : `${Math.floor(ds / 600)} 分 ${((ds % 600) / 10).toFixed(1)} 秒`;
 
-const props = withDefaults(defineProps<ThoughtLineProps>(), {
-  label: '正在深度思考推理中...',
-  doneLabel: '已完成深度思考',
-  preview: '',
-  renderLabel: undefined,
-  glyph: 'dot',
-  steps: () => [],
-  collapsible: true,
-  collapseOnSettle: true,
-  color: 'currentColor',
-  glyphColor: '',
-  fontSize: 13,
-  breathPeriod: 1.6,
-  breathDepth: 0.45,
-  shimmer: true,
-  shimmerDuration: 1.8,
-  settleDuration: 350,
-  settleBlur: 2,
-  working: true,
-  settleAfter: 0,
-  elapsed: undefined,
-  showTimer: true,
-  className: ''
+const props = defineProps({
+  label: { type: String, default: '正在思考' },
+  doneLabel: { type: String, default: '思考完成' },
+  renderLabel: { type: Function, default: undefined },
+  glyph: {
+    type: String,
+    default: 'dot',
+    validator: (v) => ['sparkle', 'dot', 'none'].includes(v),
+  },
+  steps: { type: Array, default: () => [] },
+  preview: { type: String, default: '' },
+  collapsible: { type: Boolean, default: true },
+  collapseOnSettle: { type: Boolean, default: true },
+  color: { type: String, default: '' },
+  glyphColor: { type: String, default: '' },
+  fontSize: { type: Number, default: 13 },
+  breathPeriod: { type: Number, default: 1.6 },
+  breathDepth: { type: Number, default: 0.45 },
+  shimmer: { type: Boolean, default: true },
+  shimmerDuration: { type: Number, default: 1.8 },
+  settleDuration: { type: Number, default: 350 },
+  settleBlur: { type: Number, default: 2 },
+  working: { type: Boolean, default: true },
+  settleAfter: { type: Number, default: 0 },
+  elapsed: { type: Number, default: undefined },
+  showTimer: { type: Boolean, default: true },
+  className: { type: String, default: '' },
 });
 
-const emit = defineEmits<{ settle: [seconds: number] }>();
+const emit = defineEmits(['settle']);
 
-// 'button' would resolve to the globally registered PrimeVue Button, so the tag is created by hand
+// 'button' would resolve to any globally registered Button component, so create the element tag manually
 const HeadTag = defineComponent({
-  props: { tag: { type: String, required: true } },
-  setup(p, { attrs, slots }) {
-    return () => h(p.tag, attrs, slots.default?.());
-  }
+  name: 'ThoughtLineHeadTag',
+  props: {
+    tag: { type: String, required: true },
+  },
+  setup(p, { attrs, slots: headSlots }) {
+    return () => h(p.tag, attrs, headSlots.default ? headSlots.default() : undefined);
+  },
 });
-const Rendered: FunctionalComponent<{
-  fn: NonNullable<ThoughtLineProps['renderLabel']>;
-  text: string;
-  working: boolean;
-}> = p => p.fn(p.text, p.working) as VNodeChild as never;
+
+const Rendered = defineComponent({
+  name: 'ThoughtLineRendered',
+  props: {
+    fn: { type: Function, required: true },
+    text: { type: String, required: true },
+    working: { type: Boolean, required: true },
+  },
+  setup(p) {
+    return () => p.fn(p.text, p.working);
+  },
+});
 
 const slots = useSlots();
-const reduce = useReducedMotion();
+const reduce = ref(false);
 const autoSettled = ref(false);
 const open = ref(true);
+const mounted = ref(false);
+const hasLocallyTimed = ref(false);
+
+const stackRef = ref(null);
+const workRef = ref(null);
+const doneRef = ref(null);
+const timerRef = ref(null);
+
+let ds = 0;
+let timerIntervalId = null;
+let motionQuery = null;
+let widthObserver = null;
+let widthSyncedOnce = false;
+let hasWorked = props.working;
+
 const isWorking = computed(() => props.working && !autoSettled.value);
-const doneText = computed(() => props.doneLabel || (props.showTimer ? '已深度思考' : '思考已完成'));
-const hasTrace = computed(() => (props.steps && props.steps.length > 0) || !!props.preview || !!slots.default);
+const doneText = computed(() => props.doneLabel || '思考完成');
+const hasTrace = computed(
+  () =>
+    (Array.isArray(props.steps) && props.steps.length > 0) ||
+    Boolean(props.preview) ||
+    Boolean(slots.default)
+);
 const depth = computed(() => (reduce.value ? Math.min(props.breathDepth, 0.2) : props.breathDepth));
 const period = computed(() => (reduce.value ? props.breathPeriod * 1.5 : props.breathPeriod));
-const trough = computed(() => 1 - depth.value);
+const trough = computed(() => Math.max(0.25, 1 - depth.value));
 const sheen = computed(() => props.shimmer && !reduce.value);
 const toggle = computed(() => hasTrace.value && props.collapsible);
-const hasGlyph = computed(() => props.glyph !== 'none' || !!slots.glyph);
+const hasGlyph = computed(() => props.glyph !== 'none' || Boolean(slots.glyph));
+const hasExternalElapsed = computed(
+  () => props.elapsed != null && Number.isFinite(Number(props.elapsed))
+);
+const displayTimer = computed(
+  () => props.showTimer && (isWorking.value || hasExternalElapsed.value || hasLocallyTimed.value)
+);
 
-// post watchers need the refs, so they wait for this flag instead of running immediately
-const mounted = ref(false);
-onMounted(() => (mounted.value = true));
-const glyphRef = ref<HTMLSpanElement | null>(null);
-const breathRef = ref<HTMLSpanElement | null>(null);
-const timerRef = ref<HTMLSpanElement | null>(null);
-const stackRef = ref<HTMLSpanElement | null>(null);
-const workRef = ref<HTMLSpanElement | null>(null);
-const doneRef = ref<HTMLSpanElement | null>(null);
-let ds = 0;
-let prevWorking = isWorking.value;
-const announce = ref(props.label);
+const stopTimerLoop = () => {
+  if (timerIntervalId !== null) {
+    clearInterval(timerIntervalId);
+    timerIntervalId = null;
+  }
+};
 
-const chevronIcon = ArrowDown01Icon as unknown as IconArray;
-const tickIcon = Tick02Icon as unknown as IconArray;
+const paint = (next) => {
+  ds = Math.max(0, next);
+  if (timerRef.value) {
+    timerRef.value.textContent = fmt(ds);
+  }
+};
+
+const syncStackWidth = (animateWidth) => {
+  const stack = stackRef.value;
+  const active = isWorking.value ? workRef.value : doneRef.value;
+  if (!stack || !active) return;
+
+  const measured = Math.ceil(active.getBoundingClientRect().width || active.offsetWidth || 0);
+  if (measured <= 0) return;
+
+  const shouldAnimate = Boolean(animateWidth && widthSyncedOnce && !reduce.value);
+  if (!shouldAnimate) {
+    stack.style.transition = 'none';
+    stack.style.width = `${measured}px`;
+    void stack.offsetWidth;
+    stack.style.transition = '';
+  } else {
+    stack.style.transition = '';
+    stack.style.width = `${measured}px`;
+  }
+  widthSyncedOnce = true;
+};
+
+const updateMotionPreference = (e) => {
+  reduce.value = Boolean(e ? e.matches : motionQuery && motionQuery.matches);
+};
+
+onMounted(() => {
+  mounted.value = true;
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+    updateMotionPreference(motionQuery);
+    if (typeof motionQuery.addEventListener === 'function') {
+      motionQuery.addEventListener('change', updateMotionPreference);
+    } else if (typeof motionQuery.addListener === 'function') {
+      motionQuery.addListener(updateMotionPreference);
+    }
+  }
+  if (typeof ResizeObserver === 'function') {
+    widthObserver = new ResizeObserver(() => syncStackWidth(true));
+    if (workRef.value) widthObserver.observe(workRef.value);
+    if (doneRef.value) widthObserver.observe(doneRef.value);
+  }
+});
+
+onUnmounted(() => {
+  stopTimerLoop();
+  if (widthObserver) {
+    widthObserver.disconnect();
+    widthObserver = null;
+  }
+  if (motionQuery) {
+    if (typeof motionQuery.removeEventListener === 'function') {
+      motionQuery.removeEventListener('change', updateMotionPreference);
+    } else if (typeof motionQuery.removeListener === 'function') {
+      motionQuery.removeListener(updateMotionPreference);
+    }
+    motionQuery = null;
+  }
+});
 
 watch(
   () => props.working,
-  on => {
+  (on) => {
     if (on) autoSettled.value = false;
   }
 );
+
 watch(
   [isWorking, () => props.collapseOnSettle],
   () => {
@@ -139,119 +196,80 @@ watch(
 );
 
 watch(
-  [mounted, isWorking, period, depth, trough, () => props.settleDuration, () => props.glyph, sheen, hasGlyph],
+  [mounted, isWorking, displayTimer, () => props.elapsed, () => props.settleAfter],
   (_v, _o, onCleanup) => {
-    const glyphEl = glyphRef.value;
-    const breathEl = breathRef.value;
-    if (!breathEl) return;
-    const s = props.settleDuration / 1000;
-    const tr = trough.value;
-    const loop = (el: HTMLElement, delay: number) =>
-      animate(el, { opacity: [tr, 1, tr] }, { duration: period.value, ease: EASE_IN_OUT, repeat: Infinity, delay });
-    let cancelled = false;
-    const running: AnimationPlaybackControls[] = [];
-    if (isWorking.value) {
-      if (depth.value > 0) {
-        if (sheen.value) running.push(animate(breathEl, { opacity: 1 }, { duration: 0.2, ease: EASE_OUT }));
-        if (glyphEl) {
-          const lead = animate(glyphEl, { opacity: tr }, { duration: 0.2, ease: EASE_OUT });
-          running.push(lead);
-          lead.then(() => {
-            if (cancelled) return;
-            running.push(loop(glyphEl, 0));
-            if (!sheen.value) running.push(loop(breathEl, 0.14));
-          });
-        } else if (!sheen.value) {
-          running.push(loop(breathEl, 0.14));
-        }
-      } else {
-        if (glyphEl) running.push(animate(glyphEl, { opacity: 1 }, { duration: 0.2, ease: EASE_OUT }));
-        running.push(animate(breathEl, { opacity: 1 }, { duration: 0.2, ease: EASE_OUT }));
-      }
-    } else {
-      if (glyphEl) running.push(animate(glyphEl, { opacity: GLYPH_DONE }, { duration: s, ease: EASE_OUT }));
-      running.push(animate(breathEl, { opacity: 1 }, { duration: s, ease: EASE_OUT }));
-    }
-    onCleanup(() => {
-      cancelled = true;
-      running.forEach(a => a.stop());
-    });
-  },
-  { flush: 'post' }
-);
+    stopTimerLoop();
+    if (!mounted.value) return;
 
-// the clock is written by hand so ten ticks a second never render the component
-const paint = (next: number) => {
-  ds = next;
-  if (timerRef.value) timerRef.value.textContent = fmt(next);
-};
-watch(
-  [mounted, isWorking, () => props.elapsed, () => props.settleAfter, () => props.showTimer],
-  (_v, _o, onCleanup) => {
-    if (props.elapsed != null) {
-      paint(Math.round(props.elapsed * 10));
+    if (hasExternalElapsed.value) {
+      paint(Math.round(Number(props.elapsed) * 10));
       return;
     }
+
     if (!isWorking.value) {
-      paint(ds);
+      if (hasLocallyTimed.value) {
+        paint(ds);
+      }
       return;
     }
+
+    hasLocallyTimed.value = true;
     const startedAt = performance.now();
     paint(0);
-    const id = setInterval(() => {
+    timerIntervalId = setInterval(() => {
       const now = Math.floor((performance.now() - startedAt) / 100);
       paint(now);
-      if (props.settleAfter > 0 && now >= Math.round(props.settleAfter * 10)) autoSettled.value = true;
-    }, 100);
-    onCleanup(() => clearInterval(id));
-  },
-  { flush: 'post' }
-);
-
-watch(
-  [mounted, isWorking, () => props.label, doneText, () => props.fontSize, () => props.showTimer],
-  (_v, _o, onCleanup) => {
-    const t = timerRef.value;
-    const stack = stackRef.value;
-    if (!t || !stack) return;
-    const place = (glide: boolean) => {
-      const active = isWorking.value ? workRef.value : doneRef.value;
-      if (!active) return;
-      const shift = active.offsetWidth - stack.offsetWidth;
-      if (!glide) t.style.transition = 'none';
-      t.style.transform = `translateX(${shift}px)`;
-      if (!glide) {
-        void t.offsetWidth;
-        t.style.transition = '';
+      if (props.settleAfter > 0 && now >= Math.round(props.settleAfter * 10)) {
+        autoSettled.value = true;
       }
-    };
-    place(prevWorking !== isWorking.value);
-    prevWorking = isWorking.value;
-    const ro = new ResizeObserver(() => place(false));
-    if (workRef.value) ro.observe(workRef.value);
-    if (doneRef.value) ro.observe(doneRef.value);
-    onCleanup(() => ro.disconnect());
+    }, 100);
+
+    onCleanup(stopTimerLoop);
   },
   { flush: 'post' }
 );
 
 watch(
-  [mounted, isWorking],
-  ([, working]) => {
+  [mounted, isWorking, () => props.label, doneText, () => props.fontSize, displayTimer],
+  () => {
+    if (!mounted.value) return;
+    syncStackWidth(widthSyncedOnce);
+  },
+  { flush: 'post' }
+);
+
+const announce = ref(props.label);
+
+watch(
+  [mounted, isWorking, () => props.label, doneText, displayTimer],
+  ([isMounted, working]) => {
     if (working) {
+      hasWorked = true;
       announce.value = props.label;
       return;
     }
-    announce.value = props.showTimer ? `${doneText.value} ${spoken(ds)}` : doneText.value;
-    emit('settle', ds / 10);
+    announce.value = displayTimer.value ? `${doneText.value} ${spoken(ds)}` : doneText.value;
+    if (isMounted && hasWorked) {
+      hasWorked = false;
+      emit('settle', ds / 10);
+    }
   },
   { flush: 'post' }
 );
 
 const headAttrs = computed(() => {
-  const cls =
-    'relative m-0 inline-flex cursor-default items-center gap-[0.3em] border-0 bg-transparent p-0 text-left whitespace-nowrap text-inherit outline-none [font:inherit] data-[toggle]:cursor-pointer data-[toggle]:[-webkit-tap-highlight-color:transparent]';
-  if (!props.collapsible) return { class: cls };
+  const baseCls =
+    'tl-head relative m-0 inline-flex items-center gap-1.5 max-w-full px-2.5 py-1.5 rounded-lg bg-bg-surface border text-text-main text-left whitespace-nowrap outline-none transition-colors duration-150';
+  const stateCls = open.value && hasTrace.value ? 'border-border-card' : 'border-border-subtle';
+  const interactiveCls = toggle.value
+    ? 'cursor-pointer hover:border-border-card focus-visible:border-border-focus'
+    : 'cursor-default';
+  const cls = `${baseCls} ${stateCls} ${interactiveCls}`;
+
+  if (!props.collapsible) {
+    return { class: cls };
+  }
+
   return {
     class: cls,
     type: 'button',
@@ -260,149 +278,382 @@ const headAttrs = computed(() => {
     tabindex: toggle.value ? 0 : -1,
     onClick: () => {
       if (toggle.value) open.value = !open.value;
-    }
+    },
   };
 });
 
-const rootStyle = computed(
-  () =>
-    ({
-      '--tl-font': `${props.fontSize}px`,
-      '--tl-color': props.color,
-      '--tl-glyph': props.glyphColor || props.color,
-      '--tl-settle': `${props.settleDuration}ms`,
-      '--tl-blur': `${props.settleBlur}px`,
-      '--tl-shimmer': `${props.shimmerDuration}s`
-    }) as CSSProperties
-);
+const rootStyle = computed(() => ({
+  '--tl-font': `${props.fontSize}px`,
+  '--tl-color': props.color || 'var(--text-main)',
+  '--tl-glyph': props.glyphColor || props.color || 'var(--text-main)',
+  '--tl-settle': `${props.settleDuration}ms`,
+  '--tl-blur': `${props.settleBlur}px`,
+  '--tl-shimmer': `${props.shimmerDuration}s`,
+  '--tl-done': '0.85',
+  '--tl-timer': '0.78',
+  '--tl-period': `${period.value}s`,
+  '--tl-trough': `${trough.value}`,
+}));
 </script>
 
 <template>
   <div
-    class="group inline-flex flex-col items-start font-medium leading-[1.2] [color:var(--tl-color)] [font-family:inherit] [font-size:var(--tl-font)]"
+    class="tl-root flex flex-col items-start max-w-full font-medium leading-[1.2]"
     :class="className"
     :data-working="isWorking ? '' : undefined"
     :data-open="open && hasTrace ? '' : undefined"
+    :data-reduced="reduce ? '' : undefined"
     :style="rootStyle"
   >
     <HeadTag :tag="collapsible ? 'button' : 'div'" v-bind="headAttrs">
       <span
         v-if="hasGlyph"
-        ref="glyphRef"
-        class="[&>svg]:block inline-flex flex-none mr-[0.2em] w-[1.1em] [&>svg]:w-full h-[1.1em] [&>svg]:h-full [color:var(--tl-glyph)]"
+        class="tl-glyph inline-flex items-center justify-center shrink-0 w-[1.1em] h-[1.1em]"
+        :data-working="isWorking ? '' : undefined"
         aria-hidden="true"
       >
         <slot name="glyph">
-          <span class="bg-current m-auto rounded-full w-[0.45em] h-[0.45em]" />
+          <Sparkles v-if="glyph === 'sparkle'" class="w-full h-full" :stroke-width="2" />
+          <span
+            v-else-if="glyph === 'dot'"
+            class="tl-dot block rounded-full w-[0.45em] h-[0.45em] bg-current"
+            :data-working="isWorking ? '' : undefined"
+          />
         </slot>
       </span>
-      <span ref="stackRef" class="inline-grid" aria-hidden="true">
+
+      <span ref="stackRef" class="tl-stack inline-grid items-center" aria-hidden="true">
         <span
           ref="workRef"
-          class="opacity-0 data-[active]:opacity-100 w-max [grid-area:1/1] [filter:blur(var(--tl-blur))] [transition:opacity_var(--tl-settle)_cubic-bezier(0.23,1,0.32,1),filter_var(--tl-settle)_cubic-bezier(0.23,1,0.32,1)] data-[active]:[filter:blur(0)] motion-reduce:[filter:none]! motion-reduce:[transition:opacity_var(--tl-settle)_ease]"
+          class="tl-state-label tl-state-label--work max-w-[calc(100vw-11rem)] sm:max-w-[380px] truncate"
           :data-active="isWorking ? '' : undefined"
         >
           <span
-            ref="breathRef"
-            class="inline-block group-data-[working]:data-[shimmer]:bg-clip-text group-data-[working]:data-[shimmer]:[-webkit-text-fill-color:transparent] group-data-[working]:data-[shimmer]:text-transparent group-data-[working]:data-[shimmer]:[background-image:linear-gradient(100deg,color-mix(in_srgb,var(--tl-color)_50%,transparent)_30%,var(--tl-color)_50%,color-mix(in_srgb,var(--tl-color)_50%,transparent)_70%)] group-data-[working]:data-[shimmer]:[background-size:250%_100%] group-data-[working]:data-[shimmer]:[background-position:125%_0] group-data-[working]:data-[shimmer]:[animation:thought-line-shimmer_var(--tl-shimmer)_linear_infinite]"
-            :data-shimmer="sheen ? '' : undefined"
+            class="inline-block max-w-full truncate align-bottom"
+            :class="{
+              'tl-label-shimmer': isWorking && sheen,
+              'tl-label-breath': isWorking && !sheen && !reduce && depth > 0,
+            }"
           >
             <Rendered v-if="renderLabel" :fn="renderLabel" :text="label" :working="true" />
             <template v-else>{{ label }}</template>
           </span>
         </span>
+
         <span
           ref="doneRef"
-          class="opacity-0 w-max [grid-area:1/1] [filter:blur(var(--tl-blur))] [transition:opacity_var(--tl-settle)_cubic-bezier(0.23,1,0.32,1),filter_var(--tl-settle)_cubic-bezier(0.23,1,0.32,1)] data-[active]:[opacity:var(--tl-done)] data-[active]:[filter:blur(0)] motion-reduce:[filter:none]! motion-reduce:[transition:opacity_var(--tl-settle)_ease]"
+          class="tl-state-label tl-state-label--done max-w-[calc(100vw-11rem)] sm:max-w-[380px] truncate"
           :data-active="isWorking ? undefined : ''"
         >
           <Rendered v-if="renderLabel" :fn="renderLabel" :text="doneText" :working="false" />
           <template v-else>{{ doneText }}</template>
         </span>
       </span>
-      <span
-        v-if="showTimer"
-        ref="timerRef"
-        class="tabular-nums [opacity:var(--tl-timer)] [transition:opacity_var(--tl-settle)_ease,transform_var(--tl-settle)_cubic-bezier(0.77,0,0.175,1)] data-[done]:[opacity:var(--tl-done)] motion-reduce:[transition:opacity_var(--tl-settle)_ease]"
-        :data-done="isWorking ? undefined : ''"
-        aria-hidden="true"
-      >
-        0.0s
+
+      <span v-if="displayTimer || toggle" class="inline-flex items-center gap-1 shrink-0">
+        <span
+          v-if="displayTimer"
+          ref="timerRef"
+          class="tl-timer tabular-nums text-[0.92em]"
+          :data-done="isWorking ? undefined : ''"
+          aria-hidden="true"
+        >
+          0.0s
+        </span>
+        <ChevronDown
+          v-if="toggle"
+          class="tl-chevron w-3.5 h-3.5 text-text-secondary shrink-0"
+          :data-open="open ? '' : undefined"
+          aria-hidden="true"
+        />
       </span>
-      <span
-        v-if="collapsible"
-        class="inline-flex opacity-0 data-[on]:opacity-55 ml-[0.1em] group-data-[open]:rotate-180 [transition:opacity_200ms_ease,transform_200ms_cubic-bezier(0.23,1,0.32,1)]"
-        :data-on="hasTrace ? '' : undefined"
-        aria-hidden="true"
-      >
-        <HugeiconsIcon :icon="chevronIcon" size="1em" :stroke-width="2.2" />
-      </span>
+
       <span class="sr-only" role="status">{{ announce }}</span>
     </HeadTag>
+
     <div
       v-if="hasTrace"
-      class="grid w-0 min-w-full [grid-template-rows:0fr] [transition:grid-template-rows_var(--tl-settle)_cubic-bezier(0.23,1,0.32,1)] data-[open]:[grid-template-rows:1fr]"
+      class="tl-accordion w-full max-w-xl"
       :data-open="open ? '' : undefined"
       :aria-hidden="!open"
     >
-      <div class="min-h-0 overflow-x-visible overflow-y-clip">
-        <div
-          class="flex flex-col gap-[0.45em] pt-[0.6em] pb-[0.2em] pl-[1.6em] max-w-2xl font-normal text-[0.875em]"
-        >
-          <!-- Structured Step Trace -->
-          <div v-if="steps && steps.length > 0" class="flex flex-col gap-[0.45em]">
-            <div
-              v-for="(text, i) in steps"
-              :key="`${i}-${text}`"
-              class="group/step flex items-center gap-[0.5em] opacity-100 starting:opacity-0 translate-y-0 starting:-translate-y-1 [transition:opacity_200ms_cubic-bezier(0.23,1,0.32,1),transform_200ms_cubic-bezier(0.23,1,0.32,1)] motion-reduce:[transform:none]! motion-reduce:[transition:opacity_200ms_ease]"
-              :data-done="!isWorking || i < steps.length - 1 ? '' : undefined"
-            >
-              <span class="inline-grid flex-none place-items-center opacity-55 w-[1em] h-[1em]" aria-hidden="true">
-                <HugeiconsIcon
-                  v-if="!isWorking || i < steps.length - 1"
-                  :icon="tickIcon"
-                  size="1em"
-                  :stroke-width="2.5"
-                />
-                <i
-                  v-else
-                  class="block bg-current rounded-full w-[0.4em] h-[0.4em] [animation:thought-line-pulse_1.6s_cubic-bezier(0.77,0,0.175,1)_infinite] motion-reduce:[animation-duration:2.4s]"
-                />
-              </span>
-              <span class="group-data-[done]/step:opacity-55 [transition:opacity_var(--tl-settle)_ease]">
-                {{ text }}
-              </span>
-            </div>
-          </div>
-
-          <!-- Raw Reasoning Text (from Ollama/DeepSeek thinking) -->
+      <div class="min-h-0 overflow-hidden">
+        <div class="pt-1.5">
           <div
-            v-if="preview"
-            class="text-[11px] leading-relaxed text-text-secondary font-sans whitespace-pre-wrap pl-3 border-l-2 border-border-strong my-1 max-h-48 overflow-y-auto"
+            class="inline-flex flex-col min-w-[180px] max-w-full p-2.5 rounded-xl bg-bg-surface border border-border-subtle gap-1.5 font-normal text-xs leading-relaxed"
           >
-            {{ preview }}
-          </div>
+            <!-- Structured Step Trace -->
+            <TransitionGroup
+              v-if="steps && steps.length > 0"
+              name="thought-step"
+              tag="div"
+              class="flex flex-col gap-1.5"
+            >
+              <div
+                v-for="(text, i) in steps"
+                :key="`${i}-${text}`"
+                class="flex items-center gap-2"
+              >
+                <span
+                  class="inline-flex items-center justify-center shrink-0 w-3.5 h-3.5"
+                  aria-hidden="true"
+                >
+                  <Check
+                    v-if="!isWorking || i < steps.length - 1"
+                    class="w-3.5 h-3.5 text-text-secondary"
+                    :stroke-width="2.2"
+                  />
+                  <span
+                    v-else
+                    class="tl-dot block rounded-full w-1.5 h-1.5 bg-text-main"
+                    data-working=""
+                  />
+                </span>
+                <span
+                  class="transition-colors duration-200"
+                  :class="
+                    !isWorking || i < steps.length - 1
+                      ? 'text-text-secondary'
+                      : 'text-text-main font-medium'
+                  "
+                >
+                  {{ text }}
+                </span>
+              </div>
+            </TransitionGroup>
 
-          <slot />
+            <!-- Raw Reasoning Text -->
+            <div
+              v-if="preview"
+              class="text-[11px] leading-relaxed text-text-secondary font-sans whitespace-pre-wrap pl-3 border-l-2 border-border-strong my-0.5 max-h-48 overflow-y-auto min-w-[220px]"
+            >
+              {{ preview }}
+            </div>
+
+            <slot />
+          </div>
         </div>
       </div>
     </div>
   </div>
 </template>
 
-<style>
+<style scoped>
+.tl-root {
+  font-family: inherit;
+  font-size: var(--tl-font);
+  color: var(--tl-color);
+}
+
+.tl-head[data-toggle] {
+  -webkit-tap-highlight-color: transparent;
+}
+
+.tl-glyph {
+  color: var(--tl-glyph);
+  opacity: var(--tl-done);
+  transition:
+    opacity var(--tl-settle) var(--ease-out),
+    transform var(--tl-settle) var(--ease-out);
+}
+
+.tl-glyph[data-working] {
+  opacity: 1;
+}
+
+.tl-dot[data-working],
+.tl-glyph[data-working] svg {
+  animation: thought-line-pulse var(--tl-period) var(--ease-in-out) infinite;
+}
+
+.tl-stack {
+  padding-block: 3px;
+  margin-block: -3px;
+  padding-inline: 1px;
+  margin-inline: -1px;
+  overflow: hidden;
+  transition: width var(--tl-settle) var(--ease-out);
+}
+
+.tl-state-label {
+  grid-area: 1 / 1;
+  width: max-content;
+  pointer-events: none;
+  opacity: 0;
+  filter: blur(var(--tl-blur));
+  transition:
+    opacity var(--tl-settle) var(--ease-out),
+    filter var(--tl-settle) var(--ease-out);
+}
+
+.tl-state-label[data-active] {
+  opacity: 1;
+  filter: blur(0);
+}
+
+.tl-state-label--done[data-active] {
+  opacity: var(--tl-done);
+}
+
+.tl-label-shimmer {
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  background-image: linear-gradient(
+    100deg,
+    color-mix(in srgb, var(--tl-color) 70%, transparent) 30%,
+    var(--tl-color) 50%,
+    color-mix(in srgb, var(--tl-color) 70%, transparent) 70%
+  );
+  background-size: 250% 100%;
+  background-position: 125% 0;
+  animation: thought-line-shimmer var(--tl-shimmer) linear infinite;
+}
+
+.tl-label-breath {
+  animation: thought-line-pulse var(--tl-period) var(--ease-in-out) infinite;
+}
+
+.tl-timer {
+  color: var(--tl-color);
+  opacity: var(--tl-timer);
+  transition: opacity var(--tl-settle) var(--ease-out);
+}
+
+.tl-timer[data-done] {
+  opacity: var(--tl-done);
+}
+
+.tl-chevron {
+  transition: transform 200ms var(--ease-out);
+}
+
+.tl-chevron[data-open] {
+  transform: rotate(180deg);
+}
+
+.tl-accordion {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows var(--tl-settle) var(--ease-out),
+    opacity 200ms var(--ease-out);
+}
+
+.tl-accordion[data-open] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.thought-step-enter-active {
+  transition:
+    opacity 220ms var(--ease-out),
+    transform 220ms var(--ease-out);
+}
+
+.thought-step-leave-active {
+  transition:
+    opacity 150ms var(--ease-out),
+    transform 150ms var(--ease-out);
+}
+
+.thought-step-enter-from {
+  opacity: 0;
+  transform: translateY(6px);
+}
+
+.thought-step-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+
 @keyframes thought-line-pulse {
   0%,
   100% {
-    opacity: 0.55;
+    opacity: var(--tl-trough, 0.55);
+    transform: scale(0.92);
   }
   50% {
     opacity: 1;
+    transform: scale(1);
   }
 }
+
 @keyframes thought-line-shimmer {
   to {
     background-position: -125% 0;
+  }
+}
+
+.tl-root[data-reduced] .tl-dot[data-working],
+.tl-root[data-reduced] .tl-glyph[data-working] svg,
+.tl-root[data-reduced] .tl-label-shimmer,
+.tl-root[data-reduced] .tl-label-breath {
+  animation: none;
+}
+
+.tl-root[data-reduced] .tl-label-shimmer {
+  background: none;
+  color: var(--tl-color);
+  -webkit-text-fill-color: currentColor;
+}
+
+.tl-root[data-reduced] .tl-state-label {
+  filter: none;
+  transition: opacity 150ms var(--ease-out);
+}
+
+.tl-root[data-reduced] .tl-stack,
+.tl-root[data-reduced] .tl-chevron,
+.tl-root[data-reduced] .tl-accordion {
+  transition-duration: 0.01ms;
+}
+
+.tl-root[data-reduced] .thought-step-enter-active,
+.tl-root[data-reduced] .thought-step-leave-active {
+  transition: opacity 120ms var(--ease-out);
+}
+
+.tl-root[data-reduced] .thought-step-enter-from,
+.tl-root[data-reduced] .thought-step-leave-to {
+  transform: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tl-dot[data-working],
+  .tl-glyph[data-working] svg,
+  .tl-label-shimmer,
+  .tl-label-breath {
+    animation: none;
+  }
+
+  .tl-label-shimmer {
+    background: none;
+    color: var(--tl-color);
+    -webkit-text-fill-color: currentColor;
+  }
+
+  .tl-state-label {
+    filter: none;
+    transition: opacity 150ms var(--ease-out);
+  }
+
+  .tl-stack,
+  .tl-chevron,
+  .tl-accordion {
+    transition-duration: 0.01ms;
+  }
+
+  .thought-step-enter-active,
+  .thought-step-leave-active {
+    transition: opacity 120ms var(--ease-out);
+  }
+
+  .thought-step-enter-from,
+  .thought-step-leave-to {
+    transform: none;
   }
 }
 </style>

@@ -1,7 +1,7 @@
 # Enterprise AI Digital Assistant - 前端现代化与 ChatGPT/Gemini 范式重构全景背书白皮书
 
 > **项目名称**：企业级 AI 数字员工平台 - 现代化终端体验重塑与 Copilot 架构升级  
-> **当前运行模式**：**PRODUCTION HARDENING MODE (Sprint F-01~F-09、R-01~R-07、P-01~P-03、Issue-0079~0085 全量闭环；Sprint U-03 / Issue-0086~0089 闭环)**  
+> **当前运行模式**：**PRODUCTION HARDENING MODE (Sprint F-01~F-09、R-01~R-07、P-01~P-03、Issue-0079~0085 全量闭环；Sprint U-03 / Issue-0086~0090 5/5 全量闭环)**  
 > **设计范式标准**：**ChatGPT / Gemini 极简沉浸式 Web 范式 + UI/UX Pro Max 企业级生产力标准**  
 > **基准规范**：[Summary.md](file:///g:/LLM_Learning/product/Summary.md) · [docs/PROJECT_PROGRESS.md](file:///g:/LLM_Learning/product/docs/PROJECT_PROGRESS.md) · [docs/SPEC.MD](file:///g:/LLM_Learning/product/docs/SPEC.MD) · [AGENTS.md](file:///g:/LLM_Learning/product/AGENTS.md) · `ui-ux-pro-max`  
 > **系统最后更新**：2026-12-15  
@@ -27,6 +27,7 @@
 [PHASE 13: WebGL流体登录与注册]   ████████████████████████████████ 100% (Sprint U-03: Issue-0087 闭环)
 [PHASE 14: 工单转移流转闭环]     ████████████████████████████████ 100% (Sprint U-03: Issue-0088 闭环)
 [PHASE 15: 流畅流式渲染与帧节流]   ████████████████████████████████ 100% (Sprint U-03: Issue-0089 闭环)
+[PHASE 16: ThoughtLine纯JS与双主题] ████████████████████████████████ 100% (Sprint U-03: Issue-0090 闭环)
 ====================================================================================================
 ```
 
@@ -732,7 +733,15 @@ npx shadcn@latest add @vue-bits/PromptBar @vue-bits/ThoughtLine @vue-bits/CallCh
 
 ---
 
-### 三、当前运行验证与健康度状态 (2026-12-15 实测基线 · Sprint U-03 / Issue-0086~0089 闭环，Sprint U-01~U-02 全量完成)
+### 三、当前运行验证与健康度状态 (2026-12-15 实测基线 · Sprint U-03 / Issue-0086~0090 5/5 全量闭环，Sprint U-01~U-02 全量完成)
+
+- **Issue-0090 `ThoughtLine` 思考流组件纯 JS/动效/双主题重构与极简文案交付清单 (`5` 个前端核心文件 + `1` 个脱敏门禁脚本 + `3` 个后端/测试文件)**:
+  - `frontend/src/components/ui/ThoughtLine.vue` (Pure JS Vue 3.4, `660` 行：全文移除 `<script setup lang="ts">`、TS 语法、`motion-v`、`@hugeicons/vue`、`@hugeicons/core-free-icons` 及 Tailwind v4 不兼容语法 `starting:*`、尾置 `!`、`opacity-55`；显式定义 `--tl-done: 0.85` 与 `--tl-timer: 0.78`；接入暖白/曜黑双主题语义令牌 `bg-bg-surface`/`border-border-subtle`/`border-border-card`/`border-border-strong`/`text-text-main`/`text-text-secondary` 满足 Light >= 7:1 / Dark >= 4.5:1；以 `lucide-vue-next` `Sparkles`/`Check`/`ChevronDown` + CSS 呼吸点实现 `glyph` `'dot' | 'sparkle' | 'none'` 与 `#glyph` 插槽；采用 `<TransitionGroup name="thought-step">` + 标准 CSS `@keyframes` 实现脉冲呼吸点、流光文字（shimmer）、步骤逐条上浮淡入、完成态模糊收敛（blur-settle）与 `grid-template-rows` 手风琴展开/收起，统一 `var(--ease-out)`/`var(--ease-in-out)` 且零 `ease-in`；通过 `ResizeObserver` 同步宽度与 `tabular-nums` 计时器对齐，无耗时记录时隐藏计时，并完整适配 `prefers-reduced-motion`（CSS + `matchMedia` + `onUnmounted` 清理）)
+  - `frontend/src/components/chat/ThoughtBadge.vue` (Pure JS Vue 3.4, `178` 行：新增可选 `phaseTitle` 与 `glyph` props，计算 `activeThoughtLabel` 与 `showThoughtLine`，透传 `:label`/`:done-label="'思考完成'"`/`:glyph` 至 `<ThoughtLine>`，保留引用依据手风琴与 `<CallChip>`)
+  - `frontend/src/components/chat/MessageItem.vue` (Pure JS Vue 3.4, `436` 行：`showThoughtBadge` 增加 `props.message.nodeSteps && props.message.nodeSteps.length > 0`，确保普通对话流结束后保留收起态思考条消除卸载跳动；新增 `activeThoughtPhaseTitle` 替换硬编码 `'正在分析与检索...'`；100% 保留 Issue-0089 `RENDER_INTERVAL_MS = 64` 前后缘 Markdown 渲染节流)
+  - `frontend/src/composables/useChatStream.js` (Pure JS, `990` 行：将 `nodeNaturalMapping` 精炼为 4 字自然短语并补全 `agent: '拆解任务'`，默认 `thoughtTitle` 改为 `'正在思考'`、兜底改为 `'处理中'`；100% 保留 Issue-0089 `requestAnimationFrame` 批处理队列与全部排空/取消路径)
+  - `frontend/src/composables/useWebSocket.js` (Pure JS, `277` 行，Scope Amendment §6：清理历史未引用 composable 中的 5 处旧步骤文案，对齐为极简 4 字短语，零逻辑改动)
+  - `scripts/verify_frontend_dejargon.py` (`FORBIDDEN_JARGON_PATTERNS` 增补 10 条正则拦截旧版冗长步骤术语与 `\(置信度\s*[:：]` 裸浮点置信度)
 
 - **Issue-0089 全链路 TTFT 降耗与零卡顿流畅流式输出重构前端交付清单 (`2` 个前端核心文件 + `7` 个后端核心文件 + `8` 个后端测试文件)**:
   - `frontend/src/composables/useChatStream.js` (Pure JS：接入 `requestAnimationFrame` 帧节流（含 `setTimeout(16)` 不可用回退）批处理高频 `token` 与 `thought` 增量流，`pendingTokenBuffer`/`pendingThoughtBuffer`/`pendingTargetMsg`/`rafId` 队列合并渲染，首字到达即刻同步冻结 `durationSeconds`；在 `complete`、`cancelled`、`error`、`interrupt`、`ticket_draft_confirm`、`abortChat`、`resetThread`、`activeSessionId` 切换（`flush: 'sync'`）、`ws.onclose` 与 `disconnect`/`onUnmounted` 时立即调用 `flushPendingStreamBuffers()` 并 `cancelPendingStreamRaf()`，保证零字符丢失、跨会话隔离与 `isStreaming` 锁干净释放)
@@ -768,19 +777,19 @@ npx shadcn@latest add @vue-bits/PromptBar @vue-bits/ThoughtLine @vue-bits/CallCh
   - `frontend/src/components/chat/TicketDraftCard.vue` (对话内生成式 UI 确认卡片：单草稿行内编辑 + `<teleport>` 响应式核对弹窗，复合拆单接入 `@vue-bits/Stepper` 逐张核对/编辑/单条移除/批量提交；修改任意字段或移除条目包括删至 1 条均精确走 `action: "edit"`；校验非空/200 字上限与内联报错；提交后收敛为只读回执并隐藏 `draft_id`/`thread_ws_*` 等内部标识与冗长 SLA 明细，提供“查看工单进度”按钮直达 `/tickets`；100% 载荷驱动、零系统 Emoji)
   - `frontend/src/composables/useChatStream.js` & `frontend/src/stores/chatStore.js` (`nodeNaturalMapping.ticket_confirm` 自然语言进度映射、`ticket_draft_confirm` 终态解锁 `isStreaming=false` 并绑定载荷、`ticket_created` 跨会话隔离与按 `ticket_id` 幂等合并去重 + 单次 `ticketStore.fetchStats('auto')` 角标刷新、`submitTicketConfirmAction` 以及 `sessionTicketDrafts` 会话切换/历史消息恢复)
   - `frontend/src/components/chat/MessageItem.vue` & `frontend/src/components/ChatContainer.vue` (渲染 `<TicketDraftCard>`、透传 `ticketConfirmAction` 与 loading/error 状态、待确认空正文引导语及会话切换前 `syncSessionRuntimeMessages` 快照同步)
-- **单元测试与静态检查基线 (`Issue-0089` 实测)**:
-  - 全仓 `backend/.venv/Scripts/python.exe -m pytest backend/tests/ -q --tb=line --no-header` -> `624 passed, 0 failed` (`23 warnings in 249.74s`, `EXIT=0`，`+12` 新增用例，零回归)
-  - 代码静态质量：`backend/.venv/Scripts/python.exe -m ruff check backend/ benchmark/` -> `0` errors (`All checks passed!`)；`mypy` 修改的 7 个生产 `.py` 文件（`redis.py`, `checkpointer.py`, `llm.py`, `main.py`, `output_sanitizer.py`, `chat_ws.py`, `router_node.py`）`0` errors；Evaluator 基准 `RECOMMEND_DEPLOY 96.58/100`；Reviewer 11 维审查 `100/100 APPROVED`（Post-Fix-Cycle-2，`0` Critical、`0` Warning、`0` Info）
-- **前端生产构建、SFC 编译与去术语门禁 (`Issue-0089` 实测)**:
-  - `frontend/` `npm run build` (`vite build`) -> `8,005` modules transformed，`0` errors（`built in 8.82s`；`dist/assets/index-DITcHgHM.js 547.88 kB`）
+- **单元测试与静态检查基线 (`Issue-0090` 实测)**:
+  - 全仓 `backend/.venv/Scripts/python.exe -m pytest backend/tests/ -q --tb=line --no-header` -> `625 passed, 0 failed` (`25 warnings in 361.77s`, `EXIT=0`，`+1` 新增用例，零回归)；定向 `test_websocket.py` + `test_thought_persistence.py` `8 passed`（Wave 3 6 文件定向 `41 passed`）
+  - 代码静态质量：`backend/.venv/Scripts/python.exe -m ruff check backend/ benchmark/` -> `0` errors (`All checks passed!`)；`mypy` 修改的 4 个 `.py` 文件（`chat_ws.py`, `test_websocket.py`, `test_thought_persistence.py`, `verify_frontend_dejargon.py`）`0` errors；Reviewer 11 维审查 `100/100 APPROVED`（`0` Critical、`0` Warning、`2` Info）；Evaluator 未触发（零 RAG/路由/改写/Prompt/安全护栏改动）
+- **前端生产构建、SFC 编译与去术语门禁 (`Issue-0090` 实测)**:
+  - `frontend/` `npm run build` (`vite build`) -> `8,004` modules transformed，`0` errors（`built in 8.92s`；`dist/assets/index-ZiV764nY.js 550.08 kB / gzip 176.86 kB`）
   - `scripts/verify_frontend_dejargon.py` -> 扫描 `63` 个前端源文件：`0` Developer Jargon violations、`0` Prohibited Emojis
-  - `@vue/compiler-sfc` 纯 JS Vue 3.4 编译检查：`MessageItem.vue` 通过（`SFC_PARSE_OK=true, lang=js, vue35_apis=false, has_ts=false`）
+  - `@vue/compiler-sfc` 纯 JS Vue 3.4 编译与静态门禁：`ThoughtLine.vue`、`ThoughtBadge.vue`、`MessageItem.vue` 全部 `PASS`（`parseErrors=0`, `tplErrors=0`, `scriptLang="js"`, `hasTs=false`, `hasVue35=false`, `hasTw4=false`, `hasEaseIn=false`, `hasEmoji=false`, `hasMotionOrHuge=false`）
   - `Issue-0080` 跨代码页启停体系与 `Issue-0079` `vite.config.js` 代理同步、`frontend/Dockerfile` / `frontend/nginx.conf` 保持全量通过，零回归
-- **契约与向量库**：`docs/generated/openapi-spec.json` 保持 `45` 条 API 路径（`118,777` bytes，`IN_SYNC=True`，SHA-256 `40409BA0097A8DADB95027E1258FF5CF8B5720B535A283E299F90F6E2DD4D6BB`）；`get_qdrant_info()` 实测：`status="healthy"`, `client_mode="local_storage"`, `storage_location="backend/data/qdrant_storage"`, `collection_name="enterprise_knowledge"`, `points_count=82`, `vector_size=1024`, `embedding_engine="siliconflow:BAAI/bge-m3:1024"`, `chunking_version="parent_child_v1"`, `dimension_aligned=True`（`Issue-0089` 零 KB/RAG 索引写入变更）
-- **健康探针**：`TestClient(app)` 3x `GET /api/v1/health` 返回 `[200, 200, 200]`（无 Redis 时 30s 熔断器 0.14ms 快速如实返回 `redis="DOWN"`、`mysql="UP"`、`qdrant="UP"`）
-- **当前工程态**：`PRODUCTION HARDENING & UX DEEPENING MODE`（`Sprint R-06 ~ R-07`、`Sprint P-01 ~ P-03`、`Issue-0079 ~ Issue-0080`、`Sprint U-01 ~ U-02 / Issue-0081 ~ Issue-0085` 全量闭环；`Sprint U-03 / Issue-0086~0089` 已闭环）
+- **契约与向量库**：`docs/generated/openapi-spec.json` 保持 `45` 条 API 路径（`IN_SYNC=True`，`Issue-0090` 零 HTTP 路由变更）；`get_qdrant_info()` 实测：`status="healthy"`, `client_mode="local_storage"`, `storage_location="backend/data/qdrant_storage"`, `collection_name="enterprise_knowledge"`, `points_count=82`, `vector_size=1024`, `embedding_engine="siliconflow:BAAI/bge-m3:1024"`, `chunking_version="parent_child_v1"`, `dimension_aligned=True`（`Issue-0090` 零 KB/RAG 索引写入变更）
+- **健康探针**：`TestClient(app)` 3x `GET /api/v1/health` 返回 `[200, 200, 200]`（`status="DEGRADED"`，`mysql="UP"` `0.83 ms`、`qdrant="UP"` `0.09 ms`、`redis="DOWN"` `0.09 ms` 30s 熔断、`celery_worker="DOWN"`）
+- **当前工程态**：`PRODUCTION HARDENING & UX DEEPENING MODE`（`Sprint R-06 ~ R-07`、`Sprint P-01 ~ P-03`、`Issue-0079 ~ Issue-0080`、`Sprint U-01 ~ U-03 / Issue-0081 ~ Issue-0090` 全量闭环）
 
 ---
-*全景背书白皮书已于 2026-12-15 升级对齐，全面完成 Sprint U-03 / Issue-0089 实测基线归档。*
+*全景背书白皮书已于 2026-12-15 升级对齐，全面完成 Sprint U-03 / Issue-0090 实测基线归档（Sprint U-03 5/5 闭环）。*
 
 

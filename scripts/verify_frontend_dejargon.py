@@ -28,6 +28,16 @@ FORBIDDEN_JARGON_PATTERNS: List[Tuple[str, str]] = [
     (r"(?:响应|解决)阶段\s*SLA", "Internal SLA stage jargon leak"),
     (r"已由申请人撤回", "Hardcoded applicant withdrawal attribution leak"),
     (r"\bticket\.action_taken\b", "Internal dispatch action_taken field rendered in UI"),
+    (r"意图理解与(?:业务|咨询)范畴分析", "Legacy verbose router thought step jargon leak"),
+    (r"调取企业规章与制度知识库", "Legacy verbose retrieve thought step jargon leak"),
+    (r"语义重排并匹配核心条款", "Legacy verbose rerank thought step jargon leak"),
+    (r"扩展检索关键词并再次核验制度条款", "Legacy verbose retry thought step jargon leak"),
+    (r"规划多步协同与工具调度", "Legacy verbose agent thought step jargon leak"),
+    (r"生成人机协同审批确认单据", "Legacy verbose approval thought step jargon leak"),
+    (r"正在深度思考推理中", "Legacy verbose default thought title leak"),
+    (r"正在分析业务意图", "Legacy verbose intent-analysis title leak"),
+    (r"正在协同企业数字员工处理中", "Legacy verbose multi-agent collaboration title leak"),
+    (r"\(置信度\s*[:：]", "Raw confidence score label leak"),
 ]
 
 # Scoped to user-facing non-admin, non-KB frontend files so admin SLA telemetry

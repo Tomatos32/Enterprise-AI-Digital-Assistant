@@ -845,15 +845,15 @@ async def process_ws_chat_stream(
                 # 1. Node Execution Transition Events
                 if kind == "on_chain_start" and name in ["router", "retrieve", "agent", "tool", "approval", "ticket_confirm", "generate"]:
                     step_mapping = {
-                        "router": "意图理解与业务范畴分析",
-                        "retrieve": "调取企业规章与制度知识库",
-                        "agent": "规划多步协同与工具调度",
-                        "tool": "核验业务系统实时数据",
-                        "approval": "生成人机协同审批确认单据",
-                        "ticket_confirm": "整理工单草稿并等待您的确认",
-                        "generate": "依据核验条款组织回复建议",
+                        "router": "理解问题",
+                        "retrieve": "查阅制度",
+                        "agent": "拆解任务",
+                        "tool": "查询数据",
+                        "approval": "准备审批",
+                        "ticket_confirm": "整理工单",
+                        "generate": "组织回复",
                     }
-                    title = step_mapping.get(name, f"正在执行 {name} 节点...")
+                    title = step_mapping.get(name, "处理中")
                     if title not in thought_steps_history:
                         thought_steps_history.append(title)
                     if not await safe_send_json(
@@ -876,7 +876,7 @@ async def process_ws_chat_stream(
                     output_meta = output.get("metadata", {}) if isinstance(output, dict) else {}
                     if context and not _is_low_confidence_context(context, min_score=effective_min_score):
                         if isinstance(output_meta, dict) and output_meta.get("retrieval_retried"):
-                            retry_title = "扩展检索关键词并再次核验制度条款"
+                            retry_title = "补充查阅"
                             if retry_title not in thought_steps_history:
                                 thought_steps_history.append(retry_title)
                                 await safe_send_json(
@@ -897,14 +897,10 @@ async def process_ws_chat_stream(
                             or meta.get("filename")
                             or meta.get("source")
                             or meta.get("title")
-                            or "企业制度指南"
+                            or "企业制度"
                         )
-                        doc_name = str(doc_name).replace("\\", "/").split("/")[-1]
-                        rerank_s = meta.get("rerank_score")
-                        dense_s = meta.get("score")
-                        score = rerank_s if rerank_s is not None else dense_s
-                        score_text = f" (置信度: {score})" if score is not None else ""
-                        rerank_step_title = f"语义重排并匹配核心条款 (匹配《{doc_name}》{score_text})"
+                        doc_name = str(doc_name).replace("\\", "/").split("/")[-1].strip() or "企业制度"
+                        rerank_step_title = f"参考《{doc_name}》"
                         if rerank_step_title not in thought_steps_history:
                             thought_steps_history.append(rerank_step_title)
                         await safe_send_json(

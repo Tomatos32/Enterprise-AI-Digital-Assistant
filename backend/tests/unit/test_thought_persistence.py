@@ -70,7 +70,7 @@ def test_thought_trace_persistence_and_restoration():
             sources='["03_IT_运维与资产借用指南.md"]',
             thought="Thinking Process: 1. Analyze Request... 2. Review SOP...",
             duration_seconds=3.5,
-            thought_steps='["意图理解与业务范畴分析", "调取企业规章与制度知识库", "语义重排并匹配核心条款"]',
+            thought_steps='["理解问题", "查阅制度", "参考《03_IT_运维与资产借用指南.md》"]',
         )
         db.add(msg)
         db.commit()
@@ -85,5 +85,6 @@ def test_thought_trace_persistence_and_restoration():
     assert target["role"] == "assistant"
     assert target["thought"] == "Thinking Process: 1. Analyze Request... 2. Review SOP..."
     assert target["duration_seconds"] == 3.5
-    assert "意图理解与业务范畴分析" in target["thought_steps"]
-    assert "调取企业规章与制度知识库" in target["thought_steps"]
+    assert "理解问题" in target["thought_steps"]
+    assert "查阅制度" in target["thought_steps"]
+    assert "参考《03_IT_运维与资产借用指南.md》" in target["thought_steps"]

@@ -258,6 +258,14 @@
   }
   ```
 
+- **思考过程与节点进度事件 (Event: `node_start` / `thought_step`, `Issue-0090`)**
+  > 面向员工端 `ThoughtLine` 的极简自然语言进度事件（`Issue-0090` 精炼为 4–8 字短语，绝不包含浮点置信度或检索/重排技术术语；WebSocket 帧 Schema 保持不变）：
+  - `node_start`：`{"type": "node_start", "node": "<node_name>", "title": "<concise_title>", "thread_id": "...", "session_id": "..."}`
+    - 节点文案映射：`router` -> `"理解问题"`、`retrieve` -> `"查阅制度"`、`agent` -> `"拆解任务"`、`tool` -> `"查询数据"`、`approval` -> `"准备审批"`、`ticket_confirm` -> `"整理工单"`、`generate` -> `"组织回复"`，未知节点兜底 `"处理中"`。
+  - `thought_step`：仅当检索通过置信度门禁后推送：
+    - 补充重检（`retrieval_retried=true`）：`{"type": "thought_step", "step": "rerank_retry", "title": "补充查阅", "thread_id": "...", "session_id": "..."}`
+    - 制度参考：`{"type": "thought_step", "step": "rerank", "title": "参考《{doc_name}》", "thread_id": "...", "session_id": "..."}`（文档名缺失时兜底 `"企业制度"`，不拼接置信度数值）。
+
 - **RAG 检索上下文推送 (Event: `sources` / `node_retrieve_result`)**
   - **触发门禁与伪引用消除 (`Issue-0069` / `Issue-0070`)**：仅当 `retrieve` 输出通过 `_is_low_confidence_context(context, min_score=effective_min_score)` 置信度校验时，服务端才会下发 `"type": "thought_step"` (`step="rerank"`)、`"type": "sources"` 事件以及持久化 `ChatMessage.sources`；低置信度拒答时不推送来源卡片。`doc_id` 已彻底移除早期 `SOP-2026-0{idx}` 伪造编号，统一由 `build_traceable_sources()` 构造确定性可追溯标识 `{source_file}::{section_path}::{chunk_id}`（无 `section_path` 时为 `{source_file}::{chunk_id}`，纯 BM25 命中缺少 `chunk_id` 时附加内容 MD5 短摘要）。在 `parent_child_v1` Parent 回填模式下，`snippet` 优先提取胜出 Child 的 `matched_child_content[:180]`，保证高亮摘录精确对应命中的条款句段而非整段 Parent 头部文本。
   ```json

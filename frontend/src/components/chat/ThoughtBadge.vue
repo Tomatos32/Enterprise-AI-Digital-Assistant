@@ -2,7 +2,10 @@
   <div class="my-1.5 select-none">
     <!-- ThoughtLine -->
     <ThoughtLine
-      glyph="dot"
+      v-if="showThoughtLine"
+      :glyph="glyph"
+      :label="activeThoughtLabel"
+      done-label="思考完成"
       :working="status === 'thinking'"
       :elapsed="durationSeconds"
       :steps="reasoningSteps"
@@ -112,6 +115,15 @@ const props = defineProps({
     type: String,
     default: '',
   },
+  phaseTitle: {
+    type: String,
+    default: '',
+  },
+  glyph: {
+    type: String,
+    default: 'dot',
+    validator: (v) => ['sparkle', 'dot', 'none'].includes(v),
+  },
   sources: {
     type: Array,
     default: () => [],
@@ -143,8 +155,23 @@ const displayTitle = computed(() => props.title);
 
 const reasoningSteps = computed(() => {
   if (props.thoughtSteps && props.thoughtSteps.length > 0) {
-    return props.thoughtSteps.map((s) => (typeof s === 'string' ? s : s.title || String(s)));
+    return props.thoughtSteps
+      .map((s) => (typeof s === 'string' ? s : s?.title || s?.detail || String(s)))
+      .filter(Boolean);
   }
   return [];
 });
+
+const activeThoughtLabel = computed(() => {
+  const trimmed = typeof props.phaseTitle === 'string' ? props.phaseTitle.trim() : '';
+  if (trimmed) return trimmed;
+  if (reasoningSteps.value.length > 0) {
+    return reasoningSteps.value[reasoningSteps.value.length - 1];
+  }
+  return '正在思考';
+});
+
+const showThoughtLine = computed(
+  () => props.status === 'thinking' || reasoningSteps.value.length > 0 || Boolean(props.thoughtText)
+);
 </script>

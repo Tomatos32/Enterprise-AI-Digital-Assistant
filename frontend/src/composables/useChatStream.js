@@ -101,13 +101,14 @@ export function useChatStream(clientId = 'vue3_client_stream') {
   };
 
   const nodeNaturalMapping = {
-    router: '意图理解与咨询范畴分析',
-    retrieve: '调取企业规章与制度知识库',
-    rerank: '语义重排并匹配核心条款',
-    tool: '核验业务系统实时数据',
-    approval: '生成人机协同审批确认单据',
-    ticket_confirm: '整理工单草稿并等待您的确认',
-    generate: '依据核验条款组织回复建议',
+    router: '理解问题',
+    retrieve: '查阅制度',
+    rerank: '筛选依据',
+    agent: '拆解任务',
+    tool: '查询数据',
+    approval: '准备审批',
+    ticket_confirm: '整理工单',
+    generate: '组织回复',
   };
 
   const mergeCreatedTickets = (existingTickets = [], incomingTickets = []) => {
@@ -376,13 +377,13 @@ export function useChatStream(clientId = 'vue3_client_stream') {
           currentMsg.isStreaming = true;
           currentMsg.isThinking = true;
           currentMsg.thoughtStartTime = Date.now();
-          currentMsg.thoughtTitle = '正在分析业务意图...';
+          currentMsg.thoughtTitle = '正在思考';
         }
         break;
 
       case 'node_start':
         if (node && currentMsg) {
-          const naturalTitle = event.title || nodeNaturalMapping[node] || '正在协同企业数字员工处理中...';
+          const naturalTitle = event.title || nodeNaturalMapping[node] || '处理中';
           currentMsg.thoughtTitle = naturalTitle;
           if (!currentMsg.nodeSteps.includes(naturalTitle)) {
             currentMsg.nodeSteps.push(naturalTitle);
@@ -650,7 +651,7 @@ export function useChatStream(clientId = 'vue3_client_stream') {
       thought: '',
       thoughtStartTime: Date.now(),
       durationSeconds: undefined,
-      thoughtTitle: '正在分析业务意图并匹配专职数字员工...',
+      thoughtTitle: '正在思考',
       thoughts: [],
       sources: [],
       nodeSteps: [],

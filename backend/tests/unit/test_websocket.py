@@ -335,3 +335,205 @@ async def test_ws_early_start_skips_pre_stream_get_state_and_flushes_on_generate
     )
     assert timing_graph.get_state_calls == 2  # Still 0 pre-stream + 1 post-stream
     assert timing_graph.seen_messages_count[-1] == 1
+
+
+@pytest.mark.asyncio
+async def test_ws_thought_steps_concise_copy_and_no_confidence_leak(monkeypatch):
+    """Verifies WS thought steps use concise natural copy with zero confidence/jargon leaks."""
+    import json
+    from types import SimpleNamespace
+    from langchain_core.messages import AIMessage, AIMessageChunk
+    from starlette.websockets import WebSocketState
+    import backend.api.v1.chat_ws as chat_ws_module
+    from backend.api.v1.chat_ws import process_ws_chat_stream
+    from backend.models.chat import ChatMessage
+
+    class _FakeWS:
+        def __init__(self) -> None:
+            self.client_state = WebSocketState.CONNECTED
+            self.sent: list[dict] = []
+
+        async def send_text(self, text: str) -> None:
+            self.sent.append(json.loads(text))
+
+    retrieve_context = [
+        {
+            "content": "一线城市差旅住宿标准上限为 600 元/晚。",
+            "metadata": {
+                "source_file": "04_FINANCE_TRAVEL.md",
+                "rerank_score": 0.9231,
+                "score": 0.8842,
+            },
+        }
+    ]
+
+    class _ConciseStepsGraph:
+        async def astream_events(self, initial_state, config, version="v2"):
+            yield {"event": "on_chain_start", "name": "router", "metadata": {}, "tags": [], "data": {}}
+            yield {"event": "on_chain_start", "name": "retrieve", "metadata": {}, "tags": [], "data": {}}
+            yield {
+                "event": "on_chain_end",
+                "name": "retrieve",
+                "metadata": {},
+                "tags": [],
+                "data": {
+                    "output": {
+                        "context": retrieve_context,
+                        "metadata": {"retrieval_retried": True},
+                    }
+                },
+            }
+            yield {"event": "on_chain_start", "name": "generate", "metadata": {}, "tags": [], "data": {}}
+            yield {
+                "event": "on_chat_model_stream",
+                "name": "LocalEnterpriseChatModel",
+                "metadata": {"langgraph_node": "generate"},
+                "tags": [],
+                "data": {"chunk": AIMessageChunk(content="一线城市住宿上限为 600 元。")},
+            }
+            yield {"event": "on_chain_end", "name": "generate", "metadata": {}, "tags": [], "data": {}}
+
+        def get_state(self, config):
+            return SimpleNamespace(
+                next=(),
+                tasks=[],
+                values={
+                    "messages": [AIMessage(content="一线城市住宿上限为 600 元。")],
+                    "context": retrieve_context,
+                    "intent": "retrieve",
+                    "current_step": "completed",
+                    "metadata": {"answer_kind": "rag"},
+                },
+            )
+
+    class _FallbackAndActionNodesGraph:
+        async def astream_events(self, initial_state, config, version="v2"):
+            for node_name in ("agent", "tool", "approval", "ticket_confirm"):
+                yield {"event": "on_chain_start", "name": node_name, "metadata": {}, "tags": [], "data": {}}
+            yield {
+                "event": "on_chain_end",
+                "name": "retrieve",
+                "metadata": {},
+                "tags": [],
+                "data": {
+                    "output": {
+                        "context": [{"content": "通用制度条款。", "metadata": {"rerank_score": 0.9125}}],
+                        "metadata": {},
+                    }
+                },
+            }
+            yield {"event": "on_chain_start", "name": "generate", "metadata": {}, "tags": [], "data": {}}
+            yield {
+                "event": "on_chat_model_stream",
+                "name": "LocalEnterpriseChatModel",
+                "metadata": {"langgraph_node": "generate"},
+                "tags": [],
+                "data": {"chunk": AIMessageChunk(content="已为您办理。")},
+            }
+            yield {"event": "on_chain_end", "name": "generate", "metadata": {}, "tags": [], "data": {}}
+
+        def get_state(self, config):
+            return SimpleNamespace(
+                next=(),
+                tasks=[],
+                values={
+                    "messages": [AIMessage(content="已为您办理。")],
+                    "context": [],
+                    "intent": "tool",
+                    "current_step": "completed",
+                    "metadata": {"answer_kind": "tool"},
+                },
+            )
+
+    monkeypatch.setattr(chat_ws_module, "SessionLocal", TestingSessionLocal)
+    monkeypatch.setattr(chat_ws_module, "graph", _ConciseStepsGraph())
+
+    ws1 = _FakeWS()
+    await process_ws_chat_stream(
+        ws1,  # type: ignore[arg-type]
+        "client_concise_1",
+        {"message": "一线城市出差住宿标准是多少？", "session_id": "sess_concise_1", "thread_id": "t_concise_1"},
+    )
+
+    node_titles = {p["node"]: p["title"] for p in ws1.sent if p.get("type") == "node_start"}
+    assert node_titles == {
+        "router": "理解问题",
+        "retrieve": "查阅制度",
+        "generate": "组织回复",
+    }
+    thought_steps = [p for p in ws1.sent if p.get("type") == "thought_step"]
+    assert [(p["step"], p["title"]) for p in thought_steps] == [
+        ("rerank_retry", "补充查阅"),
+        ("rerank", "参考《04_FINANCE_TRAVEL.md》"),
+    ]
+
+    non_source_frames_text = json.dumps(
+        [p for p in ws1.sent if p.get("type") != "sources"],
+        ensure_ascii=False,
+    )
+    all_frames_text = json.dumps(ws1.sent, ensure_ascii=False)
+    forbidden_tokens = [
+        "0.9231",
+        "0.8842",
+        "置信度",
+        "意图理解与业务范畴分析",
+        "调取企业规章与制度知识库",
+        "语义重排并匹配核心条款",
+        "扩展检索关键词并再次核验制度条款",
+        "规划多步协同与工具调度",
+        "核验业务系统实时数据",
+        "生成人机协同审批确认单据",
+        "依据核验条款组织回复建议",
+        "正在执行",
+        "节点",
+    ]
+    for token in forbidden_tokens:
+        if token in ("0.9231", "0.8842"):
+            assert token not in non_source_frames_text
+        else:
+            assert token not in all_frames_text
+
+    with TestingSessionLocal() as db:
+        saved_msg = (
+            db.query(ChatMessage)
+            .filter(ChatMessage.session_id == "sess_concise_1", ChatMessage.role == "assistant")
+            .order_by(ChatMessage.id.desc())
+            .first()
+        )
+        assert saved_msg is not None
+        assert saved_msg.thought_steps is not None
+        persisted_steps = json.loads(saved_msg.thought_steps)
+        assert persisted_steps == [
+            "理解问题",
+            "查阅制度",
+            "补充查阅",
+            "参考《04_FINANCE_TRAVEL.md》",
+            "组织回复",
+        ]
+        for token in forbidden_tokens:
+            assert token not in saved_msg.thought_steps
+
+    monkeypatch.setattr(chat_ws_module, "graph", _FallbackAndActionNodesGraph())
+    ws2 = _FakeWS()
+    await process_ws_chat_stream(
+        ws2,  # type: ignore[arg-type]
+        "client_concise_2",
+        {"message": "帮我提交设备采购并走审批", "session_id": "sess_concise_2", "thread_id": "t_concise_2"},
+    )
+    node_titles_2 = {p["node"]: p["title"] for p in ws2.sent if p.get("type") == "node_start"}
+    assert node_titles_2 == {
+        "agent": "拆解任务",
+        "tool": "查询数据",
+        "approval": "准备审批",
+        "ticket_confirm": "整理工单",
+        "generate": "组织回复",
+    }
+    rerank_steps_2 = [p for p in ws2.sent if p.get("type") == "thought_step" and p.get("step") == "rerank"]
+    assert len(rerank_steps_2) == 1
+    assert rerank_steps_2[0]["title"] == "参考《企业制度》"
+    non_source_frames_text_2 = json.dumps(
+        [p for p in ws2.sent if p.get("type") != "sources"],
+        ensure_ascii=False,
+    )
+    assert "0.9125" not in non_source_frames_text_2
+    assert "置信度" not in non_source_frames_text_2

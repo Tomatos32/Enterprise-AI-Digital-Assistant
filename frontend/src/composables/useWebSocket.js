@@ -12,11 +12,11 @@ export function useWebSocket(clientId = 'vue3_client_001') {
   let ws = null;
 
   const nodeNaturalMapping = {
-    router: '正在分析业务意图并匹配专职数字员工...',
-    retrieve: '正在核对企业知识库与规章制度...',
-    tool: '正在调用企业服务核验数据与预算...',
-    approval: '正在生成人机协同审批确认单据...',
-    generate: '已完成数据核验，正在组织回复建议...',
+    router: '理解问题',
+    retrieve: '查阅制度',
+    tool: '查询数据',
+    approval: '准备审批',
+    generate: '组织回复',
   };
 
   const connect = () => {
@@ -73,13 +73,13 @@ export function useWebSocket(clientId = 'vue3_client_001') {
         activeNodes.value = ['router'];
         if (currentMsg && currentMsg.sender === 'ai') {
           currentMsg.isStreaming = true;
-          currentMsg.thoughtTitle = '正在分析业务意图...';
+          currentMsg.thoughtTitle = '正在思考';
         }
         break;
 
       case 'node_start':
         if (node && currentMsg) {
-          currentMsg.thoughtTitle = nodeNaturalMapping[node] || '正在协同企业数字员工处理中...';
+          currentMsg.thoughtTitle = nodeNaturalMapping[node] || '处理中';
           if (!currentMsg.nodeSteps.includes(node)) {
             currentMsg.nodeSteps.push(node);
           }
@@ -188,7 +188,7 @@ export function useWebSocket(clientId = 'vue3_client_001') {
       sender: 'ai',
       role: 'assistant',
       content: '',
-      thoughtTitle: '正在分析业务意图并匹配专职数字员工...',
+      thoughtTitle: '正在思考',
       thoughts: [],
       sources: [],
       nodeSteps: [],
