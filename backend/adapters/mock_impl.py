@@ -304,18 +304,26 @@ class MockERPAdapter(BaseERPAdapter):
             approval_status = "AUTO_APPROVED"
             approval_node = "系统自动通过"
             action_note = "Agent 直接调用 create_purchase() 提交 ERP"
+            quote_requirement = "免比价，部门直接发起自动核准"
+            policy_notes = ["单笔 <= 5,000 元免比价自动审批，纳入部门月度采购台账备案。"]
         elif 5000 < total_price <= 50000:
             approval_status = "PENDING_SUPERVISOR_APPROVAL"
             approval_node = "部门主管审批"
             action_note = "Agent 触发 Interrupt 状态等待主管确认 (Human-in-the-loop)"
+            quote_requirement = "至少 2 家合格供应商比价"
+            policy_notes = ["5,000-50,000 元须经部门主管审批，并附至少 2 家合格供应商报价单比价。"]
         elif 50000 < total_price <= 200000:
             approval_status = "PENDING_EXECUTIVE_APPROVAL"
             approval_node = "主管 + 财务总监 + 采购总监联签"
             action_note = "触发多重会签流程，校验部门季度预算"
+            quote_requirement = "至少 3 家供应商三方比价 + 季度预算核验"
+            policy_notes = ["50,000-200,000 元须部门主管、财务总监与采购总监联签，提供 3 家以上三方比价单并核验季度预算。"]
         else:
             approval_status = "PENDING_BOARD_APPROVAL"
             approval_node = "主管 + 财务总监 + 法务 VP + CEO + 董事会决议"
             action_note = "强制启动招投标 (RFP)，评审委员会审查"
+            quote_requirement = "正式招投标(RFP) + 不少于5人评审团 + 法务审查"
+            policy_notes = ["超过 200,000 元强制启动正式招投标(RFP)，须不少于 5 人评审委员会、法务VP、财务总监及CEO/董事会审批。"]
 
         try:
             with db_session.session_scope(_resolve_session_factory()) as db:
@@ -385,6 +393,8 @@ class MockERPAdapter(BaseERPAdapter):
                     "approval_status": po_obj.approval_status,
                     "approval_node": po_obj.approval_node,
                     "action_note": po_obj.action_note,
+                    "quote_requirement": quote_requirement,
+                    "policy_notes": policy_notes,
                     "created_at": po_obj.created_at.strftime("%Y-%m-%d %H:%M:%S"),
                 }
         except Exception:
@@ -403,6 +413,8 @@ class MockERPAdapter(BaseERPAdapter):
             "approval_status": approval_status,
             "approval_node": approval_node,
             "action_note": action_note,
+            "quote_requirement": quote_requirement,
+            "policy_notes": policy_notes,
             "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         }
 

@@ -27,24 +27,73 @@ export const useApprovalStore = defineStore('approval', () => {
     }
   };
 
-  const mapApprovalItem = (item) => ({
-    id: item.approval_id || item.id,
-    approval_id: item.approval_id || item.id,
-    thread_id: item.thread_id,
-    title: item.title || '企业大额采购审批确认单',
-    item_name: item.item_name,
-    total_price: Number(item.total_price || item.amount || 0),
-    amount: Number(item.total_price || item.amount || 0),
-    quantity: item.quantity || 1,
-    department: item.department || '业务部门',
-    applicant: item.applicant || `${item.department || '业务部门'}申请人`,
-    reason: item.reason || '业务必需物资采购',
-    status: item.status || 'PENDING',
-    approver: item.approver || '',
-    comment: item.comment || '',
-    created_at: item.created_at || new Date().toLocaleDateString('zh-CN'),
-    policy_ref: item.policy_ref || '《企业IT资产采购与固定资产管理制度》第三章第十二条',
-  });
+  const resolveApprovalCategory = (item) => {
+    const tid = String(item?.thread_id || '').trim().toLowerCase();
+    if (tid.startsWith('perm_')) return 'permission';
+    if (tid.startsWith('reimb_')) return 'reimbursement';
+    return 'purchase';
+  };
+
+  const APPROVAL_CATEGORY_META = {
+    permission: {
+      defaultTitle: '系统权限审批',
+      defaultReason: '系统访问权限申请',
+      defaultPolicyRef: '《信息安全与访问控制管理规范》',
+      defaultApproveComment: '同意权限申请',
+      defaultRejectComment: '暂不满足权限申请条件',
+    },
+    reimbursement: {
+      defaultTitle: '费用报销审批',
+      defaultReason: '日常业务费用报销',
+      defaultPolicyRef: '《企业财务报销与差旅管理规范》',
+      defaultApproveComment: '同意报销申请',
+      defaultRejectComment: '暂不满足报销条件',
+    },
+    purchase: {
+      defaultTitle: '企业大额采购审批确认单',
+      defaultReason: '业务必需物资采购',
+      defaultPolicyRef: '《企业IT资产采购与固定资产管理制度》第三章第十二条',
+      defaultApproveComment: '同意采购申请',
+      defaultRejectComment: '暂不满足采购条件',
+    },
+  };
+
+  const mapApprovalItem = (item = {}) => {
+    const category = resolveApprovalCategory(item);
+    const meta = APPROVAL_CATEGORY_META[category] || APPROVAL_CATEGORY_META.purchase;
+    const rawAmount = Number(item.total_price ?? item.amount ?? 0);
+    const safeAmount = Number.isFinite(rawAmount) ? rawAmount : 0;
+    const rawUnitPrice =
+      item.unit_price !== undefined && item.unit_price !== null
+        ? Number(item.unit_price)
+        : null;
+    return {
+      id: item.approval_id || item.id,
+      approval_id: item.approval_id || item.id,
+      thread_id: item.thread_id || '',
+      ticket_id: item.ticket_id || null,
+      purchase_id: item.purchase_id || null,
+      approval_category: category,
+      title: item.title || meta.defaultTitle,
+      item_name: item.item_name,
+      unit_price: Number.isFinite(rawUnitPrice) ? rawUnitPrice : null,
+      total_price: safeAmount,
+      amount: safeAmount,
+      quantity: item.quantity || 1,
+      department: item.department || '业务部门',
+      applicant:
+        item.applicant ||
+        item.applicant_name ||
+        item.applicant_username ||
+        `${item.department || '业务部门'}申请人`,
+      reason: item.reason || meta.defaultReason,
+      status: item.status || 'PENDING',
+      approver: item.approver || item.approver_name || item.approver_username || '',
+      comment: item.comment || '',
+      created_at: item.created_at || new Date().toLocaleDateString('zh-CN'),
+      policy_ref: item.policy_ref || meta.defaultPolicyRef,
+    };
+  };
 
   const fetchApprovals = async () => {
     if (!authStore.isAuthenticated || !authStore.canApprove) {
@@ -120,9 +169,14 @@ export const useApprovalStore = defineStore('approval', () => {
     loading.value = true;
     error.value = null;
     const normalizedAction = action.toLowerCase();
+    const targetItem = approvals.value.find(
+      (a) => a.approval_id === approvalId || a.id === approvalId
+    );
+    const category = resolveApprovalCategory(targetItem);
+    const meta = APPROVAL_CATEGORY_META[category] || APPROVAL_CATEGORY_META.purchase;
     const resolvedComment =
       comment.trim() ||
-      (normalizedAction === 'approve' ? '同意采购申请' : '暂不满足采购条件');
+      (normalizedAction === 'approve' ? meta.defaultApproveComment : meta.defaultRejectComment);
 
     try {
       const resp = await fetch('/api/v1/approval/action', {

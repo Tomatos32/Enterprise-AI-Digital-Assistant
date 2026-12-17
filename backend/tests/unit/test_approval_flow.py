@@ -17,7 +17,10 @@ from backend.core.task_manager import task_manager
 import backend.db.session as db_session_module
 import backend.graph.nodes.approval_node as approval_node_module
 import backend.api.v1.approval as approval_api_module
+import backend.tools.impl.permission_tools as permission_tools_module
 import backend.tools.impl.purchase_tools as purchase_tools_module
+import backend.tools.impl.reimbursement_tools as reimbursement_tools_module
+from backend.models.ticket import Ticket
 
 # Setup In-Memory SQLite Test Engine with StaticPool
 SQLALCHEMY_DATABASE_URL = "sqlite:///:memory:"
@@ -46,6 +49,8 @@ def setup_test_database():
     approval_node_module.SessionLocal = TestingSessionLocal
     approval_api_module.SessionLocal = TestingSessionLocal
     purchase_tools_module.SessionLocal = TestingSessionLocal
+    permission_tools_module.SessionLocal = TestingSessionLocal
+    reimbursement_tools_module.SessionLocal = TestingSessionLocal
     app.dependency_overrides[get_db] = override_get_db
     db = TestingSessionLocal()
     yield db
@@ -207,3 +212,57 @@ async def test_three_layer_chat_abort_api():
 
     await asyncio.sleep(0.05)
     assert task.cancelled() is True or task.done() is True
+
+
+def test_non_purchase_approval_syncs_linked_ticket_status(setup_test_database):
+    """Verifies perm_/reimb_ approval approve/reject syncs linked Ticket.status to APPROVED/REJECTED."""
+    db = setup_test_database
+    perm_res = permission_tools_module.grant_system_permission(
+        system_name="ZTNA",
+        permission_level="write",
+        reason="研发内网联调需要",
+        duration_days=30,
+        user_id="emp_rd",
+    )
+    assert perm_res["status"] == "SUCCESS"
+
+    resp_approve = client.post(
+        "/api/v1/approval/action",
+        json={"approval_id": perm_res["approval_id"], "action": "approve", "comment": "同意开通ZTNA"},
+    )
+    assert resp_approve.status_code == 200
+    d_app = resp_approve.json()
+    assert d_app["status"] == "SUCCESS"
+    assert d_app["db_status"] == "APPROVED"
+    assert d_app["ticket_status"] == "APPROVED"
+
+    db.expire_all()
+    perm_ticket = db.query(Ticket).filter(Ticket.ticket_id == perm_res["ticket_id"]).first()
+    assert perm_ticket is not None
+    assert perm_ticket.status == "APPROVED"
+    assert perm_ticket.approved_at is not None
+
+    reimb_res = reimbursement_tools_module.submit_reimbursement(
+        category="差旅交通费",
+        amount=480.0,
+        reason="客户现场拜访高铁费",
+        city_tier="一类",
+        user_id="emp_rd",
+    )
+    assert reimb_res["status"] == "SUCCESS"
+
+    resp_reject = client.post(
+        "/api/v1/approval/action",
+        json={"approval_id": reimb_res["approval_id"], "action": "reject", "comment": "缺少发票附件"},
+    )
+    assert resp_reject.status_code == 200
+    d_rej = resp_reject.json()
+    assert d_rej["status"] == "SUCCESS"
+    assert d_rej["db_status"] == "REJECTED"
+    assert d_rej["ticket_status"] == "REJECTED"
+
+    db.expire_all()
+    reimb_ticket = db.query(Ticket).filter(Ticket.ticket_id == reimb_res["ticket_id"]).first()
+    assert reimb_ticket is not None
+    assert reimb_ticket.status == "REJECTED"
+    assert "缺少发票附件" in (reimb_ticket.workflow_logs or "")

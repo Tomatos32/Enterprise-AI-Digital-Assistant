@@ -10,6 +10,7 @@ from langchain_core.messages import ToolMessage
 
 from backend.core.config import settings
 from backend.graph.state import AgentState
+from backend.tools.domain_extractors import TICKET_DRAFT_TOOLS, TICKET_DRAFT_TOOL_BUILDERS
 from backend.tools.impl.ticket_tools import normalize_ticket_draft
 from backend.tools.registry import ToolArgumentError, registry
 from backend.tools.slot_extractor import (
@@ -23,7 +24,7 @@ logger = logging.getLogger(__name__)
 def _resolve_target_tool(query: str, tool_hint: str) -> str:
     """Resolves canonical target tool name from router tool_hint or lexical fallback."""
     if tool_hint in (
-        "create_ticket",
+        *TICKET_DRAFT_TOOLS,
         "create_purchase",
         "send_email",
         "query_employee",
@@ -35,6 +36,28 @@ def _resolve_target_tool(query: str, tool_hint: str) -> str:
         return tool_hint
 
     q_lower = query.lower()
+    if any(k in q_lower for k in ("请假", "休假", "请年假", "休年假", "请病假", "请事假", "请婚假", "请产假", "陪产假", "育儿假", "调休")) and not any(
+        x in q_lower for x in ("折薪", "折算", "在职证明", "行政人事工单", "怎么", "几天", "多少天", "规定", "标准")
+    ):
+        return "apply_leave"
+    if any(k in q_lower for k in ("补打卡", "补卡", "考勤补卡", "考勤修正")) and not any(
+        x in q_lower for x in ("行政人事工单", "在职证明", "工牌", "怎么", "规定")
+    ):
+        return "apply_attendance_correction"
+    if any(k in q_lower for k in ("年假折薪", "未休年假折", "pip", "绩效改进", "晋升答辩", "职级晋升", "体检预约", "团建费", "团建经费")):
+        return "apply_hr_workflow"
+    if any(k in q_lower for k in ("商务招待", "客户招待", "超标住宿", "住宿超标", "超期报销", "逾期报销")):
+        return "apply_finance_special_request"
+    if any(k in q_lower for k in ("供应商准入", "非标合同", "到货验收", "采购验收", "资产入库", "固定资产入库", "三方对账", "三单匹配", "紧急采购补签", "廉洁举报")):
+        return "submit_procurement_service"
+    if any(k in q_lower for k in ("外部ai", "公有云ai", "脱敏评估", "开源协议", "开源商用", "密钥泄露", "key泄露", "绝密数据", "机密数据", "数据导出", "安全事件", "安全审查")):
+        return "submit_security_compliance"
+    if any(k in q_lower for k in ("客户退款", "客户赔付", "客户赔偿", "退款补偿")) and "工单" not in q_lower:
+        return "apply_customer_refund"
+    if any(k in q_lower for k in ("备用机", "测试机", "笔记本", "macbook", "thinkpad", "显示器", "设备")) and any(
+        k in q_lower for k in ("借用", "租借", "外借", "续借", "归还", "退还", "借一台", "借", "入职配发", "到期换新")
+    ) and not any(x in q_lower for x in ("库存", "inventory", "余量", "现货", "有货", "采购", "购买", "修复", "报修")):
+        return "request_it_asset"
     if any(
         k in q_lower
         for k in (
@@ -67,47 +90,31 @@ def _resolve_target_tool(query: str, tool_hint: str) -> str:
             "打不开",
             "报错",
             "无信号",
-            "设备借用",
-            "设备租借",
-            "借用备用机",
-            "租借备用机",
-            "借备用机",
-            "借用电脑",
-            "借用笔记本",
-            "借显示器",
+            "密码重置",
+            "重置密码",
+            "域账号",
+            "mfa",
+            "软件安装",
+            "安装授权",
             "修工位",
             "修网络",
             "修电脑",
             "在职证明",
             "收入证明",
-            "补打卡",
-            "补卡",
             "工牌补办",
             "门禁开通",
-            "报销特批",
-            "超标住宿",
-            "超标报销",
-            "住宿超标",
             "费用特批",
+            "报销特批",
             "财务特批",
             "差旅特批",
             "预算调整",
-            "安全审查",
-            "数据导出",
             "安全漏洞",
             "弱口令",
             "高危权限",
-            "开源商用",
             "客诉",
             "客户投诉",
             "售后升级",
             "客户售后",
-            "退款补偿",
-            "到货验收",
-            "采购验收",
-            "资产入库",
-            "固定资产入库",
-            "供应商准入",
         )
     ):
         return "create_ticket"
@@ -141,9 +148,9 @@ def _resolve_target_tool(query: str, tool_hint: str) -> str:
     ):
         return "query_inventory"
     if "grant_system_permission" in q_lower or (
-        any(k in q_lower for k in ("权限", "permission"))
+        any(k in q_lower for k in ("权限", "permission", "ztna", "零信任"))
         and any(v in q_lower for v in ("申请", "开通", "授予", "授权", "配置", "系统"))
-        and not any(x in q_lower for x in ("高危权限", "门禁", "制度", "规定", "工单", "权限矩阵"))
+        and not any(x in q_lower for x in ("高危权限", "门禁", "制度", "规定", "工单", "权限矩阵", "退款权限", "赔偿权限"))
     ):
         return "grant_system_permission"
     if "submit_reimbursement" in q_lower or (
@@ -292,18 +299,52 @@ async def tool_node(state: AgentState) -> Dict[str, Any]:
                     )
                     continue
 
-            if tool_name == "create_ticket":
-                draft = normalize_ticket_draft(
-                    canonical_args,
-                    draft_index=len(pending_ticket_drafts) + 1,
-                )
+            if tool_name in TICKET_DRAFT_TOOLS:
+                if tool_name == "create_ticket":
+                    draft = normalize_ticket_draft(
+                        canonical_args,
+                        draft_index=len(pending_ticket_drafts) + 1,
+                    )
+                else:
+                    builder_args = {k: v for k, v in canonical_args.items() if k != "user_id"}
+                    built = TICKET_DRAFT_TOOL_BUILDERS[tool_name](**builder_args)
+                    if built.get("rejected"):
+                        metadata["tool_executed"] = True
+                        metadata["policy_rejected"] = True
+                        ordered_msgs[idx] = ToolMessage(
+                            content=json.dumps(
+                                {
+                                    "status": "ERROR",
+                                    "rejected": True,
+                                    "policy_violation": built.get("policy_violation"),
+                                    "message": built["message"],
+                                },
+                                ensure_ascii=False,
+                            ),
+                            tool_call_id=call_id,
+                            name=tool_name,
+                        )
+                        continue
+                    draft = normalize_ticket_draft(
+                        built["draft"],
+                        draft_index=len(pending_ticket_drafts) + 1,
+                    )
                 pending_ticket_drafts.append(draft)
                 ticket_call_ids.append(call_id)
-                ticket_applicant_info = {
-                    k: canonical_args[k]
-                    for k in ("applicant_username", "applicant_name", "applicant_department")
-                    if canonical_args.get(k)
-                }
+                app_info_p1: Dict[str, Any] = {}
+                if state_uid and state_uid != "u_ws_default":
+                    app_info_p1["applicant_username"] = state_uid
+                elif canonical_args.get("applicant_username"):
+                    app_info_p1["applicant_username"] = str(canonical_args["applicant_username"]).strip()
+                if canonical_args.get("applicant_name") or metadata.get("display_name"):
+                    app_info_p1["applicant_name"] = str(
+                        canonical_args.get("applicant_name") or metadata.get("display_name")
+                    ).strip()
+                if canonical_args.get("applicant_department") or metadata.get("department"):
+                    app_info_p1["applicant_department"] = str(
+                        canonical_args.get("applicant_department") or metadata.get("department")
+                    ).strip()
+                ticket_applicant_info = app_info_p1
                 metadata["escalate_to_ticket_confirm"] = True
                 metadata["extracted_tool_args"] = dict(canonical_args)
                 continue
@@ -439,33 +480,69 @@ async def tool_node(state: AgentState) -> Dict[str, Any]:
         for k, v in extraction.slots.items()
         if not k.startswith("_") and k != "total_price" and v is not None
     }
-    if tool_name == "create_ticket":
-        raw_drafts = extraction.slots.get("_drafts")
-        if isinstance(raw_drafts, list) and raw_drafts:
-            drafts = [normalize_ticket_draft(d, draft_index=idx) for idx, d in enumerate(raw_drafts, 1)]
+    if tool_name in TICKET_DRAFT_TOOLS:
+        if tool_name == "create_ticket":
+            raw_drafts = extraction.slots.get("_drafts")
+            if isinstance(raw_drafts, list) and raw_drafts:
+                drafts = [normalize_ticket_draft(d, draft_index=idx) for idx, d in enumerate(raw_drafts, 1)]
+            else:
+                drafts = [normalize_ticket_draft(exec_args, draft_index=1)]
         else:
-            drafts = [normalize_ticket_draft(exec_args, draft_index=1)]
+            builder_args = {k: v for k, v in exec_args.items() if k != "user_id"}
+            built = TICKET_DRAFT_TOOL_BUILDERS[tool_name](**builder_args)
+            if built.get("rejected"):
+                metadata["tool_executed"] = True
+                metadata["policy_rejected"] = True
+                metadata["extracted_tool_args"] = exec_args
+                metadata.pop("escalate_to_approval", None)
+                metadata.pop("escalate_to_ticket_confirm", None)
+                metadata.pop("ticket_drafts", None)
+                rej_content = json.dumps(
+                    {
+                        "status": "ERROR",
+                        "rejected": True,
+                        "policy_violation": built.get("policy_violation"),
+                        "message": built["message"],
+                    },
+                    ensure_ascii=False,
+                )
+                new_messages.append(
+                    ToolMessage(content=rej_content, tool_call_id=f"call_{tool_name}_auto", name=tool_name)
+                )
+                metadata["tool_output"] = rej_content
+                return {
+                    "messages": new_messages,
+                    "metadata": metadata,
+                    "current_step": "tool_executed",
+                }
+            drafts = [normalize_ticket_draft(built["draft"], draft_index=1)]
 
         applicant_info: Dict[str, str] = {}
         meta_uid = str(metadata.get("applicant_username") or "").strip()
         if state_uid and state_uid != "u_ws_default":
             applicant_info["applicant_username"] = state_uid
-            exec_args["applicant_username"] = state_uid
+            if tool_name == "create_ticket":
+                exec_args["applicant_username"] = state_uid
         elif meta_uid and meta_uid != "u_ws_default":
             applicant_info["applicant_username"] = meta_uid
-            exec_args["applicant_username"] = meta_uid
+            if tool_name == "create_ticket":
+                exec_args["applicant_username"] = meta_uid
         raw_name = str(metadata.get("display_name") or metadata.get("applicant_name") or "").strip()
         if raw_name:
             applicant_info["applicant_name"] = raw_name
-            exec_args.setdefault("applicant_name", raw_name)
+            if tool_name == "create_ticket":
+                exec_args.setdefault("applicant_name", raw_name)
         raw_dept = str(metadata.get("department") or metadata.get("applicant_department") or "").strip()
         if raw_dept:
             applicant_info["applicant_department"] = raw_dept
-            exec_args.setdefault("applicant_department", raw_dept)
+            if tool_name == "create_ticket":
+                exec_args.setdefault("applicant_department", raw_dept)
 
         metadata["tool_executed"] = False
         metadata["escalate_to_ticket_confirm"] = True
         metadata["ticket_drafts"] = drafts
+        if tool_name != "create_ticket":
+            metadata["ticket_confirm_call_ids"] = [f"call_{tool_name}_auto"]
         if applicant_info:
             metadata["ticket_applicant"] = applicant_info
         metadata["extracted_tool_args"] = exec_args

@@ -634,3 +634,51 @@ async def test_slot_extractor_db_entity_lookup_and_line_budget(isolated_db_and_o
 
     lines = Path(slot_extractor.__file__).read_text(encoding="utf-8").splitlines()
     assert len(lines) <= 550
+
+
+@pytest.mark.asyncio
+async def test_apply_leave_single_and_multiturn_slot_extraction(isolated_db_and_offline_llm):
+    """Verifies apply_leave extracts real dates/days without fabrication and preserves multi-turn context."""
+    # 1. Single-turn with days (no fabricated start_date)
+    r1 = await extract_slots_for_tool("apply_leave", "我要请3天年假", [HumanMessage(content="我要请3天年假")])
+    assert r1.is_complete is True
+    assert r1.slots["leave_type"] == "年假"
+    assert r1.slots["days"] == 3.0
+    assert "start_date" not in r1.slots
+
+    # 2. Single-turn with single date -> implies days=1.0
+    r2 = await extract_slots_for_tool("apply_leave", "明天请年假", [HumanMessage(content="明天请年假")])
+    assert r2.is_complete is True
+    assert r2.slots["leave_type"] == "年假"
+    assert r2.slots["start_date"] == "明天"
+    assert r2.slots["days"] == 1.0
+
+    # 3. Single-turn with weekday range -> calculates span=3.0
+    r3 = await extract_slots_for_tool("apply_leave", "下周一到周三请年假", [HumanMessage(content="下周一到周三请年假")])
+    assert r3.is_complete is True
+    assert r3.slots["start_date"] == "下周一"
+    assert r3.slots["end_date"] == "周三"
+    assert r3.slots["days"] == 3.0
+
+    # 4. Bare request -> clarifies in 1 natural sentence; Turn 2 succeeds without _SWITCH_KWS abort
+    r4 = await extract_slots_for_tool("apply_leave", "我想请年假", [HumanMessage(content="我想请年假")])
+    assert r4.is_complete is False
+    assert r4.slots.get("leave_type") == "年假"
+    assert "请问您计划请假几天" in r4.clarification_question
+
+    turns = [
+        HumanMessage(content="我想请年假"),
+        AIMessage(content=r4.clarification_question),
+        HumanMessage(content="下周一请2天"),
+    ]
+    r5 = await extract_slots_for_tool(
+        "apply_leave",
+        "下周一请2天",
+        turns,
+        metadata={"pending_slot_tool": "apply_leave", "pending_slots": {"leave_type": "年假"}},
+    )
+    assert r5.is_complete is True
+    assert r5.merged_from_history is True
+    assert r5.slots["leave_type"] == "年假"
+    assert r5.slots["days"] == 2.0
+    assert r5.slots["start_date"] == "下周一"

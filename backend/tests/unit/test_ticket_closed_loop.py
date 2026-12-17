@@ -354,33 +354,44 @@ def test_invalid_transitions_reject_and_admin_cross_dept_override(client: TestCl
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "query, expected_dept, expected_type, expected_approval",
+    "query, expected_tool_hint, expected_dept, expected_type, expected_approval",
     [
-        ("帮我申请借用一台IT备用机，出差用3天", "IT", "ASSET_LOAN", True),
-        ("公司电脑一直蓝屏无法开机，帮我创建IT报修工单", "IT", "REPAIR", False),
-        ("请帮我提交一个行政人事工单，需要开具在职证明并补打卡", "HR", "HR_SERVICE", False),
-        ("我要申请超标住宿报销特批，昨晚客户接待酒店超出标准200元", "FINANCE", "FINANCE_REQUEST", True),
-        ("请帮我提交一个安全合规工单：申请导出测试环境客户脱敏数据", "SECURITY", "SECURITY_REVIEW", True),
-        ("有个VIP客户反馈系统交付延迟要求赔偿，提交客户售后升级工单", "CS", "CS_SUPPORT", False),
-        ("新采购的一批显示器已到货，申请采购管理部组织到货验收并登记入库", "PROCUREMENT", "PROCUREMENT_SERVICE", True),
+        ("帮我申请借用一台IT备用机，出差用3天", "request_it_asset", "IT", "ASSET_LOAN", True),
+        ("公司电脑一直蓝屏无法开机，帮我创建IT报修工单", "create_ticket", "IT", "REPAIR", False),
+        ("请帮我提交一个行政人事工单，需要开具在职证明并补打卡", "create_ticket", "HR", "HR_SERVICE", False),
+        ("我要申请超标住宿报销特批，昨晚客户接待酒店超出标准200元", "apply_finance_special_request", "FINANCE", "FINANCE_REQUEST", True),
+        ("请帮我提交一个安全合规工单：申请导出测试环境客户脱敏数据", "create_ticket", "SECURITY", "SECURITY_REVIEW", True),
+        ("有个VIP客户反馈系统交付延迟要求赔偿，提交客户售后升级工单", "create_ticket", "CS", "CS_SUPPORT", False),
+        ("新采购的一批显示器已到货，申请采购管理部组织到货验收并登记入库", "submit_procurement_service", "PROCUREMENT", "PROCUREMENT_SERVICE", True),
     ],
 )
 async def test_six_department_routing_and_slot_extraction(
     query: str,
+    expected_tool_hint: str,
     expected_dept: str,
     expected_type: str,
     expected_approval: bool,
 ):
-    """Verifies operational 6-department routing to create_ticket and slot classification."""
+    """Verifies operational 6-department routing and slot/draft classification."""
+    from backend.tools.domain_extractors import TICKET_DRAFT_TOOL_BUILDERS
+
     routed = await router_node({"messages": [HumanMessage(content=query)]})
     assert routed["intent"] == "tool", f"Query '{query}' got {routed}"
-    assert routed["metadata"].get("tool_hint") == "create_ticket"
+    assert routed["metadata"].get("tool_hint") == expected_tool_hint
 
-    slots_res = await extract_slots_for_tool("create_ticket", query, [HumanMessage(content=query)])
+    slots_res = await extract_slots_for_tool(expected_tool_hint, query, [HumanMessage(content=query)])
     assert slots_res.is_complete
-    assert slots_res.slots["department"] == expected_dept
-    assert slots_res.slots["ticket_type"] == expected_type
-    assert slots_res.slots["requires_approval"] is expected_approval
+    if expected_tool_hint == "create_ticket":
+        assert slots_res.slots["department"] == expected_dept
+        assert slots_res.slots["ticket_type"] == expected_type
+        assert slots_res.slots["requires_approval"] is expected_approval
+    else:
+        built = TICKET_DRAFT_TOOL_BUILDERS[expected_tool_hint](**slots_res.slots)
+        assert built["rejected"] is False
+        draft = built["draft"]
+        assert draft["department"] == expected_dept
+        assert draft["ticket_type"] == expected_type
+        assert draft["requires_approval"] is expected_approval
 
 
 @pytest.mark.asyncio

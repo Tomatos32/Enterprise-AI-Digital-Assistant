@@ -34,10 +34,10 @@ from backend.graph.state import AgentState
 
 
 def test_tool_registry_openai_schema_export():
-    """Tests ToolRegistry schema generation compliant with OpenAI / Qwen specs (8 tools, sorted)."""
+    """Tests ToolRegistry schema generation compliant with OpenAI / Qwen specs (16 tools, sorted)."""
     tools_schema = registry.get_openai_tools()
     assert isinstance(tools_schema, list)
-    assert len(tools_schema) == 8
+    assert len(tools_schema) == 16
 
     ordered_names = [t["function"]["name"] for t in tools_schema]
     assert ordered_names == sorted(ordered_names)
@@ -51,6 +51,14 @@ def test_tool_registry_openai_schema_export():
         "search_knowledge_base",
         "grant_system_permission",
         "submit_reimbursement",
+        "apply_leave",
+        "apply_attendance_correction",
+        "apply_hr_workflow",
+        "request_it_asset",
+        "apply_finance_special_request",
+        "submit_procurement_service",
+        "submit_security_compliance",
+        "apply_customer_refund",
     }
     assert callable(grant_system_permission)
     assert callable(submit_reimbursement)

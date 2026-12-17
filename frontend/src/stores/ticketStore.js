@@ -35,6 +35,20 @@ export const DEFAULT_TICKET_TYPES = [
     description: '在职证明、考勤异常核对、工牌补办与入转调离事务',
   },
   {
+    code: 'LEAVE_REQUEST',
+    label: '请休假申请',
+    default_department: 'HR',
+    requires_approval: true,
+    description: '年假、病假、事假、婚假、产假及调休申请，需按规则由主管审核',
+  },
+  {
+    code: 'ATTENDANCE_CORRECTION',
+    label: '考勤补卡',
+    default_department: 'HR',
+    requires_approval: true,
+    description: '漏打卡或异常考勤补卡申请，需直属主管审核确认',
+  },
+  {
     code: 'PROCUREMENT_SERVICE',
     label: '采购与验收服务',
     default_department: 'PROCUREMENT',

@@ -537,3 +537,432 @@ async def test_ws_thought_steps_concise_copy_and_no_confidence_leak(monkeypatch)
     )
     assert "0.9125" not in non_source_frames_text_2
     assert "置信度" not in non_source_frames_text_2
+
+
+@pytest.mark.asyncio
+async def test_ws_direct_write_tool_emits_ticket_created_event(monkeypatch):
+    """Verifies non-resume direct-write tool persistence emits realtime WS ticket_created event."""
+    import json
+    from types import SimpleNamespace
+    from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, ToolMessage
+    from starlette.websockets import WebSocketState
+    import backend.api.v1.chat_ws as chat_ws_module
+    from backend.api.v1.chat_ws import process_ws_chat_stream
+
+    class _FakeWS:
+        def __init__(self) -> None:
+            self.client_state = WebSocketState.CONNECTED
+            self.sent: list[dict] = []
+
+        async def send_text(self, text: str) -> None:
+            self.sent.append(json.loads(text))
+
+    perm_payload = json.dumps(
+        {
+            "status": "SUCCESS",
+            "ticket_id": "TICK-20261216-9911",
+            "approval_id": "APP-20261216-9911",
+            "title": "系统权限申请：ZTNA (write)",
+            "description": "申请 ZTNA 权限",
+            "ticket_type": "GENERAL",
+            "ticket_type_label": "通用工单",
+            "department": "IT",
+            "department_name": "IT运维部",
+            "priority": "P3",
+            "ticket_status": "PENDING_APPROVAL",
+            "requires_approval": True,
+            "system_name": "ZTNA",
+            "permission_level": "write",
+        },
+        ensure_ascii=False,
+    )
+
+    class _DirectToolGraph:
+        async def astream_events(self, initial_state, config, version="v2"):
+            yield {"event": "on_chain_start", "name": "router", "metadata": {}, "tags": [], "data": {}}
+            yield {"event": "on_chain_start", "name": "tool", "metadata": {}, "tags": [], "data": {}}
+            yield {"event": "on_chain_start", "name": "generate", "metadata": {}, "tags": [], "data": {}}
+            yield {
+                "event": "on_chat_model_stream",
+                "name": "LocalEnterpriseChatModel",
+                "metadata": {"langgraph_node": "generate"},
+                "tags": [],
+                "data": {"chunk": AIMessageChunk(content="已为您提交 ZTNA 权限申请，请在「工单中心」查看进展。")},
+            }
+            yield {"event": "on_chain_end", "name": "generate", "metadata": {}, "tags": [], "data": {}}
+
+        def get_state(self, config):
+            return SimpleNamespace(
+                next=(),
+                tasks=[],
+                values={
+                    "messages": [
+                        HumanMessage(content="申请 ZTNA 读写权限，用于日常开发"),
+                        ToolMessage(content=perm_payload, tool_call_id="call_perm_1", name="grant_system_permission"),
+                        AIMessage(content="已为您提交 ZTNA 权限申请，请在「工单中心」查看进展。"),
+                    ],
+                    "context": [],
+                    "intent": "tool",
+                    "current_step": "completed",
+                    "metadata": {"tool_executed": True, "answer_kind": "tool"},
+                },
+            )
+
+    monkeypatch.setattr(chat_ws_module, "SessionLocal", TestingSessionLocal)
+    monkeypatch.setattr(chat_ws_module, "graph", _DirectToolGraph())
+    ws = _FakeWS()
+    await process_ws_chat_stream(
+        ws,  # type: ignore[arg-type]
+        "client_direct_ticket_1",
+        {"message": "申请 ZTNA 读写权限，用于日常开发", "session_id": "sess_dt_1", "thread_id": "t_dt_1"},
+    )
+    ticket_frames = [p for p in ws.sent if p.get("type") == "ticket_created"]
+    assert len(ticket_frames) == 1
+    assert ticket_frames[0]["count"] == 1
+    assert ticket_frames[0]["tickets"][0]["ticket_id"] == "TICK-20261216-9911"
+    assert ticket_frames[0]["tickets"][0]["status"] == "PENDING_APPROVAL"
+
+
+@pytest.mark.asyncio
+async def test_task_manager_identity_unregister_and_request_id_guard():
+    """Verifies identity-safe TaskManager unregister/remove and request_id abort guard."""
+    import asyncio
+    from backend.core.task_manager import TaskManager
+
+    tm = TaskManager()
+    tid = "t_tm_race_0092"
+
+    async def _sleep_forever() -> None:
+        try:
+            await asyncio.sleep(10)
+        except asyncio.CancelledError:
+            raise
+
+    old_task = asyncio.create_task(_sleep_forever())
+    tm.register_task(tid, old_task, request_id="req_old")
+    assert tm.get_task(tid) is old_task
+    assert tm.get_request_id(tid) == "req_old"
+
+    new_task = asyncio.create_task(_sleep_forever())
+    tm.register_task(tid, new_task, request_id="req_new")
+    await asyncio.sleep(0)
+    assert old_task.cancelled() is True or old_task.done() is True
+    assert tm.get_task(tid) is new_task
+    assert tm.get_request_id(tid) == "req_new"
+
+    # Old exiting task callback cannot unregister new_task
+    assert tm.unregister_task(tid, task=old_task) is False
+    assert tm.remove_task(tid, task=old_task) is False
+    assert tm.get_task(tid) is new_task
+    assert tm.get_request_id(tid) == "req_new"
+
+    # Stale request_id cannot abort new_task
+    assert tm.abort_task(tid, request_id="req_old") is False
+    assert (await tm.aabort_task(tid, request_id="req_old", timeout=0.05)) is False
+    assert tm.get_task(tid) is new_task
+    assert not new_task.done()
+
+    # Matching request_id aborts and awaits exit
+    assert (await tm.aabort_task(tid, request_id="req_new", timeout=0.2)) is True
+    assert new_task.done() is True
+    assert tm.get_task(tid) is None
+    assert tm.get_request_id(tid) is None
+
+
+@pytest.mark.asyncio
+async def test_http_abort_awaits_task_and_clears_dangling_checkpoint(monkeypatch):
+    """Verifies POST /api/v1/chat/abort awaits active task exit and clears dangling next/ticket state."""
+    import asyncio
+    from typing import Any, TypedDict
+    from langgraph.checkpoint.memory import MemorySaver
+    from langgraph.graph import END, StateGraph
+    from langgraph.types import interrupt
+    import backend.api.v1.chat as chat_api_module
+    from backend.api.v1.chat import ChatAbortRequest, abort_chat_generation
+    from backend.core.task_manager import task_manager
+
+    class _MockAbortState(TypedDict, total=False):
+        metadata: dict[str, Any]
+        ticket_drafts: list[dict[str, Any]]
+        current_step: str
+
+    async def _tc_node(state: _MockAbortState) -> dict[str, Any]:
+        interrupt({"drafts": [{"draft_id": "draft_1", "title": "旧草稿"}]})
+        return {"current_step": "tc_done"}
+
+    async def _gen_node(state: _MockAbortState) -> dict[str, Any]:
+        return {"current_step": "completed"}
+
+    builder = StateGraph(_MockAbortState)
+    builder.add_node("ticket_confirm", _tc_node)
+    builder.add_node("generate", _gen_node)
+    builder.set_entry_point("ticket_confirm")
+    builder.add_edge("ticket_confirm", "generate")
+    builder.add_edge("generate", END)
+    local_graph = builder.compile(checkpointer=MemorySaver())
+
+    thread_id = "t_http_abort_ckpt_0092"
+    cfg = {"configurable": {"thread_id": thread_id}}
+    await local_graph.ainvoke(
+        {
+            "metadata": {
+                "request_id": "req_http_0092",
+                "escalate_to_ticket_confirm": True,
+                "ticket_confirm_call_ids": ["call_1"],
+                "ticket_applicant": {"applicant_username": "emp_rd"},
+            },
+            "ticket_drafts": [{"draft_id": "draft_1", "title": "旧草稿"}],
+        },
+        config=cfg,
+    )
+    assert local_graph.get_state(cfg).next == ("ticket_confirm",)
+
+    monkeypatch.setattr(chat_api_module, "graph", local_graph)
+
+    cleanup_finished = False
+
+    async def _cancellable_worker() -> None:
+        nonlocal cleanup_finished
+        try:
+            await asyncio.sleep(10)
+        except asyncio.CancelledError:
+            await asyncio.sleep(0.02)
+            cleanup_finished = True
+            raise
+
+    worker_task = asyncio.create_task(_cancellable_worker())
+    await asyncio.sleep(0)
+    task_manager.register_task(thread_id, worker_task, request_id="req_http_0092")
+
+    with TestingSessionLocal() as db:
+        direct_res = await abort_chat_generation(
+            ChatAbortRequest(thread_id=thread_id, request_id="req_http_0092"),
+            db=db,
+            current_user=None,
+        )
+
+    assert direct_res["status"] == "SUCCESS"
+    assert direct_res["task_cancelled"] is True
+    assert direct_res["checkpointer_snapshot_saved"] is True
+    assert direct_res["request_id"] == "req_http_0092"
+    assert cleanup_finished is True
+    assert worker_task.done() is True
+
+    snap = local_graph.get_state(cfg)
+    assert snap.next == ()
+    assert snap.values["ticket_drafts"] == []
+    assert snap.values["metadata"]["status"] == "CANCELLED"
+    assert "escalate_to_ticket_confirm" not in snap.values["metadata"]
+    assert "ticket_confirm_call_ids" not in snap.values["metadata"]
+    assert "ticket_applicant" not in snap.values["metadata"]
+
+    # Also verify HTTP POST route with TestClient preserves response contract and cleans checkpoint
+    thread_id_http = "t_http_abort_rest_0092"
+    cfg_http = {"configurable": {"thread_id": thread_id_http}}
+    await local_graph.ainvoke(
+        {
+            "metadata": {"request_id": "req_rest_0092", "escalate_to_ticket_confirm": True},
+            "ticket_drafts": [{"draft_id": "draft_2", "title": "旧REST草稿"}],
+        },
+        config=cfg_http,
+    )
+    resp = client.post(
+        "/api/v1/chat/abort",
+        json={"thread_id": thread_id_http, "request_id": "req_rest_0092"},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "SUCCESS"
+    assert body["checkpointer_snapshot_saved"] is True
+    assert local_graph.get_state(cfg_http).next == ()
+
+
+def test_ws_native_abort_frame_rbacs_and_single_cancelled_event(monkeypatch):
+    """Verifies WS native abort/cancel frame cancels active stream, enforces 403 RBAC, and emits one cancelled event."""
+    import asyncio
+    from typing import Any, TypedDict
+    from langchain_core.messages import AIMessage
+    from langgraph.checkpoint.memory import MemorySaver
+    from langgraph.graph import END, StateGraph
+    import backend.api.v1.chat_ws as chat_ws_module
+
+    class _SlowState(TypedDict, total=False):
+        messages: list[Any]
+        user_id: str
+        session_id: str
+        metadata: dict[str, Any]
+        ticket_drafts: list[dict[str, Any]]
+        current_step: str
+
+    async def _slow_generate(state: _SlowState) -> dict[str, Any]:
+        await asyncio.sleep(3.0)
+        return {"messages": [AIMessage(content="不应输出")], "current_step": "completed"}
+
+    b = StateGraph(_SlowState)
+    b.add_node("generate", _slow_generate)
+    b.set_entry_point("generate")
+    b.add_edge("generate", END)
+    slow_graph = b.compile(checkpointer=MemorySaver())
+
+    monkeypatch.setattr(chat_ws_module, "SessionLocal", TestingSessionLocal)
+    monkeypatch.setattr(chat_ws_module, "graph", slow_graph)
+
+    tok_a = client.post("/api/v1/auth/switch-role", json={"username": "emp_rd"}).json()["data"]["access_token"]
+    tok_b = client.post("/api/v1/auth/switch-role", json={"username": "employee"}).json()["data"]["access_token"]
+
+    thread_id = "t_ws_native_abort_0092"
+    session_id = "s_ws_native_abort_0092"
+    req_id = "req_ws_abort_0092"
+
+    with (
+        client.websocket_connect(f"/api/v1/ws/chat/client_owner_0092?token={tok_a}") as ws_owner,
+        client.websocket_connect(f"/api/v1/ws/chat/client_other_0092?token={tok_b}") as ws_other,
+    ):
+        ws_owner.send_json(
+            {
+                "message": "帮我分析全公司季度预算情况",
+                "thread_id": thread_id,
+                "session_id": session_id,
+                "request_id": req_id,
+            }
+        )
+        start_frame = ws_owner.receive_json()
+        assert start_frame["type"] == "start"
+        assert start_frame["request_id"] == req_id
+        node_frame = ws_owner.receive_json()
+        assert node_frame["type"] == "node_start"
+        assert node_frame["request_id"] == req_id
+
+        # Cross-user abort must be rejected with 403
+        ws_other.send_json(
+            {
+                "type": "abort",
+                "thread_id": thread_id,
+                "session_id": session_id,
+                "request_id": req_id,
+            }
+        )
+        rbac_err = ws_other.receive_json()
+        assert rbac_err["type"] == "error"
+        assert rbac_err["status"] == 403
+
+        # Owner sends native WS abort frame -> exactly one cancelled frame with request_id
+        ws_owner.send_json(
+            {
+                "type": "abort",
+                "thread_id": thread_id,
+                "session_id": session_id,
+                "request_id": req_id,
+            }
+        )
+        frames: list[dict[str, Any]] = []
+        for _ in range(10):
+            frame = ws_owner.receive_json()
+            frames.append(frame)
+            if frame.get("type") == "cancelled":
+                break
+        cancelled_frames = [f for f in frames if f.get("type") == "cancelled"]
+        assert len(cancelled_frames) == 1
+        assert cancelled_frames[0]["request_id"] == req_id
+        assert cancelled_frames[0]["thread_id"] == thread_id
+
+        # Ping afterwards confirms no duplicate cancelled frame was queued
+        ws_owner.send_json({"type": "ping", "timestamp": 12345})
+        pong = ws_owner.receive_json()
+        assert pong["type"] == "pong"
+
+        # Idle "cancel" frame also works cleanly
+        ws_owner.send_json(
+            {
+                "type": "cancel",
+                "thread_id": thread_id,
+                "session_id": session_id,
+                "request_id": "req_idle_cancel",
+            }
+        )
+        idle_cancel = ws_owner.receive_json()
+        assert idle_cancel["type"] == "cancelled"
+        assert idle_cancel["request_id"] == "req_idle_cancel"
+
+    snap = slow_graph.get_state({"configurable": {"thread_id": thread_id}})
+    assert snap.next == ()
+    assert snap.values["metadata"]["status"] == "CANCELLED"
+
+
+@pytest.mark.asyncio
+async def test_ws_request_id_propagated_across_stream_frames(monkeypatch):
+    """Verifies request_id (explicit or derived from trace_id) is propagated across all stream frames."""
+    import json
+    from types import SimpleNamespace
+    from langchain_core.messages import AIMessage, AIMessageChunk
+    from starlette.websockets import WebSocketState
+    import backend.api.v1.chat_ws as chat_ws_module
+    from backend.api.v1.chat_ws import process_ws_chat_stream
+
+    class _FakeWS:
+        def __init__(self) -> None:
+            self.client_state = WebSocketState.CONNECTED
+            self.sent: list[dict] = []
+
+        async def send_text(self, text: str) -> None:
+            self.sent.append(json.loads(text))
+
+    class _ReqIdGraph:
+        async def astream_events(self, initial_state, config, version="v2"):
+            yield {"event": "on_chain_start", "name": "router", "metadata": {}, "tags": [], "data": {}}
+            yield {"event": "on_chain_start", "name": "generate", "metadata": {}, "tags": [], "data": {}}
+            yield {
+                "event": "on_chat_model_stream",
+                "name": "LocalEnterpriseChatModel",
+                "metadata": {"langgraph_node": "generate"},
+                "tags": [],
+                "data": {"chunk": AIMessageChunk(content="收到，已处理。")},
+            }
+            yield {"event": "on_chain_end", "name": "generate", "metadata": {}, "tags": [], "data": {}}
+
+        def get_state(self, config):
+            return SimpleNamespace(
+                next=(),
+                tasks=[],
+                values={
+                    "messages": [AIMessage(content="收到，已处理。")],
+                    "context": [],
+                    "intent": "chat",
+                    "current_step": "completed",
+                    "metadata": {"answer_kind": "general"},
+                },
+            )
+
+    monkeypatch.setattr(chat_ws_module, "SessionLocal", TestingSessionLocal)
+    monkeypatch.setattr(chat_ws_module, "graph", _ReqIdGraph())
+
+    # 1. Explicit request_id
+    ws1 = _FakeWS()
+    await process_ws_chat_stream(
+        ws1,  # type: ignore[arg-type]
+        "client_reqid_1",
+        {
+            "message": "你好",
+            "session_id": "sess_reqid_1",
+            "thread_id": "t_reqid_1",
+            "request_id": "req_explicit_0092",
+        },
+    )
+    types1 = {f.get("type") for f in ws1.sent}
+    assert {"start", "node_start", "token", "complete"}.issubset(types1)
+    assert all(f.get("request_id") == "req_explicit_0092" for f in ws1.sent)
+
+    # 2. Omitted request_id derives from trace_id
+    ws2 = _FakeWS()
+    await process_ws_chat_stream(
+        ws2,  # type: ignore[arg-type]
+        "client_reqid_2",
+        {
+            "message": "你好",
+            "session_id": "sess_reqid_2",
+            "thread_id": "t_reqid_2",
+            "trace_id": "1234567890abcdef9999",
+        },
+    )
+    assert all(f.get("request_id") == "req_1234567890ab" for f in ws2.sent)
+

@@ -146,7 +146,21 @@ TICKET_TYPE_REGISTRY: Dict[str, Dict[str, Any]] = {
         "label": "行政人事",
         "default_department": "HR",
         "requires_approval": False,
-        "description": "考勤修正、在职证明、工牌门禁及行政后勤服务",
+        "description": "在职证明、工牌门禁及常规行政后勤服务",
+    },
+    "LEAVE_REQUEST": {
+        "code": "LEAVE_REQUEST",
+        "label": "请休假申请",
+        "default_department": "HR",
+        "requires_approval": True,
+        "description": "年假、病假、事假、婚假、产假、陪产假、育儿假及调休申请，需按工龄与天数审批",
+    },
+    "ATTENDANCE_CORRECTION": {
+        "code": "ATTENDANCE_CORRECTION",
+        "label": "考勤补卡",
+        "default_department": "HR",
+        "requires_approval": True,
+        "description": "考勤漏打卡补卡申请（3个工作日内提交，每月上限3次，需直属主管审批）",
     },
     "FINANCE_REQUEST": {
         "code": "FINANCE_REQUEST",
@@ -217,6 +231,34 @@ TICKET_SLA_DURATIONS: Dict[str, Dict[str, int]] = {
     "P3": {"response": 14400, "resolve": 86400},
     "P4": {"response": 28800, "resolve": 172800},
 }
+
+CS_SEVERITY_PRIORITY_MAP: Dict[str, str] = {
+    "CRITICAL": "P1",
+    "MAJOR": "P2",
+    "MINOR": "P3",
+}
+
+CS_SEVERITY_SLA_NOTES: Dict[str, Dict[str, str]] = {
+    "CRITICAL": {"priority": "P1", "response_sla": "< 10 分钟", "resolution_sla": "< 1 小时"},
+    "MAJOR": {"priority": "P2", "response_sla": "< 30 分钟", "resolution_sla": "< 4 小时"},
+    "MINOR": {"priority": "P3", "response_sla": "< 2 小时", "resolution_sla": "< 24 小时"},
+}
+
+
+def map_cs_severity_to_priority(text: str, default: str = "P2") -> str:
+    """Maps customer-service severity labels (Critical/Major/Minor) to canonical P0-P4 priorities."""
+    raw = str(text or "")
+    low = raw.lower()
+    if any(k in low for k in ("critical", "p0", "全员阻塞", "系统瘫痪", "严重故障", "核心不可用")):
+        return "P0" if "p0" in low else CS_SEVERITY_PRIORITY_MAP["CRITICAL"]
+    if any(k in low for k in ("p1", "紧急", "严重客诉", "大面积")):
+        return CS_SEVERITY_PRIORITY_MAP["CRITICAL"]
+    if any(k in low for k in ("major", "p2", "vip", "重要", "交付延迟", "核心功能")):
+        return CS_SEVERITY_PRIORITY_MAP["MAJOR"]
+    if any(k in low for k in ("minor", "p3", "一般", "轻微", "普通咨询")):
+        return CS_SEVERITY_PRIORITY_MAP["MINOR"]
+    norm_default = str(default or "P2").strip().upper()
+    return norm_default if norm_default in TICKET_SLA_METRICS else "P2"
 
 _SLA_COMPLETED_STATUSES = {"RESOLVED", "CLOSED", "REJECTED", "DONE", "COMPLETED"}
 _SLA_RESOLVED_COMPLETION_STATUSES = {"RESOLVED", "CLOSED", "DONE", "COMPLETED"}

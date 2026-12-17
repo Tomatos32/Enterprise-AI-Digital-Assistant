@@ -23,6 +23,7 @@ from backend.core.departments import (
     get_ticket_type_meta,
     list_departments_meta,
     list_ticket_types_meta,
+    map_cs_severity_to_priority,
     resolve_ticket_creation_fields,
 )
 from backend.core.http_pool import close_if_not_pooled
@@ -46,29 +47,38 @@ _TICKET_DEPT_CUES: Dict[str, Tuple[Tuple[str, int], ...]] = {
     "SECURITY": (
         ("信息安全与合规部", 3), ("信息安全", 2), ("安全合规", 2), ("安全审查", 2),
         ("数据导出", 2), ("脱敏", 2), ("高危权限", 2), ("开源商用", 2),
-        ("安全漏洞", 2), ("弱口令", 2), ("安全报备", 2),
+        ("安全漏洞", 2), ("弱口令", 2), ("安全报备", 2), ("密钥泄露", 2),
+        ("trufflehog", 2), ("外部ai", 2), ("公有云ai", 2), ("gpl", 2), ("agpl", 2),
     ),
     "FINANCE": (
         ("财务部", 3), ("财务特批", 2), ("报销特批", 2), ("超标住宿", 2),
         ("超标报销", 2), ("住宿超标", 2), ("费用特批", 2), ("差旅特批", 2),
+        ("商务招待", 2), ("超期报销", 2), ("逾期报销", 2),
         ("预算调整", 2), ("报销", 1), ("超标", 1), ("发票", 1), ("财务", 1),
     ),
     "PROCUREMENT": (
         ("采购管理部", 3), ("到货验收", 2), ("采购验收", 2), ("资产入库", 2),
-        ("固定资产入库", 2), ("供应商准入", 2), ("验收", 1), ("采购", 1),
+        ("固定资产入库", 2), ("供应商准入", 2), ("非标合同", 2), ("三方对账", 2),
+        ("三单匹配", 2), ("紧急采购", 2), ("廉洁举报", 2), ("验收", 1), ("采购", 1),
     ),
     "CS": (
         ("客户服务部", 3), ("售后升级", 2), ("客户售后", 2), ("客户投诉", 2),
-        ("客诉", 2), ("退款补偿", 2), ("vip客户", 2), ("赔偿", 1), ("客服", 1),
+        ("客诉", 2), ("退款补偿", 2), ("vip客户", 2), ("critical", 2),
+        ("major", 2), ("minor", 2), ("服务降级", 2), ("赔偿", 1), ("客服", 1),
     ),
     "HR": (
         ("行政人事部", 3), ("人力资源部", 3), ("在职证明", 2), ("收入证明", 2),
         ("离职证明", 2), ("补打卡", 2), ("补卡", 2), ("考勤修正", 2),
+        ("请假", 2), ("休假", 2), ("年假", 2), ("病假", 2), ("事假", 2),
+        ("婚假", 2), ("产假", 2), ("陪产假", 2), ("育儿假", 2), ("调休", 2),
+        ("晋升", 2), ("体检", 2), ("团建", 2), ("pip", 2),
         ("工牌补办", 2), ("补办工牌", 2), ("工牌", 2), ("人事工单", 2), ("行政工单", 2),
         ("门禁", 1), ("考勤", 1),
     ),
     "IT": (
         ("it运维部", 3), ("备用机", 2), ("设备借用", 2), ("故障报修", 2),
+        ("密码重置", 2), ("重置密码", 2), ("域账号", 2), ("mfa", 2),
+        ("动态令牌", 2), ("软件安装", 2), ("安装授权", 2), ("正版软件", 2),
         ("网络", 1), ("vpn", 1), ("电脑", 1), ("wifi", 1), ("wi-fi", 1),
         ("蓝屏", 1), ("闪退", 1), ("卡顿", 1), ("很卡", 1), ("掉线", 1), ("it", 1),
     ),
@@ -188,7 +198,14 @@ def _infer_priority(text: str) -> str:
     low = raw.lower()
     if pm := re.search(r"\b(P[0-4])\b", raw, re.I):
         return pm.group(1).upper()
-    return next((p for p, cues in _PRIORITY_RULES if any(k in low for k in cues)), "P3")
+    if any(k in low for k in ("critical", "major", "minor")):
+        return map_cs_severity_to_priority(raw, default="P3")
+    matched = next((p for p, cues in _PRIORITY_RULES if any(k in low for k in cues)), None)
+    if matched:
+        return matched
+    if _infer_department(raw) == "CS" and any(k in low for k in ("vip", "交付延迟", "客诉", "客户投诉")):
+        return map_cs_severity_to_priority(raw, default="P2")
+    return "P3"
 
 
 def _infer_ticket_type_and_approval(text: str, dept: str) -> Tuple[str, bool]:
@@ -201,6 +218,15 @@ def _infer_ticket_type_and_approval(text: str, dept: str) -> Tuple[str, bool]:
         return "ASSET_LOAN", True
     if dept == "IT" and has_repair:
         return "REPAIR", False
+    if dept == "HR":
+        is_explicit_general_hr = any(
+            k in low for k in ("在职证明", "收入证明", "离职证明", "工牌", "行政人事工单", "人事工单")
+        )
+        if not is_explicit_general_hr:
+            if any(k in low for k in ("请假", "休假", "年假", "病假", "事假", "婚假", "产假", "陪产假", "育儿假", "调休")):
+                return "LEAVE_REQUEST", True
+            if any(k in low for k in ("补打卡", "补卡", "考勤修正", "漏打卡")):
+                return "ATTENDANCE_CORRECTION", True
     tt = _DEPT_DEFAULT_TICKET.get(dept, "GENERAL")
     return tt, default_requires_approval(tt)
 
@@ -448,7 +474,7 @@ def normalize_ticket_draft(
     title = str(raw_draft.get("title") or "").strip()[:200]
     description = str(raw_draft.get("description") or "").strip()
 
-    return {
+    result_draft: Dict[str, Any] = {
         "draft_id": draft_id,
         "title": title,
         "description": description,
@@ -467,6 +493,10 @@ def normalize_ticket_draft(
             "action": str(sla["action"]),
         },
     }
+    raw_source_tool = str(raw_draft.get("source_tool") or "").strip()
+    if raw_source_tool:
+        result_draft["source_tool"] = raw_source_tool
+    return result_draft
 
 
 def build_ticket_draft_confirm_payload(
@@ -681,8 +711,8 @@ async def adistill_ticket_drafts(
         "你是企业工单草稿提炼器。请结合近几轮上下文，将用户诉求提炼为 1 张或多张语义完整的工单草稿"
         "（若包含多个不同事项如借设备+修网络，请拆分为多条；单一诉求保持 1 条）。\n"
         "部门与类型对照：\n"
-        "- IT: ASSET_LOAN(设备/备用机借用), REPAIR(故障报修/断网/蓝屏), GENERAL(常规IT支持)\n"
-        "- HR: HR_SERVICE(在职证明/补打卡/考勤/工牌/门禁)\n"
+        "- IT: ASSET_LOAN(设备/备用机借用), REPAIR(故障报修/断网/蓝屏/密码重置/软件授权), GENERAL(常规IT支持)\n"
+        "- HR: LEAVE_REQUEST(年假/病假/事假等请休假), ATTENDANCE_CORRECTION(考勤补打卡), HR_SERVICE(在职证明/工牌/门禁)\n"
         "- FINANCE: FINANCE_REQUEST(差旅超标/费用/预算特批)\n"
         "- SECURITY: SECURITY_REVIEW(数据导出/高危权限/安全合规审查)\n"
         "- PROCUREMENT: PROCUREMENT_SERVICE(到货验收/资产入库/供应商准入)\n"

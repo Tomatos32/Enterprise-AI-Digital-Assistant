@@ -59,8 +59,10 @@
             </div>
             <div class="text-[11px] text-text-secondary flex flex-wrap items-center gap-x-2 gap-y-0.5">
               <span v-if="item.department_name">{{ item.department_name }}</span>
-              <span v-if="item.department_name && item.ticket_type_label">·</span>
-              <span v-if="item.ticket_type_label">{{ item.ticket_type_label }}</span>
+              <span v-if="item.department_name && (item.ticket_type_label || item.ticket_type)">·</span>
+              <span v-if="item.ticket_type_label || item.ticket_type">
+                {{ item.ticket_type_label || resolveTicketTypeLabel(item) }}
+              </span>
             </div>
           </div>
 
@@ -178,14 +180,18 @@
               {{ singleDraft.title || '未命名工单' }}
             </div>
             <span
-              class="shrink-0 px-2 py-0.5 text-[11px] font-medium rounded-md border"
+              class="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded-md border"
               :class="
                 singleDraft.requires_approval
-                  ? 'bg-bg-card border-border-card text-status-approval'
-                  : 'bg-bg-card border-border-subtle text-text-secondary'
+                  ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-700/60 text-amber-900 dark:text-amber-200'
+                  : 'bg-bg-card border-border-card text-text-main'
               "
             >
-              {{ singleDraft.requires_approval ? '需主管审核' : '确认即受理' }}
+              <component
+                :is="singleDraft.requires_approval ? ShieldCheck : CheckCircle2"
+                class="w-3 h-3 shrink-0"
+              />
+              <span>{{ singleDraft.requires_approval ? '需主管审批' : '确认即受理' }}</span>
             </span>
           </div>
 
@@ -307,14 +313,18 @@
                     第 {{ idx + 1 }} 张 · {{ resolveDepartmentName(draft) }}
                   </span>
                   <span
-                    class="px-1.5 py-0.5 text-[10px] font-medium rounded border"
+                    class="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-medium rounded border"
                     :class="
                       draft.requires_approval
-                        ? 'bg-bg-card border-border-card text-status-approval'
-                        : 'bg-bg-card border-border-subtle text-text-secondary'
+                        ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-700/60 text-amber-900 dark:text-amber-200'
+                        : 'bg-bg-card border-border-card text-text-main'
                     "
                   >
-                    {{ draft.requires_approval ? '需审核' : '直派' }}
+                    <component
+                      :is="draft.requires_approval ? ShieldCheck : CheckCircle2"
+                      class="w-2.5 h-2.5 shrink-0"
+                    />
+                    <span>{{ draft.requires_approval ? '需主管审批' : '确认即受理' }}</span>
                   </span>
                 </div>
 
@@ -714,6 +724,7 @@ import {
   ClipboardList,
   Maximize2,
   Pencil,
+  ShieldCheck,
   Trash2,
   X,
   XCircle,
@@ -858,21 +869,37 @@ const departmentOptions = computed(() => {
   return Array.from(seen.values());
 });
 
+const TICKET_TYPE_FALLBACK_LABELS = {
+  ASSET_LOAN: '设备租借',
+  REPAIR: '故障报修',
+  HR_SERVICE: '行政人事服务',
+  LEAVE_REQUEST: '请休假申请',
+  ATTENDANCE_CORRECTION: '考勤补卡',
+  PROCUREMENT_SERVICE: '采购与验收服务',
+  FINANCE_REQUEST: '财务特批与报销',
+  SECURITY_REVIEW: '安全合规审核',
+  CS_SUPPORT: '客户售后协同',
+  GENERAL: '综合事务工单',
+};
+
 const ticketTypeOptions = computed(() => {
   const fromPayload = props.draftData?.ticket_type_options;
   if (Array.isArray(fromPayload) && fromPayload.length > 0) {
-    return fromPayload.map((t) => ({
-      code: String(t.code || '').trim().toUpperCase(),
-      label: String(t.label || t.code || '').trim(),
-      requires_approval: Boolean(t.requires_approval),
-    }));
+    return fromPayload.map((t) => {
+      const code = String(t.code || '').trim().toUpperCase();
+      return {
+        code,
+        label: String(t.label || TICKET_TYPE_FALLBACK_LABELS[code] || code).trim(),
+        requires_approval: Boolean(t.requires_approval),
+      };
+    });
   }
   const seen = new Map();
   for (const d of localDrafts.value) {
     if (d.ticket_type && !seen.has(d.ticket_type)) {
       seen.set(d.ticket_type, {
         code: d.ticket_type,
-        label: d.ticket_type_label || d.ticket_type,
+        label: d.ticket_type_label || TICKET_TYPE_FALLBACK_LABELS[d.ticket_type] || d.ticket_type,
         requires_approval: Boolean(d.requires_approval),
       });
     }
@@ -900,8 +927,14 @@ const resolveDepartmentName = (draft) => {
 
 const resolveTicketTypeLabel = (draft) => {
   if (!draft) return '';
-  const match = ticketTypeOptions.value.find((opt) => opt.code === draft.ticket_type);
-  return match?.label || draft.ticket_type_label || draft.ticket_type;
+  const code = String(draft.ticket_type || '').trim().toUpperCase();
+  const match = ticketTypeOptions.value.find((opt) => opt.code === code);
+  return (
+    match?.label ||
+    draft.ticket_type_label ||
+    TICKET_TYPE_FALLBACK_LABELS[code] ||
+    code
+  );
 };
 
 const syncDepartmentMeta = (draft) => {

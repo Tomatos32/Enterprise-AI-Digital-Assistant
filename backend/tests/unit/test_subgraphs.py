@@ -314,7 +314,7 @@ async def test_reimbursement_blocks_llm_fabricated_amount(monkeypatch: pytest.Mo
 @pytest.mark.parametrize(
     "query, expected_intent, expected_tool_hint",
     [
-        ("我要申请超标住宿报销特批，昨晚客户接待酒店超出标准200元", "tool", "create_ticket"),
+        ("我要申请超标住宿报销特批，昨晚客户接待酒店超出标准200元", "tool", "apply_finance_special_request"),
         ("申请报销特批", "tool", "create_ticket"),
         ("请帮我提交一个安全合规工单：申请导出测试环境客户脱敏数据", "tool", "create_ticket"),
         ("出差住宿报销标准和发票规定是什么？", "retrieve", None),
@@ -423,4 +423,4 @@ def test_context_window_preserves_new_tool_essential_keys():
     assert "verbose_note_0" not in trimmed_reimb
     for k in ("ticket_id", "approval_id", "category", "amount"):
         assert k in trimmed_reimb
-    assert len(registry.get_openai_tools()) == 8
+    assert len(registry.get_openai_tools()) == 16

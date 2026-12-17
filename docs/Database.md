@@ -292,7 +292,7 @@ erDiagram
 | `ticket_id` | `VARCHAR(50)` | UNIQUE, INDEX, NOT NULL | - | 工单业务编号 (`TICK-YYYYMMDD-NNNN`) |
 | `title` | `VARCHAR(200)` | NOT NULL | - | 工单标题 |
 | `description` | `TEXT` | NOT NULL | - | 工单详细描述 |
-| `ticket_type` | `VARCHAR(50)` | NOT NULL | `'GENERAL'` | 类型：`ASSET_LOAN`, `REPAIR`, `HR_SERVICE`, `FINANCE_REQUEST`, `SECURITY_REVIEW`, `CS_SUPPORT`, `PROCUREMENT_SERVICE`, `GENERAL` |
+| `ticket_type` | `VARCHAR(50)` | NOT NULL | `'GENERAL'` | 类型（10 类）：`ASSET_LOAN`, `REPAIR`, `HR_SERVICE`, `LEAVE_REQUEST` (`Issue-0091`), `ATTENDANCE_CORRECTION` (`Issue-0091`), `FINANCE_REQUEST`, `SECURITY_REVIEW`, `CS_SUPPORT`, `PROCUREMENT_SERVICE`, `GENERAL`（`VARCHAR(50)` 直接容纳，无需 DDL/Alembic 变更） |
 | `requires_approval` | `BOOLEAN` | NOT NULL | `0` (`False`) | 是否需要主管审批前置流转 |
 | `priority` | `VARCHAR(20)` | NOT NULL | `'P3'` | 优先级：`P0` ~ `P4` |
 | `department` | `VARCHAR(50)` | NOT NULL | `'IT'` | 规范受理部门代码：`IT`, `HR`, `PROCUREMENT`, `FINANCE`, `SECURITY`, `CS` |

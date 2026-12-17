@@ -577,3 +577,43 @@ async def test_tier2_safety_guard_blocks_llm_symptom_fault_misfire(monkeypatch: 
     assert guarded["intent"] == "chat"
     assert guarded["tool_hint"] is None
     assert guarded["reason"] == "safety_guard_symptom_only_fault"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "query, expected_intent, expected_tool_hint",
+    [
+        # Leave & HR actions -> tool
+        ("请年假", "tool", "apply_leave"),
+        ("我想请年假", "tool", "apply_leave"),
+        ("我要请3天年假", "tool", "apply_leave"),
+        ("明天请年假", "tool", "apply_leave"),
+        ("下周一到周三请年假", "tool", "apply_leave"),
+        ("昨天早上忘打卡，申请补打卡", "tool", "apply_attendance_correction"),
+        ("申请未休年假折薪，今年有4天未休", "tool", "apply_hr_workflow"),
+        # IT / Finance / Procurement / Security / CS actions -> tool
+        ("借测试机5天", "tool", "request_it_asset"),
+        ("申请商务招待，北京客户3人我方2人，预算1500元", "tool", "apply_finance_special_request"),
+        ("非标合同审查", "tool", "submit_procurement_service"),
+        ("外部AI脱敏评估", "tool", "submit_security_compliance"),
+        ("客户退款3000元", "tool", "apply_customer_refund"),
+        ("重置域账号密码", "tool", "create_ticket"),
+        ("申请ZTNA权限", "tool", "grant_system_permission"),
+        # Policy inquiries MUST stay retrieve with ZERO false tool triggers
+        ("年假有几天？", "retrieve", None),
+        ("病假怎么扣工资？", "retrieve", None),
+        ("商务招待标准是什么？", "retrieve", None),
+        ("出差住宿标准是什么？", "retrieve", None),
+        ("退款权限规定是什么？", "retrieve", None),
+    ],
+)
+async def test_kb_domain_action_vs_policy_disambiguation_matrix(
+    query: str,
+    expected_intent: str,
+    expected_tool_hint: str | None,
+) -> None:
+    """Verifies all KB actionable requests route to exact tools while policy questions stay retrieve."""
+    res = await router_node({"messages": [HumanMessage(content=query)]})
+    assert res["intent"] == expected_intent, f"Query '{query}' got {res}"
+    if expected_tool_hint is not None:
+        assert res["metadata"].get("tool_hint") == expected_tool_hint

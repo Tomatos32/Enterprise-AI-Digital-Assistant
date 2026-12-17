@@ -264,7 +264,21 @@ const hasFeedback = computed(
 const isUser = computed(() => props.message.role === 'user');
 
 const isActivelyTyping = computed(
-  () => !isUser.value && props.message.isStreaming && !props.message.completed
+  () =>
+    !isUser.value &&
+    props.message.isStreaming &&
+    !props.message.completed &&
+    !props.message.aborted
+);
+
+const isTerminalMessage = computed(() =>
+  Boolean(
+    props.message.aborted ||
+      props.message.completed ||
+      !props.message.isStreaming ||
+      props.message.interruptData ||
+      props.message.ticketDraftData
+  )
 );
 
 const showThoughtBadge = computed(() => {
@@ -280,6 +294,9 @@ const showThoughtBadge = computed(() => {
 });
 
 const thoughtStatus = computed(() => {
+  if (isTerminalMessage.value) {
+    return 'completed';
+  }
   if (props.message.isThinking || (props.message.isStreaming && !props.message.content)) {
     return 'thinking';
   }

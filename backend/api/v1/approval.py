@@ -2,16 +2,20 @@
 
 import asyncio
 from contextlib import nullcontext
-from typing import ContextManager, Dict, Any, Optional, Tuple
+from datetime import datetime
+import json
+from typing import ContextManager, Dict, Any, List, Optional, Tuple
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from langgraph.types import Command
+from backend.core.departments import format_utc_iso
 from backend.core.exceptions import PermissionDeniedError
 from backend.core.rbac import RoleEnum, UserPayload, get_current_user, get_optional_current_user
 from backend.core.saga_orchestrator import compensate_rejected_approval
 from backend.db.session import get_db, get_static_pool_lock
 from backend.models.approval import Approval
+from backend.models.ticket import Ticket
 from backend.graph.workflow import graph
 from backend.api.v1.workflow import dispatch_webhook_async
 
@@ -74,6 +78,69 @@ def _reload_approval(db: Session, approval_id: str) -> Optional[Approval]:
         return db.query(Approval).filter(Approval.approval_id == approval_id).first()
 
 
+def _sync_linked_non_purchase_ticket(
+    db: Session,
+    app_obj: Approval,
+    act: str,
+    current_user: Optional[UserPayload],
+) -> Optional[str]:
+    """Synchronizes linked Ticket status and workflow_logs for perm_/reimb_ non-purchase approvals."""
+    ticket_id = str(getattr(app_obj, "ticket_id", None) or "").strip()
+    if not ticket_id:
+        return None
+    pool_lock: ContextManager[Any] = get_static_pool_lock(db.get_bind()) or nullcontext()
+    with pool_lock:
+        ticket = db.query(Ticket).filter(Ticket.ticket_id == ticket_id).first()
+        if ticket is None:
+            return None
+
+        prev_status = str(ticket.status or "PENDING_APPROVAL").upper()
+        next_status = "APPROVED" if act == "approve" else "REJECTED"
+        now_utc = datetime.utcnow()
+        actor_username = current_user.username if current_user else (app_obj.approver_username or "system")
+        actor_name = (
+            (current_user.display_name or current_user.username)
+            if current_user
+            else (app_obj.approver_name or "部门主管")
+        )
+        actor_role = current_user.role.value if current_user else "manager"
+
+        logs: List[Dict[str, Any]] = []
+        raw_logs = getattr(ticket, "workflow_logs", None)
+        if raw_logs:
+            try:
+                parsed = json.loads(raw_logs)
+                if isinstance(parsed, list):
+                    logs = parsed
+            except (TypeError, ValueError):
+                logs = []
+        logs.append(
+            {
+                "action": act,
+                "from_status": prev_status,
+                "to_status": next_status,
+                "actor_username": actor_username,
+                "actor_name": actor_name,
+                "actor_role": actor_role,
+                "comment": app_obj.comment or ("审批通过" if act == "approve" else "审核已驳回"),
+                "timestamp": now_utc.strftime("%Y-%m-%d %H:%M:%S"),
+                "timestamp_utc": format_utc_iso(now_utc),
+            }
+        )
+
+        ticket.status = next_status
+        ticket.reviewer_username = actor_username
+        ticket.reviewer_name = actor_name
+        ticket.review_comment = app_obj.comment
+        if act == "approve":
+            ticket.approved_at = now_utc
+        ticket.workflow_logs = json.dumps(logs, ensure_ascii=False)
+        ticket.updated_at = now_utc
+        db.commit()
+        db.refresh(ticket)
+        return next_status
+
+
 @router.post("/action")
 async def process_approval_action(
     req: ApprovalActionRequest,
@@ -112,35 +179,49 @@ async def process_approval_action(
         }
 
     approver_signature = _format_approver_signature(current_user)
+    is_non_purchase_ticket_approval = (
+        getattr(app_obj, "purchase_id", None) is None
+        and str(getattr(app_obj, "thread_id", "") or "").startswith(("perm_", "reimb_"))
+    )
 
-    # 2. Resume LangGraph Execution via Command(resume=...) from persisted thread checkpoint
-    config = {"configurable": {"thread_id": app_obj.thread_id}}
-    graph_res = None
-    resume_payload = {
-        "action": act,
-        "approval_id": app_obj.approval_id,
-        "approver_username": app_obj.approver_username,
-        "approver_name": app_obj.approver_name,
-        "comment": app_obj.comment,
-    }
-    try:
-        if hasattr(graph, "aget_state"):
-            await graph.aget_state(config)
-        elif hasattr(graph, "get_state"):
-            await asyncio.to_thread(graph.get_state, config)
-        graph_res = await graph.ainvoke(Command(resume=resume_payload), config=config)
-    except Exception as e:
-        graph_res = {"error": str(e)}
-
-    if act == "reject":
-        await asyncio.to_thread(
-            compensate_rejected_approval,
-            approval_id=app_obj.approval_id,
-            reason=app_obj.comment,
-            approver_username=app_obj.approver_username,
-            approver_name=app_obj.approver_name,
-            db=db,
+    graph_res: Optional[Dict[str, Any]] = None
+    synced_ticket_status: Optional[str] = None
+    if is_non_purchase_ticket_approval:
+        synced_ticket_status = await asyncio.to_thread(
+            _sync_linked_non_purchase_ticket,
+            db,
+            app_obj,
+            act,
+            current_user,
         )
+    else:
+        # 2. Resume LangGraph Execution via Command(resume=...) from persisted thread checkpoint
+        config = {"configurable": {"thread_id": app_obj.thread_id}}
+        resume_payload = {
+            "action": act,
+            "approval_id": app_obj.approval_id,
+            "approver_username": app_obj.approver_username,
+            "approver_name": app_obj.approver_name,
+            "comment": app_obj.comment,
+        }
+        try:
+            if hasattr(graph, "aget_state"):
+                await graph.aget_state(config)
+            elif hasattr(graph, "get_state"):
+                await asyncio.to_thread(graph.get_state, config)
+            graph_res = await graph.ainvoke(Command(resume=resume_payload), config=config)
+        except Exception as e:
+            graph_res = {"error": str(e)}
+
+        if act == "reject":
+            await asyncio.to_thread(
+                compensate_rejected_approval,
+                approval_id=app_obj.approval_id,
+                reason=app_obj.comment,
+                approver_username=app_obj.approver_username,
+                approver_name=app_obj.approver_name,
+                db=db,
+            )
 
     reloaded = await asyncio.to_thread(_reload_approval, db, req.approval_id)
     if reloaded is not None:
@@ -181,7 +262,16 @@ async def process_approval_action(
         "action": act,
         "approver": approver_signature,
         "db_status": app_obj.status,
-        "graph_output": str(graph_res.get("messages", [])[-1].content) if graph_res and "messages" in graph_res else "Resumed"
+        "ticket_status": synced_ticket_status,
+        "graph_output": (
+            f"Linked ticket {app_obj.ticket_id} synced to {synced_ticket_status}"
+            if is_non_purchase_ticket_approval and synced_ticket_status
+            else (
+                str(graph_res.get("messages", [])[-1].content)
+                if graph_res and "messages" in graph_res
+                else "Resumed"
+            )
+        ),
     }
 
 

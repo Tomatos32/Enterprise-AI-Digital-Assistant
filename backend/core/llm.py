@@ -343,8 +343,52 @@ class LocalEnterpriseChatModel(BaseChatModel):
                         )
                     )
 
-            if "search_knowledge_base" in bound_names and any(
-                k in q_lower for k in ("制度", "规章", "规范", "政策", "sop", "细则", "标准", "年假", "借用期限")
+            is_leave_policy_q = any(
+                k in q_lower for k in ("几天", "多少天", "怎么算", "怎么扣", "扣工资", "规定", "制度", "条件", "标准", "？", "?")
+            )
+            is_leave_action = (
+                "apply_leave" in bound_names
+                and not is_leave_policy_q
+                and (
+                    any(k in q_lower for k in ("请假", "休假"))
+                    or (
+                        any(k in q_lower for k in ("年假", "病假", "事假", "婚假", "产假", "陪产假", "育儿假", "调休"))
+                        and any(v in q_lower for v in ("请", "休", "申请"))
+                        and not any(x in q_lower for x in ("请问", "请教", "折薪"))
+                    )
+                )
+            )
+            if is_leave_action:
+                lt_match = next(
+                    (lt for lt in ("陪产假", "育儿假", "年假", "病假", "事假", "婚假", "产假", "调休") if lt in query),
+                    "年假",
+                )
+                d_match = re.search(r"(\d+(?:\.\d+)?)\s*(?:个?工作)?天", query)
+                sd_match = re.search(r"(今天|明天|后天|下周[一二三四五六日天]|本周[一二三四五六日天]|\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?|\d{1,2}月\d{1,2}[日号]?)", query)
+                leave_args: Dict[str, Any] = {"leave_type": lt_match}
+                if d_match:
+                    leave_args["days"] = float(d_match.group(1))
+                if sd_match:
+                    leave_args["start_date"] = sd_match.group(1)
+                if "days" in leave_args or "start_date" in leave_args:
+                    planned_calls.append(
+                        ToolCall(
+                            id="call_local_apply_leave_1",
+                            name="apply_leave",
+                            args=leave_args,
+                            type="tool_call",
+                        )
+                    )
+                else:
+                    return AIMessage(
+                        content=f"请问您计划请假几天或从哪天开始休假？已识别假期类型：{lt_match}，补充具体天数或日期（如「3天」或「下周一请2天」）后我将立即为您生成请假工单草稿。",
+                        tool_calls=[],
+                        response_metadata={"model_name": self.model_name, "local_fallback": True},
+                    )
+
+            if "search_knowledge_base" in bound_names and not is_leave_action and (
+                any(k in q_lower for k in ("制度", "规章", "规范", "政策", "sop", "细则", "标准", "借用期限"))
+                or ("年假" in q_lower and is_leave_policy_q)
             ):
                 planned_calls.append(
                     ToolCall(

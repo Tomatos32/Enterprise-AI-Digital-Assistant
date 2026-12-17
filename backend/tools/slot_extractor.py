@@ -19,6 +19,7 @@ from backend.core.metrics import record_slot_extraction_event
 from backend.core.resilience import async_retry_with_backoff
 from backend.models.inventory import Inventory
 from backend.models.user import User
+from backend.tools.domain_extractors import DOMAIN_CLARIFICATION_MARKERS, DOMAIN_CROSS_SWITCH, DOMAIN_LLM_SCHEMAS, DOMAIN_TOOLS, extract_domain_tool_slots, merge_domain_llm_slots, should_preserve_clarification_for_tool, validate_domain_tool_slots
 from backend.tools.impl.ticket_tools import adistill_ticket_drafts, normalize_ticket_draft
 
 logger = logging.getLogger(__name__)
@@ -127,10 +128,10 @@ class SlotExtractionResult:
     def is_complete(self) -> bool:
         return len(self.missing_slots) == 0
 
-_CLARIFICATION_MARKERS = {"create_purchase": ("为确保采购申请准确提交并核对审批额度，请补充以下信息：", "为确保采购审批单准确提交，请补充以下信息："), "approval": ("为确保采购申请准确提交并核对审批额度，请补充以下信息：", "为确保采购审批单准确提交，请补充以下信息："), "send_email": ("为确保邮件准确发送，请补充以下信息：", "企业通讯录中存在多位名为", "未在企业通讯录中查询到名为"), "create_ticket": ("为确保工单准确派发与处理，请补充以下信息：",), "query_employee": ("为准确查询员工档案信息，请补充以下信息：",), "query_inventory": ("为准确查询设备与物料库存，请补充以下信息：",), "search_knowledge_base": ("为准确检索企业规章制度，请补充以下信息：",), "grant_system_permission": ("为确保系统权限申请准确提交并进入审批流程，请补充以下信息：",), "submit_reimbursement": ("为确保报销申请准确提交并进入财务审批，请补充以下信息：",)}
+_CLARIFICATION_MARKERS = {**{"create_purchase": ("为确保采购申请准确提交并核对审批额度，请补充以下信息：", "为确保采购审批单准确提交，请补充以下信息："), "approval": ("为确保采购申请准确提交并核对审批额度，请补充以下信息：", "为确保采购审批单准确提交，请补充以下信息："), "send_email": ("为确保邮件准确发送，请补充以下信息：", "企业通讯录中存在多位名为", "未在企业通讯录中查询到名为"), "create_ticket": ("为确保工单准确派发与处理，请补充以下信息：",), "query_employee": ("为准确查询员工档案信息，请补充以下信息：",), "query_inventory": ("为准确查询设备与物料库存，请补充以下信息：",), "search_knowledge_base": ("为准确检索企业规章制度，请补充以下信息：",), "grant_system_permission": ("为确保系统权限申请准确提交并进入审批流程，请补充以下信息：",), "submit_reimbursement": ("为确保报销申请准确提交并进入财务审批，请补充以下信息：",)}, **DOMAIN_CLARIFICATION_MARKERS}
 _CANCEL_WORDS = {"取消", "算了", "不用了", "先不办了", "先不买了", "不发了", "不提了", "先算了", "放弃", "退出", "cancel"}
-_SWITCH_KWS = ("怎么报销", "报销标准", "住宿标准", "差旅标准", "年假", "请假", "借用期限", "规章制度", "管理规定", "你是谁", "你好", "您好", "谢谢", "再见", "帮我翻译", "写一段代码")
-_CROSS_SWITCH = {"create_purchase": ("发邮件", "发封邮件", "创建工单", "提个工单", "查库存", "查员工", "申请权限", "提交报销"), "approval": ("发邮件", "发封邮件", "创建工单", "提个工单", "查库存", "查员工", "申请权限", "提交报销"), "send_email": ("申请采购", "发起审批", "创建工单", "提个工单", "查库存", "申请权限", "提交报销"), "create_ticket": ("申请采购", "发起审批", "发邮件", "发封邮件", "提交报销"), "query_employee": ("申请采购", "发起审批", "发邮件", "创建工单"), "query_inventory": ("申请采购", "发起审批", "发邮件", "创建工单"), "grant_system_permission": ("申请采购", "发起审批", "发邮件", "创建工单", "查库存", "提交报销"), "submit_reimbursement": ("申请采购", "发起审批", "发邮件", "创建工单", "查库存", "申请权限")}
+_SWITCH_KWS = ("怎么报销", "报销标准", "住宿标准", "差旅标准", "年假有几天", "年假几天", "年假规定", "年假制度", "年假怎么算", "请假规定", "请假制度", "请假怎么算", "借用期限", "规章制度", "管理规定", "你是谁", "你好", "您好", "谢谢", "再见", "帮我翻译", "写一段代码")
+_CROSS_SWITCH = {**{"create_purchase": ("发邮件", "发封邮件", "创建工单", "提个工单", "查库存", "查员工", "申请权限", "提交报销"), "approval": ("发邮件", "发封邮件", "创建工单", "提个工单", "查库存", "查员工", "申请权限", "提交报销"), "send_email": ("申请采购", "发起审批", "创建工单", "提个工单", "查库存", "申请权限", "提交报销"), "create_ticket": ("申请采购", "发起审批", "发邮件", "发封邮件", "提交报销"), "query_employee": ("申请采购", "发起审批", "发邮件", "创建工单"), "query_inventory": ("申请采购", "发起审批", "发邮件", "创建工单"), "grant_system_permission": ("申请采购", "发起审批", "发邮件", "创建工单", "查库存", "提交报销"), "submit_reimbursement": ("申请采购", "发起审批", "发邮件", "创建工单", "查库存", "申请权限")}, **DOMAIN_CROSS_SWITCH}
 def _same_tool(a: Optional[str], b: Optional[str]) -> bool:
     return bool(a) and (a == b or {a, b} == {"create_purchase", "approval"})
 def _id_clar_tool(txt: str) -> Optional[str]:
@@ -153,7 +154,7 @@ def detect_pending_clarification_context(messages: Sequence[BaseMessage], metada
     qc = re.sub(r"[\s,，。！？!?.~～]+", "", active_q).lower()
     if not pending_tool or not qc or qc in _CANCEL_WORDS or active_q.strip().startswith("/") or any(k in qc for k in _CROSS_SWITCH.get(pending_tool, ())):
         return None
-    if any(k in qc for k in _SWITCH_KWS) and not ((pending_tool in ("create_purchase", "approval") and parse_purchase_amount(active_q) is not None) or (pending_tool == "send_email" and ("@" in active_q or "{{EMAIL_" in active_q))):
+    if any(k in qc for k in _SWITCH_KWS) and not should_preserve_clarification_for_tool(pending_tool, active_q) and not ((pending_tool in ("create_purchase", "approval") and parse_purchase_amount(active_q) is not None) or (pending_tool == "send_email" and ("@" in active_q or "{{EMAIL_" in active_q))):
         return None
     prior_turns: List[str] = []
     while idx >= 0:
@@ -326,7 +327,7 @@ def _extract_reimbursement_slots(turns: Sequence[str], *, is_followup: bool = Fa
     nat = [] if rm else [c for t in turns if len(c := re.sub(r"^(?:请问|请帮我|麻烦帮我|麻烦|帮我|请|我要|我想|需要|提交|申请|办理|登记|一笔|费用报销|报销单|报销|的)+", "", re.sub(r"(?:金额|报销(?:金额)?|共|共计)\s*(?:为|是|:|：)?\s*[￥¥]?\s*\d+(?:\.\d{1,2})?\s*(?:元|块钱|块|rmb)?|[￥¥]?\s*\d+(?:\.\d{1,2})?\s*(?:元|块钱|块|rmb)", "", _RECEIPT_RE.sub(" ", _DATE_RE.sub(" ", t)), flags=re.I)).strip(" ，,。；;！？!?:：的")) >= 3 and c not in cat_stops]
     reason = rm.group(1).strip() if rm else ("；".join(dict.fromkeys(nat))[:200] if nat else None)
     return {k: v for k, v in (("category", cat), ("amount", amts[-1] if amts else None), ("reason", reason), ("expense_date", exp_date), ("receipt_no", rec_no)) if v is not None}
-_LLM_SCHEMAS = {"create_purchase": '{"item_name":string|null,"quantity":int|null,"unit_price":number|null,"total_price":number|null,"department":string|null,"reason":string|null}', "approval": '{"item_name":string|null,"quantity":int|null,"unit_price":number|null,"total_price":number|null,"department":string|null,"reason":string|null}', "send_email": '{"to_email":string|null,"recipient_name":string|null,"recipient_department":string|null,"subject":string|null,"body":string|null}', "query_employee": '{"name":string|null,"department":string|null}', "query_inventory": '{"item_name":string|null,"category":string|null}', "search_knowledge_base": '{"query":string|null,"category":string|null}', "grant_system_permission": '{"system_name":string|null,"permission_level":"read"|"write"|"admin"|null,"reason":string|null,"duration_days":int|null}', "submit_reimbursement": '{"category":string|null,"amount":number|null,"reason":string|null,"expense_date":string|null,"receipt_no":string|null}'}
+_LLM_SCHEMAS = {**{"create_purchase": '{"item_name":string|null,"quantity":int|null,"unit_price":number|null,"total_price":number|null,"department":string|null,"reason":string|null}', "approval": '{"item_name":string|null,"quantity":int|null,"unit_price":number|null,"total_price":number|null,"department":string|null,"reason":string|null}', "send_email": '{"to_email":string|null,"recipient_name":string|null,"recipient_department":string|null,"subject":string|null,"body":string|null}', "query_employee": '{"name":string|null,"department":string|null}', "query_inventory": '{"item_name":string|null,"category":string|null}', "search_knowledge_base": '{"query":string|null,"category":string|null}', "grant_system_permission": '{"system_name":string|null,"permission_level":"read"|"write"|"admin"|null,"reason":string|null,"duration_days":int|null}', "submit_reimbursement": '{"category":string|null,"amount":number|null,"reason":string|null,"expense_date":string|null,"receipt_no":string|null}'}, **DOMAIN_LLM_SCHEMAS}
 async def _invoke_slot_extractor_llm(prompt_messages: List[BaseMessage], timeout_sec: float) -> Optional[str]:
     if (llm := get_slot_extractor_llm(timeout_sec=timeout_sec, max_tokens=360)) is None:
         return None
@@ -385,6 +386,8 @@ def _merge_llm_slots_safely(tool_name: str, det: Dict[str, Any], llm_p: Dict[str
         _pick_valid(merged, "reason", llm_p.get("reason"), lambda s: len(s) >= 2)
         _pick_valid(merged, "expense_date", llm_p.get("expense_date"), lambda s: bool(_DATE_RE.search(s)))
         _pick_valid(merged, "receipt_no", llm_p.get("receipt_no"), lambda s: len(s) >= 4)
+    elif tool_name in DOMAIN_TOOLS:
+        return merge_domain_llm_slots(tool_name, det, llm_p, turns)
     return merged
 
 _SIMPLE_CLARIFICATIONS: Dict[str, Tuple[str, str, Callable[[str], bool], str]] = {
@@ -450,6 +453,9 @@ def _validate_and_build_clarification(tool_name: str, raw_slots: Dict[str, Any],
             return SlotExtractionResult(tool_name, {req_k: val, **({opt_k: (str(slots[opt_k]).strip().upper() if tool_name == "search_knowledge_base" else str(slots[opt_k]).strip())} if slots.get(opt_k) else {})}, [], "", extraction_method, False, [], merged_from_history)
         slots.pop(req_k, None)
         missing.append(req_k)
+    elif tool_name in DOMAIN_TOOLS:
+        clean_d, dom_missing, dom_clar = validate_domain_tool_slots(tool_name, slots, metadata)
+        return SlotExtractionResult(tool_name, clean_d, dom_missing, dom_clar, extraction_method, False, [], merged_from_history)
     pub = {k: v for k, v in slots.items() if not k.startswith("_") and v is not None}
     if tool_name == "send_email":
         pub.update({k: slots[k] for k in ("_recipient_name", "_recipient_department") if slots.get(k)})
@@ -507,7 +513,7 @@ async def extract_slots_for_tool(tool_name: str, query: str, messages: Sequence[
         turns.append(query.strip())
     turns = turns or [query]
     extractors = {"create_purchase": lambda: _extract_purchase_slots(turns, meta), "approval": lambda: _extract_purchase_slots(turns, meta), "send_email": lambda: _extract_email_slots(turns, is_followup=merged), "query_employee": lambda: _extract_employee_slots(turns, is_followup=merged), "query_inventory": lambda: _extract_inventory_slots(turns, is_followup=merged), "search_knowledge_base": lambda: _extract_kb_slots(turns), "grant_system_permission": lambda: _extract_permission_slots(turns, is_followup=merged), "submit_reimbursement": lambda: _extract_reimbursement_slots(turns, is_followup=merged)}
-    det_slots = extractors[tool_name]() if tool_name in extractors else {}
+    det_slots = extract_domain_tool_slots(tool_name, turns, meta, is_followup=merged) if tool_name in DOMAIN_TOOLS else (extractors[tool_name]() if tool_name in extractors else {})
     for k, v in pending_slots.items():
         if v is not None:
             det_slots.setdefault(k, v)

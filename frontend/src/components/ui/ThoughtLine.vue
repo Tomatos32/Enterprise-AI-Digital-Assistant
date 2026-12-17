@@ -78,7 +78,15 @@ const workRef = ref(null);
 const doneRef = ref(null);
 const timerRef = ref(null);
 
-let ds = 0;
+const isValidExternalElapsed = (val) =>
+  val !== '' &&
+  val != null &&
+  typeof val !== 'boolean' &&
+  Number.isFinite(Number(val)) &&
+  Number(val) >= 0;
+
+let ds = isValidExternalElapsed(props.elapsed) ? Math.round(Number(props.elapsed) * 10) : 0;
+const timerText = ref(fmt(ds));
 let timerIntervalId = null;
 let motionQuery = null;
 let widthObserver = null;
@@ -99,9 +107,7 @@ const trough = computed(() => Math.max(0.25, 1 - depth.value));
 const sheen = computed(() => props.shimmer && !reduce.value);
 const toggle = computed(() => hasTrace.value && props.collapsible);
 const hasGlyph = computed(() => props.glyph !== 'none' || Boolean(slots.glyph));
-const hasExternalElapsed = computed(
-  () => props.elapsed != null && Number.isFinite(Number(props.elapsed))
-);
+const hasExternalElapsed = computed(() => isValidExternalElapsed(props.elapsed));
 const displayTimer = computed(
   () => props.showTimer && (isWorking.value || hasExternalElapsed.value || hasLocallyTimed.value)
 );
@@ -115,9 +121,7 @@ const stopTimerLoop = () => {
 
 const paint = (next) => {
   ds = Math.max(0, next);
-  if (timerRef.value) {
-    timerRef.value.textContent = fmt(ds);
-  }
+  timerText.value = fmt(ds);
 };
 
 const syncStackWidth = (animateWidth) => {
@@ -164,6 +168,7 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  mounted.value = false;
   stopTimerLoop();
   if (widthObserver) {
     widthObserver.disconnect();
@@ -181,9 +186,26 @@ onUnmounted(() => {
 
 watch(
   () => props.working,
-  (on) => {
-    if (on) autoSettled.value = false;
-  }
+  (on, was) => {
+    if (on) {
+      autoSettled.value = false;
+      if (!was && !hasExternalElapsed.value) {
+        hasLocallyTimed.value = false;
+        paint(0);
+      }
+    }
+  },
+  { flush: 'sync' }
+);
+
+watch(
+  isWorking,
+  (working) => {
+    if (!working) {
+      stopTimerLoop();
+    }
+  },
+  { flush: 'sync' }
 );
 
 watch(
@@ -217,6 +239,10 @@ watch(
     const startedAt = performance.now();
     paint(0);
     timerIntervalId = setInterval(() => {
+      if (!mounted.value || !isWorking.value) {
+        stopTimerLoop();
+        return;
+      }
       const now = Math.floor((performance.now() - startedAt) / 100);
       paint(now);
       if (props.settleAfter > 0 && now >= Math.round(props.settleAfter * 10)) {
@@ -358,7 +384,7 @@ const rootStyle = computed(() => ({
           :data-done="isWorking ? undefined : ''"
           aria-hidden="true"
         >
-          0.0s
+          {{ timerText }}
         </span>
         <ChevronDown
           v-if="toggle"

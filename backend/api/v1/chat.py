@@ -1,6 +1,7 @@
 """Chat Management, Session Persistence & Three-Layer Abort Control REST API Router."""
 
 import asyncio
+import logging
 import uuid
 from datetime import datetime
 from typing import Any, Dict, List, Optional
@@ -16,6 +17,7 @@ from backend.graph.workflow import graph
 from backend.models.chat import ChatMessage, ChatSession
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 def _assert_session_owner(session: ChatSession, current_user: Optional[UserPayload]) -> None:
@@ -29,6 +31,7 @@ def _assert_session_owner(session: ChatSession, current_user: Optional[UserPaylo
 # ---------------------------------------------------------
 class ChatAbortRequest(BaseModel):
     thread_id: str = Field(..., description="会话线程 ID (如 thread_001)")
+    request_id: Optional[str] = Field(None, description="可选当前生成请求 ID")
 
 
 class SessionCreateRequest(BaseModel):
@@ -184,6 +187,77 @@ async def delete_chat_session(
     return {"status": "SUCCESS", "message": f"Session '{session_id}' successfully deleted."}
 
 
+async def cleanup_aborted_thread_checkpoint(
+    thread_id: str,
+    *,
+    graph_obj: Any = None,
+    extra_metadata: Optional[Dict[str, Any]] = None,
+    expected_request_id: Optional[str] = None,
+) -> bool:
+    """Marks aborted/stale thread checkpoint as CANCELLED and clears pending interrupt next nodes."""
+    target_graph = graph_obj or graph
+    config = {"configurable": {"thread_id": thread_id}}
+    try:
+        if hasattr(target_graph, "aget_state"):
+            state_snapshot = await target_graph.aget_state(config)
+        elif hasattr(target_graph, "get_state"):
+            state_snapshot = await asyncio.to_thread(target_graph.get_state, config)
+        else:
+            return False
+
+        has_values = bool(state_snapshot and getattr(state_snapshot, "values", None))
+        has_next = bool(state_snapshot and getattr(state_snapshot, "next", ()))
+        if not (has_values or has_next):
+            return False
+
+        raw_vals = getattr(state_snapshot, "values", None)
+        vals_dict = raw_vals if isinstance(raw_vals, dict) else {}
+        raw_meta = vals_dict.get("metadata")
+        meta: Dict[str, Any] = dict(raw_meta) if isinstance(raw_meta, dict) else {}
+
+        clean_expected_req = str(expected_request_id or "").strip()
+        snap_req = str(meta.get("request_id") or "").strip()
+        if clean_expected_req and snap_req and snap_req != clean_expected_req:
+            return False
+
+        meta["status"] = "CANCELLED"
+        meta["aborted_at"] = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+        for stale_key in (
+            "escalate_to_ticket_confirm",
+            "ticket_drafts",
+            "ticket_applicant",
+            "escalate_to_approval",
+            "purchase_args",
+        ):
+            meta.pop(stale_key, None)
+        for key in [k for k in meta.keys() if str(k).startswith("ticket_confirm_")]:
+            meta.pop(key, None)
+        if extra_metadata:
+            meta.update(extra_metadata)
+
+        update_values: Dict[str, Any] = {
+            "metadata": meta,
+            "ticket_drafts": [],
+            "current_step": "cancelled",
+        }
+        if hasattr(target_graph, "aupdate_state"):
+            try:
+                await target_graph.aupdate_state(config, update_values, as_node="generate")
+            except TypeError:
+                await target_graph.aupdate_state(config, update_values)
+        elif hasattr(target_graph, "update_state"):
+            try:
+                await asyncio.to_thread(target_graph.update_state, config, update_values, as_node="generate")
+            except TypeError:
+                await asyncio.to_thread(target_graph.update_state, config, update_values)
+        else:
+            return False
+        return True
+    except Exception as exc:
+        logger.debug("[Chat] cleanup_aborted_thread_checkpoint skipped for %s: %s", thread_id, exc)
+        return False
+
+
 @router.post("/abort", tags=["Chat Control"])
 async def abort_chat_generation(
     req: ChatAbortRequest,
@@ -193,7 +267,7 @@ async def abort_chat_generation(
     """Three-Layer AI Abort API:
 
     1. Cancels active running asyncio Task for thread_id.
-    2. Updates LangGraph Checkpointer state metadata to status='CANCELLED'.
+    2. Updates LangGraph Checkpointer state metadata to status='CANCELLED' and clears dangling next nodes.
     """
     if current_user is not None:
         session = await asyncio.to_thread(
@@ -207,33 +281,26 @@ async def abort_chat_generation(
             _assert_session_owner(session, current_user)
 
     # 1. Cancel active running asyncio Task (Layer 2 Cancellation)
-    task_cancelled = task_manager.abort_task(req.thread_id)
+    clean_req_id = str(req.request_id or "").strip() or None
+    task_cancelled = await task_manager.aabort_task(req.thread_id, request_id=clean_req_id, timeout=0.5)
 
-    # 2. Update Checkpointer State Metadata with status='CANCELLED' (Layer 3 Checkpoint Preservation)
-    config = {"configurable": {"thread_id": req.thread_id}}
-    snapshot_saved = False
-    try:
-        state_snapshot = (
-            await graph.aget_state(config)
-            if hasattr(graph, "aget_state")
-            else await asyncio.to_thread(graph.get_state, config)
+    # 2. Update Checkpointer State Metadata with status='CANCELLED' (Layer 3 Checkpoint Cleanup)
+    active_req = task_manager.get_request_id(req.thread_id)
+    if clean_req_id and active_req and active_req != clean_req_id:
+        snapshot_saved = False
+    else:
+        snapshot_saved = await cleanup_aborted_thread_checkpoint(
+            req.thread_id,
+            expected_request_id=clean_req_id,
         )
-        if state_snapshot and state_snapshot.values:
-            meta = (state_snapshot.values.get("metadata") or {}).copy()
-            meta["status"] = "CANCELLED"
-            meta["aborted_at"] = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
-            if hasattr(graph, "aupdate_state"):
-                await graph.aupdate_state(config, {"metadata": meta})
-            else:
-                await asyncio.to_thread(graph.update_state, config, {"metadata": meta})
-            snapshot_saved = True
-    except Exception:
-        pass
 
-    return {
+    resp: Dict[str, Any] = {
         "status": "SUCCESS",
         "thread_id": req.thread_id,
         "task_cancelled": task_cancelled,
         "checkpointer_snapshot_saved": snapshot_saved,
         "message": f"会话线程 '{req.thread_id}' 已物理成功中断，更新快照为 CANCELLED",
     }
+    if clean_req_id:
+        resp["request_id"] = clean_req_id
+    return resp

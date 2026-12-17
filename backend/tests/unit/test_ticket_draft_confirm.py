@@ -664,3 +664,305 @@ def test_build_ticket_draft_confirm_payload_contract():
     assert d["requires_approval"] is True
     assert d["priority"] == "P2"
     assert d["sla"]["response_sla"] == TICKET_SLA_METRICS["P2"]["response_sla"]
+
+
+def test_stale_ticket_interrupt_expires_on_new_turn_and_emits_expired_event(
+    isolated_env,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Creates real ticket_confirm interrupt on Turn 2, then sends Turn 3 -> emits ticket_draft_expired and clears old interrupt."""
+    db, _ = isolated_env
+    local_graph = build_graph(checkpointer=SQLAlchemyCheckpointSaver())
+    monkeypatch.setattr(chat_ws_module, "graph", local_graph)
+
+    client = TestClient(app)
+    emp_headers = _login_headers(client, "emp_rd")
+    token = emp_headers["Authorization"].split(" ", 1)[1]
+    thread_id = "t_stale_expire_0092"
+    session_id = "sess_stale_expire_0092"
+    cfg = {"configurable": {"thread_id": thread_id}}
+
+    with client.websocket_connect(f"/api/v1/ws/chat/client_stale_0092?token={token}") as ws:
+        # Turn 2: unconfirmed leave ticket request triggers ticket_confirm interrupt
+        ws.send_json(
+            {
+                "message": "我要请3天年假，下周一到周三",
+                "thread_id": thread_id,
+                "session_id": session_id,
+                "request_id": "req_turn2_leave",
+            }
+        )
+        confirm_frame = None
+        for _ in range(30):
+            frame = ws.receive_json()
+            if frame.get("type") == "ticket_draft_confirm":
+                confirm_frame = frame
+                break
+        assert confirm_frame is not None
+        assert confirm_frame["request_id"] == "req_turn2_leave"
+        draft_ids = [d["draft_id"] for d in confirm_frame["drafts"]]
+        assert len(draft_ids) >= 1
+        assert local_graph.get_state(cfg).next == ("ticket_confirm",)
+
+        # Turn 3: user abandons draft and asks a normal policy question (non-resume)
+        ws.send_json(
+            {
+                "message": "一线城市出差住宿标准是多少",
+                "thread_id": thread_id,
+                "session_id": session_id,
+                "request_id": "req_turn3_policy",
+            }
+        )
+        turn3_frames: List[Dict[str, Any]] = []
+        for _ in range(5000):
+            frame = ws.receive_json()
+            turn3_frames.append(frame)
+            if frame.get("type") == "complete":
+                break
+
+        assert turn3_frames[0]["type"] == "start"
+        assert turn3_frames[0]["request_id"] == "req_turn3_policy"
+        assert turn3_frames[1]["type"] == "ticket_draft_expired"
+        assert turn3_frames[1]["request_id"] == "req_turn3_policy"
+        assert turn3_frames[1]["expired_request_id"] == "req_turn2_leave"
+        assert turn3_frames[1]["draft_ids"] == draft_ids
+        assert turn3_frames[1]["reason"] == "superseded_by_new_turn"
+        assert "ticket_draft_confirm" not in [f.get("type") for f in turn3_frames]
+        assert any(f.get("type") == "complete" for f in turn3_frames)
+
+    assert local_graph.get_state(cfg).next == ()
+    assert db.query(Ticket).count() == 0
+
+
+@pytest.mark.asyncio
+async def test_ws_ticket_draft_confirm_current_turn_guard_blocks_stale_leak(
+    isolated_env,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Simulates post-stream next=('ticket_confirm',) when ticket_confirm was NOT entered -> suppresses confirm and emits expired."""
+    from types import SimpleNamespace
+    from langchain_core.messages import AIMessageChunk
+    from starlette.websockets import WebSocketState
+    from backend.api.v1.chat_ws import process_ws_chat_stream
+
+    class _FakeWS:
+        def __init__(self) -> None:
+            self.client_state = WebSocketState.CONNECTED
+            self.sent: list[dict] = []
+
+        async def send_text(self, text: str) -> None:
+            self.sent.append(json.loads(text))
+
+    class _LeakingStaleStateGraph:
+        def __init__(self) -> None:
+            self.updated_payloads: list[tuple[Any, Any]] = []
+
+        async def astream_events(self, initial_state, config, version="v2"):
+            yield {"event": "on_chain_start", "name": "router", "metadata": {}, "tags": [], "data": {}}
+            yield {"event": "on_chain_start", "name": "generate", "metadata": {}, "tags": [], "data": {}}
+            yield {
+                "event": "on_chat_model_stream",
+                "name": "LocalEnterpriseChatModel",
+                "metadata": {"langgraph_node": "generate"},
+                "tags": [],
+                "data": {"chunk": AIMessageChunk(content="您好，正常问答回复。")},
+            }
+            yield {"event": "on_chain_end", "name": "generate", "metadata": {}, "tags": [], "data": {}}
+
+        def get_state(self, config):
+            return SimpleNamespace(
+                next=("ticket_confirm",),
+                tasks=[
+                    SimpleNamespace(
+                        interrupts=[
+                            SimpleNamespace(
+                                value={
+                                    "type": "ticket_draft_confirm",
+                                    "drafts": [{"draft_id": "draft_stale_99", "title": "旧请假工单"}],
+                                }
+                            )
+                        ]
+                    )
+                ],
+                values={
+                    "messages": [AIMessage(content="您好，正常问答回复。")],
+                    "session_id": "sess_guard_0092",
+                    "ticket_drafts": [{"draft_id": "draft_stale_99", "title": "旧请假工单"}],
+                    "metadata": {"trace_id": "stale_trace_old", "request_id": "req_old_2"},
+                },
+            )
+
+        def update_state(self, config, values, as_node=None):
+            self.updated_payloads.append((values, as_node))
+
+    fake_graph = _LeakingStaleStateGraph()
+    monkeypatch.setattr(chat_ws_module, "graph", fake_graph)
+    ws = _FakeWS()
+    await process_ws_chat_stream(
+        ws,  # type: ignore[arg-type]
+        "client_guard_0092",
+        {
+            "message": "你好",
+            "session_id": "sess_guard_0092",
+            "thread_id": "t_guard_0092",
+            "request_id": "req_guard_new",
+        },
+    )
+
+    types = [f.get("type") for f in ws.sent]
+    assert "ticket_draft_confirm" not in types
+    assert "ticket_draft_expired" in types
+    exp_frame = next(f for f in ws.sent if f.get("type") == "ticket_draft_expired")
+    assert exp_frame["request_id"] == "req_guard_new"
+    assert exp_frame["expired_request_id"] == "req_old_2"
+    assert exp_frame["draft_ids"] == ["draft_stale_99"]
+    assert exp_frame["reason"] == "stale_interrupt_cleared"
+    assert len(fake_graph.updated_payloads) == 1
+    assert fake_graph.updated_payloads[0][0]["ticket_drafts"] == []
+    assert fake_graph.updated_payloads[0][1] == "generate"
+
+
+@pytest.mark.asyncio
+async def test_router_node_resets_stale_ticket_draft_metadata_and_state():
+    """Verifies router_node clears all residual ticket_drafts / ticket_confirm_* / ticket_applicant state."""
+    from backend.graph.nodes.router_node import router_node
+
+    out = await router_node(
+        {
+            "messages": [HumanMessage(content="你好")],
+            "ticket_drafts": [{"draft_id": "draft_1", "title": "旧请假工单"}],
+            "metadata": {
+                "thread_id": "t_router_reset",
+                "ticket_drafts": [{"draft_id": "draft_1"}],
+                "escalate_to_ticket_confirm": True,
+                "ticket_confirm_call_ids": ["call_1"],
+                "ticket_confirm_cancelled": False,
+                "ticket_confirm_result": {"status": "PENDING"},
+                "ticket_confirm_expired": True,
+                "ticket_confirm_request_id": "req_old",
+                "ticket_confirm_extra_flag": "stale",
+                "ticket_applicant": {"applicant_username": "emp_rd"},
+            },
+        }
+    )
+
+    assert out["ticket_drafts"] == []
+    out_meta = out["metadata"]
+    for cleared_key in (
+        "ticket_drafts",
+        "escalate_to_ticket_confirm",
+        "ticket_confirm_call_ids",
+        "ticket_confirm_cancelled",
+        "ticket_confirm_result",
+        "ticket_confirm_expired",
+        "ticket_confirm_request_id",
+        "ticket_confirm_extra_flag",
+        "ticket_applicant",
+    ):
+        assert cleared_key not in out_meta
+
+
+def test_six_turn_unconfirmed_leave_draft_then_aborted_turn_isolation(
+    isolated_env,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """End-to-end 6-turn regression matching sess_cef3d1767ce3: Turn 2 unconfirmed leave -> Turns 3-5 -> Turn 6 aborted."""
+    db, _ = isolated_env
+    local_graph = build_graph(checkpointer=SQLAlchemyCheckpointSaver())
+    monkeypatch.setattr(chat_ws_module, "graph", local_graph)
+
+    client = TestClient(app)
+    emp_headers = _login_headers(client, "emp_rd")
+    token = emp_headers["Authorization"].split(" ", 1)[1]
+    thread_id = "t_six_turn_0092"
+    session_id = "sess_six_turn_0092"
+    cfg = {"configurable": {"thread_id": thread_id}}
+
+    def _run_turn(ws, message: str, req_id: str, stop_on_type: str = "complete") -> List[Dict[str, Any]]:
+        ws.send_json(
+            {
+                "message": message,
+                "thread_id": thread_id,
+                "session_id": session_id,
+                "request_id": req_id,
+            }
+        )
+        collected: List[Dict[str, Any]] = []
+        for _ in range(5000):
+            frame = ws.receive_json()
+            collected.append(frame)
+            if frame.get("type") == stop_on_type:
+                break
+        return collected
+
+    with client.websocket_connect(f"/api/v1/ws/chat/client_6turn_0092?token={token}") as ws:
+        # Turn 1: greeting
+        f1 = _run_turn(ws, "你好", "req_6t_1")
+        assert f1[0]["type"] == "start"
+        assert f1[-1]["type"] == "complete"
+        assert local_graph.get_state(cfg).next == ()
+
+        # Turn 2: unconfirmed leave draft triggers ticket_confirm interrupt
+        f2 = _run_turn(ws, "我要请3天年假，下周一到周三", "req_6t_2", stop_on_type="ticket_draft_confirm")
+        assert any(f.get("type") == "ticket_draft_confirm" for f in f2)
+        assert local_graph.get_state(cfg).next == ("ticket_confirm",)
+
+        # Turn 3: new policy question expires Turn 2 draft without emitting ticket_draft_confirm
+        f3 = _run_turn(ws, "一线城市出差住宿标准是多少", "req_6t_3")
+        assert f3[0]["type"] == "start"
+        assert f3[1]["type"] == "ticket_draft_expired"
+        assert "ticket_draft_confirm" not in [f.get("type") for f in f3]
+        assert f3[-1]["type"] == "complete"
+
+        # Turn 4 & 5: normal follow-up turns remain clean
+        f4 = _run_turn(ws, "报销流程有哪些要求", "req_6t_4")
+        assert "ticket_draft_confirm" not in [f.get("type") for f in f4]
+        assert f4[-1]["type"] == "complete"
+
+        f5 = _run_turn(ws, "加班调休怎么计算", "req_6t_5")
+        assert "ticket_draft_confirm" not in [f.get("type") for f in f5]
+        assert f5[-1]["type"] == "complete"
+
+        # Turn 6: slow generation aborted mid-stream via native WS abort frame
+        orig_generate = local_graph.nodes["generate"].bound.afunc
+
+        async def _slow_turn6_generate(state, *args, **kwargs):
+            await asyncio.sleep(3.0)
+            return await orig_generate(state, *args, **kwargs)
+
+        monkeypatch.setattr(local_graph.nodes["generate"].bound, "afunc", _slow_turn6_generate)
+
+        ws.send_json(
+            {
+                "message": "请汇总所有财务报销细则",
+                "thread_id": thread_id,
+                "session_id": session_id,
+                "request_id": "req_6t_6",
+            }
+        )
+        t6_frames: List[Dict[str, Any]] = []
+        for _ in range(30):
+            fr = ws.receive_json()
+            t6_frames.append(fr)
+            if fr.get("type") == "node_start" and fr.get("node") == "generate":
+                ws.send_json(
+                    {
+                        "type": "abort",
+                        "thread_id": thread_id,
+                        "session_id": session_id,
+                        "request_id": "req_6t_6",
+                    }
+                )
+            if fr.get("type") == "cancelled":
+                break
+
+        assert "ticket_draft_confirm" not in [f.get("type") for f in t6_frames]
+        cancelled_t6 = [f for f in t6_frames if f.get("type") == "cancelled"]
+        assert len(cancelled_t6) == 1
+        assert cancelled_t6[0]["request_id"] == "req_6t_6"
+
+    final_snap = local_graph.get_state(cfg)
+    assert final_snap.next == ()
+    assert final_snap.values.get("ticket_drafts") == []
+    assert final_snap.values.get("metadata", {}).get("status") == "CANCELLED"
+    assert db.query(Ticket).count() == 0

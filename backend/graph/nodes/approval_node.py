@@ -418,8 +418,19 @@ async def ticket_confirm_node(state: AgentState) -> Dict[str, Any]:
             "current_step": "ticket_confirm_cancelled",
         }
 
+    source_by_id = {d["draft_id"]: d.get("source_tool") for d in drafts if d.get("source_tool")}
+    source_by_idx = [d.get("source_tool") for d in drafts]
     target_raw = edited_drafts if (isinstance(edited_drafts, list) and len(edited_drafts) > 0) else drafts
-    final_drafts = [normalize_ticket_draft(d, draft_index=idx) for idx, d in enumerate(target_raw, 1)]
+    final_drafts: List[Dict[str, Any]] = []
+    for idx, raw_item in enumerate(target_raw, 1):
+        norm_d = normalize_ticket_draft(raw_item, draft_index=idx)
+        if not norm_d.get("source_tool"):
+            inherited_src = source_by_id.get(norm_d["draft_id"]) or (
+                source_by_idx[idx - 1] if idx - 1 < len(source_by_idx) else None
+            )
+            if inherited_src:
+                norm_d["source_tool"] = str(inherited_src)
+        final_drafts.append(norm_d)
 
     state_uid = str(state.get("user_id") or "").strip()
     raw_meta_app = metadata.get("ticket_applicant")
@@ -472,16 +483,17 @@ async def ticket_confirm_node(state: AgentState) -> Dict[str, Any]:
             applicant_department=applicant_department,
         )
         created_tickets.append(res)
+        src_tool = str(draft.get("source_tool") or "create_ticket").strip() or "create_ticket"
         call_id = (
             str(call_ids[idx])
             if idx < len(call_ids)
-            else f"call_create_ticket_confirm_{idx + 1}"
+            else f"call_{src_tool}_confirm_{idx + 1}"
         )
         created_tool_messages.append(
             ToolMessage(
                 content=json.dumps(res, ensure_ascii=False),
                 tool_call_id=call_id,
-                name="create_ticket",
+                name=src_tool,
             )
         )
 

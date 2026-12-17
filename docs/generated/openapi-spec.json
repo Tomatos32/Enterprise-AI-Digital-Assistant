@@ -2343,7 +2343,7 @@
           "Chat Control"
         ],
         "summary": "Abort Chat Generation",
-        "description": "Three-Layer AI Abort API:\n\n1. Cancels active running asyncio Task for thread_id.\n2. Updates LangGraph Checkpointer state metadata to status='CANCELLED'.",
+        "description": "Three-Layer AI Abort API:\n\n1. Cancels active running asyncio Task for thread_id.\n2. Updates LangGraph Checkpointer state metadata to status='CANCELLED' and clears dangling next nodes.",
         "operationId": "abort_chat_generation_api_v1_chat_abort_post",
         "parameters": [
           {
@@ -3253,6 +3253,18 @@
             "type": "string",
             "title": "Thread Id",
             "description": "会话线程 ID (如 thread_001)"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Id",
+            "description": "可选当前生成请求 ID"
           }
         },
         "type": "object",

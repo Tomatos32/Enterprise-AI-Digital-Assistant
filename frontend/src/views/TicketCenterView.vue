@@ -146,7 +146,7 @@
             >
               <option value="ALL">全部类型</option>
               <option v-for="t in ticketStore.ticketTypes" :key="t.code" :value="t.code">
-                {{ t.label }}
+                {{ getTicketTypeDisplayLabel(t.code, t.label) }}
               </option>
             </select>
 
@@ -299,7 +299,7 @@
                 </span>
 
                 <span class="px-2 py-0.5 rounded-md bg-bg-surface border border-border-subtle text-[11px] text-text-secondary">
-                  {{ ticket.ticket_type_label || ticket.ticket_type }}
+                  {{ getTicketTypeDisplayLabel(ticket.ticket_type, ticket.ticket_type_label) }}
                 </span>
 
                 <span class="text-[10px] text-text-muted">
@@ -763,7 +763,7 @@
                     :key="t.code"
                     :value="t.code"
                   >
-                    {{ t.label }}
+                    {{ getTicketTypeDisplayLabel(t.code, t.label) }}
                   </option>
                 </select>
               </div>
@@ -979,7 +979,7 @@
                     :key="t.code"
                     :value="t.code"
                   >
-                    {{ t.label }}（{{ t.requires_approval ? '需部门审核' : '免审批直达' }}）
+                    {{ getTicketTypeDisplayLabel(t.code, t.label) }}（{{ t.requires_approval ? '需部门审核' : '免审批直达' }}）
                   </option>
                 </select>
               </div>
@@ -1282,11 +1282,24 @@ const getDepartmentDisplayName = (code, fallbackName = '') => {
   return matched?.name || cleanFallback || cleanCode || '受理部门';
 };
 
+const TICKET_TYPE_FALLBACK_LABELS = {
+  ASSET_LOAN: '设备租借',
+  REPAIR: '故障报修',
+  HR_SERVICE: '行政人事服务',
+  LEAVE_REQUEST: '请休假申请',
+  ATTENDANCE_CORRECTION: '考勤补卡',
+  PROCUREMENT_SERVICE: '采购与验收服务',
+  FINANCE_REQUEST: '财务特批与报销',
+  SECURITY_REVIEW: '安全合规审核',
+  CS_SUPPORT: '客户售后协同',
+  GENERAL: '综合事务工单',
+};
+
 const getTicketTypeDisplayLabel = (code, fallbackLabel = '') => {
   const cleanFallback = String(fallbackLabel || '').trim();
   const cleanCode = String(code || '').trim().toUpperCase();
   const matched = ticketStore.ticketTypes.find((item) => item.code === cleanCode);
-  return matched?.label || cleanFallback || cleanCode || '工单类型';
+  return matched?.label || cleanFallback || TICKET_TYPE_FALLBACK_LABELS[cleanCode] || cleanCode || '工单类型';
 };
 
 const transferPreview = computed(() => {

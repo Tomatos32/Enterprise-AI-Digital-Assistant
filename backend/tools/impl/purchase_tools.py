@@ -25,7 +25,7 @@ async def acreate_purchase(
 
 @register_tool(
     name="create_purchase",
-    description="提交企业采购申请单，计算总金额并自动匹配 Human-in-the-loop 金额审批门禁",
+    description="提交企业采购申请单，计算总金额并自动匹配四级金额审批门禁与比价/招投标合规要求",
     parameters={
         "type": "object",
         "properties": {

@@ -44,6 +44,14 @@ VALID_TOOL_HINTS = (
     "search_knowledge_base",
     "grant_system_permission",
     "submit_reimbursement",
+    "apply_leave",
+    "apply_attendance_correction",
+    "apply_hr_workflow",
+    "request_it_asset",
+    "apply_finance_special_request",
+    "submit_procurement_service",
+    "submit_security_compliance",
+    "apply_customer_refund",
 )
 
 MAX_CONTEXT_TURNS = 6
@@ -86,15 +94,22 @@ SOP_STRONG_NOUNS = (
 )
 
 POLICY_INQUIRY_PHRASES = (
-    "怎么审批", "如何审批", "怎么批", "如何批", "怎么审", "谁批", "审批流程", "审批标准", "审批权限", "谁来审批",
-    "需要谁审批", "需要谁签字", "需要谁批", "要谁批", "走什么流程", "什么流程",
+    "怎么审批", "如何审批", "怎么批", "如何批", "怎么审", "谁批", "谁审批", "谁能审批", "由谁审批", "谁可以审批",
+    "审批流程", "审批标准", "审批权限", "谁来审批", "需要谁审批", "需要谁签字", "需要谁批", "要谁批", "走什么流程", "什么流程",
     "怎么申请", "如何申请", "怎么报销", "如何报销", "怎么办理", "如何办理",
     "怎么报修", "如何报修", "怎么报障", "如何报障", "怎么维修", "如何维修", "怎么修", "如何修",
-    "怎么借", "期限是多久", "最长多久", "能借几天", "最多几天", "有几天",
-    "扣钱吗", "怎么算", "怎么处罚", "会怎样", "怎么办", "怎么分级",
-    "响应sla", "sla是多久", "sla标准", "响应时间", "解决时间",
+    "怎么借", "期限是多久", "最长多久", "能借几天", "最多几天", "有几天", "能请几天", "可以请几天",
+    "年假天数", "年假多少天", "病假多少天", "婚假多少天", "产假多少天", "陪产假多少天", "育儿假多少天",
+    "有年假吗", "有病假吗", "提前几天", "提前多久", "年假规定", "请假规定", "病假规定", "年假标准",
+    "扣钱吗", "怎么算", "怎么扣", "扣工资", "怎么处罚", "会怎样", "怎么办", "怎么分级",
+    "折薪标准", "折算比例", "陪餐比例", "陪餐标准", "几家比价", "比价要求", "准入门槛",
+    "违约金比例", "付款比例", "擦除标准", "脱敏要求", "开源禁令", "哪些开源协议",
+    "退款权限", "赔偿权限", "权限规定", "权限分级", "分级授权", "晋升条件", "体检额度", "团建费标准",
+    "复杂度", "复杂度要求", "密码要求", "密码规则", "密码策略", "密码长度",
+    "最多几次", "每月最多", "几次", "上限几次", "多少次",
+    "超期怎么算", "超过60天", "超期报销规定", "响应sla", "sla是多久", "sla标准", "响应时间", "解决时间",
     "需要押金吗", "要押金吗", "可以报销吗", "能报多少", "多少钱上限",
-    "住宿标准", "差旅标准", "报销标准", "有何规定", "有什么规定", "有哪些规定",
+    "住宿标准", "差旅标准", "报销标准", "招待标准", "赔偿标准", "有何规定", "有什么规定", "有哪些规定",
     "标准配置", "配发标准", "配备什么", "分配什么", "配什么", "发什么",
     "领什么", "领哪些", "什么标准", "什么配置", "是什么标准",
     "是否允许", "是否可以", "能否", "可否", "能不能", "可以吗",
@@ -120,10 +135,11 @@ _TICKET_WITH_MODIFIER_RE = re.compile(
 )
 
 _POLICY_QUESTION_CUES = (
-    "怎么", "如何", "什么", "哪些", "哪几", "多久", "几天", "多少", "谁来",
-    "需要谁", "要谁", "是否", "能否", "可否", "能不能", "可以吗", "能借吗",
+    "怎么", "如何", "什么", "哪些", "哪几", "多久", "几天", "多少", "几次", "最多几次", "每月最多", "上限几次", "多少次",
+    "谁来", "谁能", "由谁", "谁可以", "谁审批", "谁能审批", "由谁审批", "谁可以审批", "需要谁", "要谁",
+    "是否", "能否", "可否", "能不能", "可以吗", "能借吗",
     "扣款", "扣钱", "押金", "规定", "制度", "规范", "条例", "细则",
-    "条款", "标准是", "有什么", "有何", "？", "?",
+    "条款", "标准是", "有什么", "有何", "复杂度", "复杂度要求", "密码要求", "密码规则", "密码策略", "密码长度", "？", "?",
 )
 
 
@@ -329,13 +345,13 @@ def _is_policy_inquiry(q_lower: str) -> bool:
         return True
     # Question form about approval / SLA / leave / reimbursement rules
     if ("审批" in q_lower or "sla" in q_lower or "工单" in q_lower) and any(
-        q_w in q_lower for q_w in ("怎么", "如何", "谁来", "需要谁", "多久", "多少", "什么条件", "什么标准", "是什么")
+        q_w in q_lower for q_w in ("怎么", "如何", "谁来", "谁能", "由谁", "谁可以", "需要谁", "多久", "多少", "什么条件", "什么标准", "是什么")
     ):
         return True
     # Colloquial onboarding / role / rank entitlement & equipment allocation policy questions
     if (
         any(r in q_lower for r in ("入职", "新员工", "新人", "岗位", "角色", "职级", "试用期"))
-        and any(q in q_lower for q in ("什么", "哪些", "啥", "怎么", "多少", "标准", "配置", "配发", "分配", "配备"))
+        and any(q in q_lower for q in ("什么", "哪些", "啥", "怎么", "多少", "标准", "标配", "配置", "矩阵", "？", "?"))
         and not any(s in q_lower for s in _STOCK_QUERY_GUARD_WORDS)
     ):
         return True
@@ -462,7 +478,189 @@ def _detect_tool_intent(q_lower: str, query: str) -> Tuple[bool, Optional[str], 
     if any(kw in q_lower for kw in ("调用工具", "执行工具", "execute_tool")):
         return True, None, True
 
-    # 2. Ticket creation / incident reporting / 6-department service & loan requests
+    # 1.5. Compound IT / multi-department ticket requests (e.g. "借用一台并申请修复工位网络")
+    is_compound_ticket = (
+        not is_policy
+        and not _has_policy_question_cue(q_lower)
+        and any(c in q_lower for c in ("并且", "而且", "另外", "同时", "+", "＋", ";", "；"))
+        and any(r in q_lower for r in ("修复", "维修", "报修", "报障", "掉线", "蓝屏", "黑屏", "工牌", "在职证明"))
+    )
+    if is_compound_ticket:
+        return True, "create_ticket", True
+
+    # 2. Domain-specific actionable workflow tools & 6-department ticket routing
+    has_action_verb = any(
+        v in q_lower
+        for v in (
+            "申请", "帮我", "我要", "我想", "提交", "发起", "登记", "办理", "补办",
+            "补签", "开具", "安排", "组织", "升级", "创建", "新建", "提个", "报备",
+            "重置", "绑定", "安装", "借", "还", "续借", "退", "举报", "评估", "审查",
+            "预约", "备案", "申报", "划拨", "赔付", "赔偿", "退款", "请", "休",
+        )
+    )
+    if not is_policy and not _has_policy_question_cue(q_lower):
+        # 2A-1. apply_leave (HR-02/04/05/06)
+        if "apply_leave" in q_lower:
+            return True, "apply_leave", True
+        _leave_nouns = ("年假", "病假", "事假", "婚假", "产假", "陪产假", "育儿假", "调休")
+        _is_leave_cashout = any(k in q_lower for k in ("折薪", "折算工资", "未休年假折", "300%"))
+        _is_general_hr_ticket = any(k in q_lower for k in ("行政人事工单", "人事工单", "在职证明", "收入证明", "离职证明", "工牌"))
+        if not _is_leave_cashout and not _is_general_hr_ticket:
+            has_leave_action = (
+                "请假" in q_lower
+                or "休假" in q_lower
+                or bool(
+                    re.search(
+                        r"(?:请|休|申请|休个|请个|来个)\s*(?:\d+(?:\.\d+)?|[一二两三四五六七八九十半]+)?\s*(?:个?工作)?(?:天|日)?\s*(?:的)?(?:年假|病假|事假|婚假|产假|陪产假|育儿假|调休)",
+                        q_lower,
+                    )
+                )
+                or (
+                    any(n in q_lower for n in _leave_nouns)
+                    and any(
+                        v in q_lower
+                        for v in ("我要", "我想", "帮我", "申请", "提交", "发起", "明天", "后天", "今天", "下周", "本周", "周")
+                    )
+                    and not any(x in q_lower for x in ("请问", "请教", "有吗", "有没有", "算了"))
+                )
+            )
+            if has_leave_action:
+                return True, "apply_leave", True
+
+        # 2A-2. apply_attendance_correction (HR-01)
+        if "apply_attendance_correction" in q_lower:
+            return True, "apply_attendance_correction", True
+        if (
+            any(k in q_lower for k in ("补打卡", "补卡", "考勤补卡", "考勤修正", "漏打卡"))
+            and not _is_general_hr_ticket
+        ):
+            return True, "apply_attendance_correction", True
+
+        # 2A-3. apply_hr_workflow (HR-03/07/08/09)
+        if "apply_hr_workflow" in q_lower:
+            return True, "apply_hr_workflow", True
+        if has_action_verb and any(
+            k in q_lower
+            for k in (
+                "年假折薪", "未休年假折", "折算工资", "300%折薪",
+                "pip", "绩效改进", "晋升答辩", "职级晋升", "晋升申报", "申请晋升", "申报晋升",
+                "体检预约", "员工体检", "家属体检", "团建费", "团建经费", "团建划拨", "福利申请",
+            )
+        ):
+            return True, "apply_hr_workflow", True
+
+        # 2A-4. request_it_asset (IT-02/03)
+        if "request_it_asset" in q_lower:
+            return True, "request_it_asset", True
+        _has_it_asset_noun = any(
+            d in q_lower
+            for d in ("备用机", "测试机", "电脑", "笔记本", "macbook", "thinkpad", "ipad", "显示器", "设备", "投影仪", "绘图板")
+        )
+        if (
+            _has_it_asset_noun
+            and any(b in q_lower for b in ("借用", "租借", "外借", "续借", "归还", "退还", "借一台", "借个", "借"))
+            and not any(s in q_lower for s in (*_STOCK_QUERY_GUARD_WORDS, "采购", "购买", "申购", "买"))
+        ):
+            return True, "request_it_asset", True
+        if (
+            not any(s in q_lower for s in (*_STOCK_QUERY_GUARD_WORDS, "看看", "购置", "购买", "采购", "买"))
+            and "工单" not in q_lower
+            and (
+                (
+                    ("入职配发" in q_lower or "新员工配发" in q_lower or ("入职" in q_lower and "配发" in q_lower))
+                    and _has_it_asset_noun
+                )
+                or (
+                    has_action_verb
+                    and any(
+                        k in q_lower
+                        for k in ("入职配发", "新员工配发", "配发设备", "设备配发", "到期换新", "设备换新", "电脑换新")
+                    )
+                )
+            )
+        ):
+            return True, "request_it_asset", True
+
+        # 2A-5. apply_finance_special_request (FIN-02/03/04)
+        if "apply_finance_special_request" in q_lower:
+            return True, "apply_finance_special_request", True
+        if (
+            any(
+                k in q_lower
+                for k in ("商务招待", "客户招待", "招待事前", "超标住宿", "住宿超标", "酒店超标", "超标准住宿", "超期报销", "逾期报销", "住宿特批")
+            )
+            or (any(o in q_lower for o in ("超期", "逾期")) and "报销" in q_lower)
+        ) and (has_action_verb or any(w in q_lower for w in ("特批", "超出", "天前", "超期", "逾期", "预算", "元"))) and "工单" not in q_lower:
+            return True, "apply_finance_special_request", True
+
+        # 2A-6. submit_procurement_service (PROC-02~07)
+        if "submit_procurement_service" in q_lower:
+            return True, "submit_procurement_service", True
+        if (
+            (
+                any(
+                    k in q_lower
+                    for k in (
+                        "供应商准入", "新供应商入库", "非标合同", "合同审查", "合同法务",
+                        "到货验收", "开箱验收", "采购验收", "资产入库", "固定资产入库",
+                        "三方对账", "三单匹配", "采购划款", "采购付款",
+                        "紧急采购补签", "24小时补签", "廉洁举报", "采购举报", "围标", "串标",
+                    )
+                )
+                or ("到货" in q_lower and "验收" in q_lower)
+                or (
+                    "举报" in q_lower
+                    and any(k in q_lower for k in ("回扣", "贪腐", "贿赂", "廉洁", "违规", "围标", "串标", "采购"))
+                )
+            )
+            and (has_action_verb or any(w in q_lower for w in ("审查", "验收", "入库", "准入", "举报", "补签", "划款", "对账")))
+            and "工单" not in q_lower
+        ):
+            return True, "submit_procurement_service", True
+
+        # 2A-7. submit_security_compliance (SEC-01/02/03, IT-07)
+        if "submit_security_compliance" in q_lower:
+            return True, "submit_security_compliance", True
+        _has_sec_topic = any(
+            k in q_lower
+            for k in (
+                "外部ai", "公有云ai", "外部大模型", "脱敏评估", "ai使用许可",
+                "开源协议审查", "开源商用", "gpl审查", "agpl",
+                "密钥泄露", "key泄露", "token泄露", "绝密数据", "机密数据",
+                "数据导出", "脱敏数据", "安全事件报备", "安全漏洞报备", "安全审查", "安全报备",
+            )
+        ) or (
+            any(d in q_lower for d in ("导出", "外发", "下载"))
+            and any(s in q_lower for s in ("绝密", "机密", "脱敏", "客户数据", "内部数据", "敏感数据"))
+        ) or (
+            any(o in q_lower for o in ("开源", "gpl", "agpl"))
+            and any(w in q_lower for w in ("协议", "商用", "审查", "评估"))
+        )
+        if (
+            _has_sec_topic
+            and (has_action_verb or any(w in q_lower for w in ("评估", "审查", "报备", "导出", "泄露", "申请", "审批")))
+            and "工单" not in q_lower
+        ):
+            return True, "submit_security_compliance", True
+
+        # 2A-8. apply_customer_refund (CS-02)
+        if "apply_customer_refund" in q_lower:
+            return True, "apply_customer_refund", True
+        _has_refund_phrase = any(
+            k in q_lower
+            for k in ("客户退款", "客户赔付", "客户赔偿", "退款补偿", "办理退款", "申请退款", "赔付客户", "赔偿客户", "客户补偿", "代金券赔偿")
+        ) or (
+            any(c in q_lower for c in ("客户", "客诉", "订单"))
+            and any(r in q_lower for r in ("退款", "赔付", "赔偿", "补偿"))
+        )
+        if (
+            _has_refund_phrase
+            and (has_action_verb or "要求" in q_lower or bool(re.search(r"\d+(?:\.\d+)?\s*(?:元|块)", q_lower)))
+            and "工单" not in q_lower
+        ):
+            return True, "apply_customer_refund", True
+
+    # 2B. Ticket creation / incident reporting / general 6-department service & IT-04/06/CS-01 requests
     if any(kw in q_lower for kw in TICKET_EXPLICIT_PHRASES):
         if not (is_policy and not any(v in q_lower for v in ("帮我", "请", "创建", "新建", "提交", "提个", "提一个", "开个", "拉个", "报修"))):
             if not _has_policy_question_cue(q_lower):
@@ -473,55 +671,45 @@ def _detect_tool_intent(q_lower: str, query: str) -> Tuple[bool, Optional[str], 
             return True, "create_ticket", True
 
     if not is_policy and not _has_policy_question_cue(q_lower):
-        has_action_verb = any(
-            v in q_lower
-            for v in ("申请", "帮我", "我要", "我想", "提交", "发起", "登记", "办理", "补办", "补签", "开具", "安排", "组织", "升级", "创建", "新建", "提个", "报备")
-        )
-        # 2A. Equipment / backup laptop loan (ASSET_LOAN -> IT)
-        if (
-            has_action_verb
-            and any(b in q_lower for b in ("借用", "租借", "外借", "借一台", "借个"))
-            and any(d in q_lower for d in ("备用机", "电脑", "笔记本", "macbook", "thinkpad", "ipad", "显示器", "设备", "测试机", "投影仪"))
-            and not any(s in q_lower for s in ("库存", "inventory", "余量", "现货", "有货", "采购", "购买"))
+        # 2B-1. IT-04 password reset / MFA & IT-06 software install license -> create_ticket
+        if any(
+            k in q_lower
+            for k in ("密码重置", "重置密码", "重置域账号", "域账号密码", "mfa绑定", "绑定mfa", "动态令牌", "软件安装", "安装授权", "正版软件")
+        ) or (
+            ("安装" in q_lower and "软件" in q_lower)
+            and (has_action_verb or any(w in q_lower for w in ("商业", "正版", "办公", "需要", "装个")))
         ):
             return True, "create_ticket", True
 
-        # 2B. HR Service (HR_SERVICE -> HR)
+        # 2B-2. HR Service (HR_SERVICE -> HR, e.g. 在职证明/工牌/门禁)
         if has_action_verb and any(
             k in q_lower
-            for k in ("在职证明", "收入证明", "离职证明", "补打卡", "补卡", "考勤修正", "工牌补办", "门禁开通", "人事工单", "行政工单")
+            for k in ("在职证明", "收入证明", "离职证明", "工牌补办", "门禁开通", "人事工单", "行政工单")
         ):
             return True, "create_ticket", True
 
-        # 2C. Finance Special Approval (FINANCE_REQUEST -> FINANCE)
+        # 2B-3. Finance Special fallback (generic budget/payment)
         if has_action_verb and any(
             k in q_lower
-            for k in ("报销特批", "超标住宿", "超标报销", "住宿超标", "费用特批", "财务特批", "差旅特批", "预算调整", "专项付款")
+            for k in ("报销特批", "超标报销", "费用特批", "财务特批", "差旅特批", "预算调整", "专项付款")
         ):
             return True, "create_ticket", True
 
-        # 2D. Security Review (SECURITY_REVIEW -> SECURITY)
+        # 2B-4. Security Review fallback
         if has_action_verb and any(
             k in q_lower
-            for k in ("安全审查", "数据导出", "安全漏洞", "弱口令", "高危权限", "安全报备", "开源商用")
+            for k in ("安全漏洞", "弱口令", "高危权限")
         ):
             return True, "create_ticket", True
 
-        # 2E. Customer Service Escalation (CS_SUPPORT -> CS)
+        # 2B-5. Customer Service Escalation (CS_SUPPORT -> CS)
         if has_action_verb and any(
             k in q_lower
-            for k in ("客诉", "客户投诉", "售后升级", "客户售后", "退款补偿", "客户退款", "客户赔付", "vip客户")
+            for k in ("客诉", "客户投诉", "售后升级", "客户售后", "vip客户")
         ):
             return True, "create_ticket", True
 
-        # 2F. Procurement Acceptance (PROCUREMENT_SERVICE -> PROCUREMENT)
-        if has_action_verb and any(
-            k in q_lower
-            for k in ("到货验收", "采购验收", "资产入库", "固定资产入库", "供应商准入")
-        ):
-            return True, "create_ticket", True
-
-        # 2G. Explicit IT hardware / workstation / network repair action (e.g. "申请修复我工位的网络")
+        # 2B-6. Explicit IT hardware / workstation / network repair action
         if (
             any(v in q_lower for v in ("修复", "维修", "修理", "检修"))
             and any(
@@ -605,11 +793,15 @@ def _detect_tool_intent(q_lower: str, query: str) -> Tuple[bool, Optional[str], 
                 "仓库权限",
                 "数据库权限",
                 "vpn权限",
+                "ztna权限",
+                "零信任权限",
+                "ztna",
+                "零信任",
                 "gitlab权限",
                 "权限",
             )
         )
-        is_ticket_or_door = any(x in q_lower for x in ("门禁", "高危权限", "安全审查", "工单", "权限矩阵", "权限规定", "权限制度"))
+        is_ticket_or_door = any(x in q_lower for x in ("门禁", "高危权限", "安全审查", "工单", "权限矩阵", "权限规定", "权限制度", "退款权限", "赔偿权限", "权限分级"))
         if has_perm_verb and has_perm_noun and not is_ticket_or_door:
             return True, "grant_system_permission", True
 
@@ -617,7 +809,7 @@ def _detect_tool_intent(q_lower: str, query: str) -> Tuple[bool, Optional[str], 
     if "submit_reimbursement" in q_lower:
         return True, "submit_reimbursement", True
     if not is_policy and not _has_policy_question_cue(q_lower):
-        is_special_ticket = any(x in q_lower for x in ("特批", "超标", "工单", "报销标准", "怎么报销", "如何报销"))
+        is_special_ticket = any(x in q_lower for x in ("特批", "超标", "超期", "逾期", "商务招待", "工单", "报销标准", "怎么报销", "如何报销"))
         has_reimb_phrase = any(
             k in q_lower
             for k in (
@@ -639,7 +831,12 @@ def _detect_tool_intent(q_lower: str, query: str) -> Tuple[bool, Optional[str], 
         )
         has_reimb_action = "报销" in q_lower and (
             any(v in q_lower for v in ("提交", "申请", "帮我", "我要", "我想", "办理", "登记"))
-            or bool(re.search(r"(?:报销\s*[￥¥]?\s*\d+|\d+(?:\.\d+)?\s*(?:元|块).*报销)", q_lower))
+            or bool(
+                re.search(
+                    r"(?:报销[^，,。；;\n?!！？]{0,16}[￥¥]?\d+(?:\.\d+)?(?:\s*(?:元|块|rmb))?|\d+(?:\.\d+)?\s*(?:元|块).*报销)",
+                    q_lower,
+                )
+            )
         )
         if (has_reimb_phrase or has_reimb_action) and not is_special_ticket:
             return True, "submit_reimbursement", True
@@ -769,6 +966,15 @@ def _detect_compound_intent(q_lower: str, query: str, amount: Optional[float]) -
     # Compound: retrieve -> tool
     tool_matched, tool_hint, _ = _detect_tool_intent(q_lower, query)
     # Also check explicit second-clause tool verbs even if first clause triggered _is_policy_inquiry
+    if not tool_matched:
+        for conn in COMPOUND_CONNECTORS:
+            if conn in q_lower:
+                tail_raw = query.split(conn, 1)[-1].strip()
+                if tail_raw:
+                    t_m, t_h, _ = _detect_tool_intent(tail_raw.lower(), tail_raw)
+                    if t_m and t_h:
+                        tool_matched, tool_hint = True, t_h
+                        break
     if not tool_matched:
         if any(kw in q_lower for kw in TICKET_EXPLICIT_PHRASES):
             tool_matched, tool_hint = True, "create_ticket"
@@ -917,8 +1123,8 @@ def _infer_multi_turn_intent(
 _ROUTER_SYSTEM_PROMPT = """你是企业级 AI 助手的意图路由器。请根据最近对话历史和当前用户输入，输出唯一合法的 JSON 对象（禁止输出任何解释或 Markdown 之外的内容）。
 
 可选主意图 (intent):
-- "retrieve": 查询企业规章制度、SOP流程、审批权限规定、报销/差旅/休假/考勤/借用/安全/SLA标准、入职各岗位/角色设备配发标准、制度追问（如"采购超过5万需要谁审批？"、"入职各角色会分配什么设备？"、"P1工单SLA多久？"、"如果超过这个天数呢？"）。
-- "tool": 执行实时业务查询或操作——查具体员工电话/邮箱/部门/职级(query_employee)、查仓库实时设备库存/余量/现货台数(query_inventory，仅限问库存/余量/有没有现货)、创建企业协同工单(create_ticket，覆盖 IT 报修/备用机借用、行政人事、采购验收、财务报销特批、安全合规审查、客户售后升级；注意：询问借用几天/超标怎么批/SLA等规则属于 "retrieve"，不是 "tool")、申请系统访问权限(grant_system_permission，申请开通 VPN/GitLab/控制台等系统权限)、提交费用报销(submit_reimbursement，日常差旅/交通/住宿/餐饮费用报销；超标住宿报销特批属于 create_ticket，询问报销标准/怎么报销属于 "retrieve")、发送邮件(send_email)、提交<=5000元小额采购(create_purchase)。
+- "retrieve": 查询企业规章制度、SOP流程、审批权限规定、报销/差旅/休假/考勤/借用/安全/SLA标准、入职各岗位/角色设备配发标准、制度追问（如"采购超过5万需要谁审批？"、"年假有几天？"、"病假怎么扣工资？"、"商务招待标准是什么？"、"退款权限规定是什么？"）。
+- "tool": 执行实时业务查询或操作——查具体员工信息(query_employee)、查仓库实时库存(query_inventory)、请休假(apply_leave，如请年假/病假/事假/婚假/产假/调休)、考勤补卡(apply_attendance_correction)、人事专项流程(apply_hr_workflow，年假折薪/PIP/晋升/福利)、IT设备借用/续借/归还/入职配发/换新(request_it_asset)、财务特批(apply_finance_special_request，商务招待/超标住宿/超期报销)、采购服务(submit_procurement_service，供应商准入/非标合同/验收/三方对账/紧急补签/廉洁举报)、安全合规(submit_security_compliance，绝密机密数据导出/外部AI脱敏/开源审查/密钥泄露/安全事件)、客户退款赔偿(apply_customer_refund)、创建通用工单(create_ticket，IT报修/密码重置/软件授权/在职证明/VIP客诉)、申请VPN/ZTNA/系统权限(grant_system_permission)、日常报销(submit_reimbursement)、发送邮件(send_email)、<=5000元采购(create_purchase)。
 - "approval": 发起或提交大额采购审批（总金额>5000元）或明确要求发起人机协同审批申请（如"帮我买2台3500元显示器"、"那帮我提交一个吧"承接前文采购）。注意：仅询问审批规定/流程属于 "retrieve"，不是 "approval"。
 - "agent": 多工具串联/并行复合任务（例如"先查张伟邮箱再查MacBook库存"、"先查员工邮箱再给他发邮件通知"等涉及2个及以上不同业务工具协同）。单一工具查询或单个工单提交仍设 "tool"。
 - "chat": 寒暄问候、闲聊、翻译、文本润色/摘要、编程问答等与企业制度和业务操作无关的通用对话，以及仅陈述个人设备/网络故障现象而尚未请求报修、借用或查库存的表述（如"刚好我今天的显示器坏了"）。
@@ -927,7 +1133,7 @@ _ROUTER_SYSTEM_PROMPT = """你是企业级 AI 助手的意图路由器。请根�
 - 仅当用户在同一句话明确要求"先查制度/核对标准，再执行工具或提交审批"时，设 intent="retrieve"，secondary_intent="tool"、"approval" 或 "agent"；否则为 null。
 
 tool_hint 约束:
-- 当 intent 为 "tool" 时，必须输出具体的 tool_hint（仅限 query_employee / query_inventory / create_ticket / send_email / create_purchase / search_knowledge_base / grant_system_permission / submit_reimbursement），禁止返回 null；仅当 intent 不为 "tool" 且无工具关联时设 tool_hint 为 null。
+- 当 intent 为 "tool" 时，必须输出具体的 tool_hint（仅限 query_employee / query_inventory / create_ticket / send_email / create_purchase / search_knowledge_base / grant_system_permission / submit_reimbursement / apply_leave / apply_attendance_correction / apply_hr_workflow / request_it_asset / apply_finance_special_request / submit_procurement_service / submit_security_compliance / apply_customer_refund），禁止返回 null；仅当 intent 不为 "tool" 且无工具关联时设 tool_hint 为 null。
 
 输出严格 JSON 格式:
 {"intent":"retrieve|tool|approval|agent|chat","secondary_intent":null,"tool_hint":null,"confidence":0.9,"reason":"简短理由"}"""
@@ -1121,7 +1327,19 @@ async def _classify_with_llm(
         parsed["reason"] = "safety_guard_policy_over_tool"
     elif (
         parsed["intent"] == "tool"
-        and parsed.get("tool_hint") in ("create_ticket", "grant_system_permission", "submit_reimbursement")
+        and parsed.get("tool_hint") in (
+            "create_ticket",
+            "grant_system_permission",
+            "submit_reimbursement",
+            "apply_leave",
+            "apply_attendance_correction",
+            "apply_hr_workflow",
+            "request_it_asset",
+            "apply_finance_special_request",
+            "submit_procurement_service",
+            "submit_security_compliance",
+            "apply_customer_refund",
+        )
         and (_is_policy_inquiry(q_lower) or _has_policy_question_cue(q_lower))
         and (
             _has_policy_question_cue(q_lower)
@@ -1408,6 +1626,14 @@ def _build_route_result(
         "slot_clarification_question",
         "missing_slots",
         "escalate_to_approval",
+        "escalate_to_ticket_confirm",
+        "ticket_drafts",
+        "ticket_confirm_call_ids",
+        "ticket_confirm_cancelled",
+        "ticket_confirm_result",
+        "ticket_confirm_expired",
+        "ticket_confirm_request_id",
+        "ticket_applicant",
         "react_active",
         "react_halted",
         "halt_reason",
@@ -1438,6 +1664,8 @@ def _build_route_result(
         "symptom_only_fault",
     ):
         updated_meta.pop(stale_key, None)
+    for dynamic_key in [k for k in updated_meta.keys() if str(k).startswith("ticket_confirm_")]:
+        updated_meta.pop(dynamic_key, None)
     if not preserve_pending_slots:
         updated_meta.pop("pending_slot_tool", None)
         updated_meta.pop("pending_slots", None)
@@ -1496,6 +1724,7 @@ def _build_route_result(
         "tool_call_hashes": [],
         "tool_retry_count": 0,
         "retrieval_retry_count": 0,
+        "ticket_drafts": [],
     }
     if not preserve_context:
         out["context"] = []

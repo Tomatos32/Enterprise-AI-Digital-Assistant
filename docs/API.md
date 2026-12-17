@@ -196,22 +196,50 @@
 - **接口路径**：`PUT /chat/sessions/{session_id}/title`、`DELETE /chat/sessions/{session_id}`
 - **功能描述**：重命名或软删除指定会话，携带 Bearer Token 时校验会话归属权，越权返回 `403`。
 
+#### 2.2.5 中止流式生成并清理检查点状态 (`Issue-0092`)
+- **接口路径**：`POST /chat/abort`（完整路径：`POST /api/v1/chat/abort`）
+- **鉴权与归属要求**：携带 Bearer Token 时，按 `ChatSession.session_id == req.thread_id` 校验归属权，跨用户中止返回 HTTP `403`（无头测试兼容）。
+- **功能描述**：HTTP 中止兜底接口，执行三层中断收口：① 通过 `task_manager.aabort_task(thread_id, request_id=..., timeout=0.5)` 按 `request_id` 守卫取消活跃流式任务并同循环短暂等待任务退出（跨循环采用 `call_soon_threadsafe` 无阻塞取消）；② 调用 `cleanup_aborted_thread_checkpoint(..., as_node="generate")` 将检查点状态置为 `status="CANCELLED"`、`current_step="cancelled"`、清空 `ticket_drafts` 及 `ticket_confirm_*` 残留元数据并清除悬挂 `next` 节点状态，避免后续恢复误弹出旧挂起草稿。
+- **请求 Body (`ChatAbortRequest` JSON)**:
+  ```json
+  {
+    "thread_id": "sess_a1b2c3d4",
+    "request_id": "req_1765971200000_a1b2c3"
+  }
+  ```
+  - `thread_id`：必填，会话/线程 ID。
+  - `request_id`：可选（`string | null`，`Issue-0092` 新增）；传入时仅取消并清理匹配的活跃请求，避免竞态误杀新轮次任务。
+- **响应 Data (`200 OK`)**:
+  ```json
+  {
+    "status": "SUCCESS",
+    "thread_id": "sess_a1b2c3d4",
+    "task_cancelled": true,
+    "checkpointer_snapshot_saved": true,
+    "message": "会话线程 'sess_a1b2c3d4' 已物理成功中断，更新快照为 CANCELLED",
+    "request_id": "req_1765971200000_a1b2c3"
+  }
+  ```
+  - 仅当请求携带非空 `request_id` 时响应体附加 `request_id` 字段，原有字段 `status`、`thread_id`、`task_cancelled`、`checkpointer_snapshot_saved`、`message` 保持向后兼容。
+
 ---
 
 ### 2.3 实时流式通信 (WebSocket)
 
 #### 2.3.1 对话与执行流式管道 (Duplex Websocket)
-- **协议地址**：`WS /ws/chat/{client_id}?token=<access_token>`
+- **协议地址**：`WS /api/v1/ws/chat/{client_id}?token=<access_token>`（兼容路径说明：`chat_ws` 路由挂载于 `/api/v1` 前缀下）
 - **鉴权要求**：推荐在握手 Query `?token=<access_token>` 或 `Authorization: Bearer <token>` 中提供 JWT。若提供无效/过期 Token，服务端下发 `{"type": "error", "status": 401}` 并以关闭码 `4401` 断开；若绑定已有会话但归属其他用户，下发 `{"type": "error", "status": 403}` 拒绝写入。
 - **工作流向说明**：
-  1. 客户端发送 JSON 格式的用户请求消息。
-  2. 服务端实时推送各个中间节点状态（Intent Router、Retrieval、Tool Call 等）的事件，并以分片流式输出（Tokens Chunk）最终回复。
+  1. 客户端发送 JSON 格式的用户请求消息（或原生 `abort`/`cancel` 中止控制帧）。
+  2. 服务端实时推送各个中间节点状态（Intent Router、Retrieval、Tool Call 等）的事件，并以分片流式输出（Tokens Chunk）最终回复；所有流式输出帧均携带当轮 `request_id` 以支持前端迟到帧围栏。
 
 ##### 1. 客户端输入消息 (Client Message Payload)
 ```json
 {
-  "query": "请帮我核对研发部 MacBook Pro 采购申请的最新制度标准，并提交审批。",
+  "message": "请帮我核对研发部 MacBook Pro 采购申请的最新制度标准，并提交审批。",
+  "thread_id": "sess_a1b2c3d4",
   "session_id": "sess_a1b2c3d4",
+  "request_id": "req_1765971200000_a1b2c3",
   "metadata": {
     "data_source": "ERP 采购与供应链",
     "data_source_id": "erp_sap",
@@ -219,6 +247,18 @@
   }
 }
 ```
+> **Per-Turn `request_id` 透传与原生 WebSocket 中止帧 (`Issue-0092`)**：
+> - **请求追踪标识 `request_id`**：客户端发起对话轮次时可携带 `request_id`（格式如 `req_<timestamp>_<rand>`）；若旧版客户端省略，服务端自动生成 `f"req_{trace_id[:12]}"` 并写入 `metadata["request_id"]`，随后在 `process_ws_chat_stream` 发出的全部下游帧（`start`、`ticket_draft_expired`、`node_start`、`thought_step`、`sources`、`thought`、`token`、`tool_log`、`interrupt`、`ticket_draft_confirm`、`complete`、`cancelled`、`error` 与 `ticket_created`）中原样回传 `"request_id"`，供客户端过滤已中止或过期请求的历史迟到帧。
+> - **原生客户端中止控制帧 (`abort` / `cancel`)**：在心跳 `ping` 之后、空消息过滤之前优先处理，支持客户端零 HTTP 等待即时中止：
+>   ```json
+>   {
+>     "type": "abort",
+>     "thread_id": "sess_a1b2c3d4",
+>     "session_id": "sess_a1b2c3d4",
+>     "request_id": "req_1765971200000_a1b2c3"
+>   }
+>   ```
+>   服务端同时接受 `"type": "abort"` 与 `"type": "cancel"`（`request_id` 与 `session_id` 可选向后兼容）。若携带已认证非 `admin` 身份，先通过 `_check_ws_abort_ownership` 校验 `ChatSession` 及检查点归属权（跨用户中止下发 `{"type": "error", "status": 403, "thread_id", "session_id", "message": "无权中止其他用户的会话线程"}`）。校验通过后按 `(thread_id, request_id)` 精确取消活跃流式任务并短暂等待退出（`0.25s`），调用 `task_manager.aabort_task` 与 `cleanup_aborted_thread_checkpoint` 清除悬挂 `next` 状态，并保证每轮中止仅下发单次 `{"type": "cancelled", "thread_id", "session_id", "request_id"?, "message": "Chat generation cancelled by user"}`。
 > **数据源与快捷指令元数据契约 (`Issue-0060`)**：
 > - `metadata.data_source_id`：支持 `kb_all`（全量企业规章制度库 -> `retrieve`）、`db_mysql`（MySQL 业务台账 -> `tool`）、`erp_sap`（ERP 采购与供应链 -> 按制度咨询/审批/库存动态分流），向后兼容仅传 `metadata.data_source` 名称。
 > - `metadata.slash_command`：支持 `/kb`（制度检索）、`/audit`（无提交意图时为角色感知只读待审查询，仅 `manager`/`admin` 可阅全局队列，普通员工与未认证调用严格 fail-closed 拦截；含采购提交意图时路由至 `approval`）、`/help`（功能与快捷指令指引）、`/ticket`（快速建单）。
@@ -332,13 +372,14 @@
   }
   ```
 
-- **工单草稿 HITL 确认挂起事件 (Event: `ticket_draft_confirm`, `Issue-0083`)**
-  > 当 LangGraph 在 `ticket_confirm` 节点挂起 `interrupt()` 时下发；用户确认提交前，服务端不向 MySQL `tickets` 表写入任何记录。客户端可据此渲染可编辑单卡或多张复合拆单卡片，再经 `POST /api/v1/tickets/confirm` 或 WS `{type: "resume"}` 唤醒恢复。
+- **工单草稿 HITL 确认挂起事件 (Event: `ticket_draft_confirm`, `Issue-0083` / `Issue-0091` / `Issue-0092`)**
+  > 当 LangGraph 在 `ticket_confirm` 节点挂起 `interrupt()` 时下发；自 `Issue-0091` 起统一拦截全部 9 个工单草稿工具（`create_ticket` 及 8 个制度领域工具：`apply_leave`、`apply_attendance_correction`、`apply_hr_workflow`、`request_it_asset`、`apply_finance_special_request`、`submit_procurement_service`、`submit_security_compliance`、`apply_customer_refund`）。自 `Issue-0092` 起，服务端仅当本轮真实进入 `ticket_confirm` 节点且 `trace_id`/`request_id` 均匹配当轮执行时才允许下发本事件（并附带 `"request_id"`），彻底阻断历史遗留悬空 `interrupt` 跨轮透传。用户确认提交前，服务端不向 MySQL `tickets` 表写入任何记录。客户端可据此渲染可编辑单卡或多张复合拆单卡片（保留逐草稿 `requires_approval` 与可选 `source_tool`），再经 `POST /api/v1/tickets/confirm` 或 WS `{type: "resume"}` 唤醒恢复。
   ```json
   {
     "type": "ticket_draft_confirm",
     "thread_id": "ws_thread_c1",
     "session_id": "s_ws_c1",
+    "request_id": "req_1765971200000_a1b2c3",
     "drafts": [
       {
         "draft_id": "draft_1",
@@ -370,8 +411,26 @@
   }
   ```
 
-- **工单创建完成实时通知事件 (Event: `ticket_created`, `Issue-0083`)**
-  > 当 `POST /api/v1/tickets/confirm`（`confirm`/`edit`）或 WS `resume` 成功落库创建工单后，由 `notify_ticket_created_realtime()` 推送至绑定该 `thread_id`/`user_id` 的活跃 WebSocket 连接。`message` 经过脱敏清洗，绝不包含 `TICK-` 内部编号、`P0-P4` 优先级或 `SLA` 明细（工单明细由 `tickets[]` 结构化承载）。
+- **悬空工单确认草稿过期通知事件 (Event: `ticket_draft_expired`, `Issue-0092`)**
+  > 当非 `resume` 新对话轮次启动前检测到该 `thread_id` 仍存在未确认的悬空 `__interrupt__` 写入（`_has_pending_interrupt_write`，零额外 `get_state` 开销探测正常轮次）且挂起于 `ticket_confirm`，或流式结束后当轮执行守卫拦截到不匹配当前 `trace_id`/`request_id` 的残余 `ticket_confirm` 状态时，服务端自动清理旧检查点（`ticket_confirm_expired=true` 并推进 `next=()`）并下发本事件通知前端移除对应轮次未确认草稿卡片（启动前清理于 `start` 帧之后立即发送，保证 `start` 始终为首帧）。
+  ```json
+  {
+    "type": "ticket_draft_expired",
+    "thread_id": "ws_thread_c1",
+    "session_id": "s_ws_c1",
+    "request_id": "req_1765971260000_d4e5f6",
+    "expired_thread_id": "ws_thread_c1",
+    "expired_session_id": "s_ws_c1",
+    "expired_request_id": "req_1765971200000_a1b2c3",
+    "draft_ids": ["draft_1"],
+    "reason": "superseded_by_new_turn",
+    "message": "先前的工单确认草稿已过期失效。"
+  }
+  ```
+  - `reason` 枚举：`"superseded_by_new_turn"`（新非恢复轮次启动前过期清理）| `"stale_interrupt_cleared"`（流后当轮守卫拦截清理）。
+
+- **工单创建完成实时通知事件 (Event: `ticket_created`, `Issue-0083` / `Issue-0091`)**
+  > 当 `POST /api/v1/tickets/confirm`（`confirm`/`edit`）或 WS `resume` 成功落库创建工单后，由 `notify_ticket_created_realtime()` 推送至绑定该 `thread_id`/`user_id` 的活跃 WebSocket 连接；自 `Issue-0091` 起，非 `resume` 轮次中由直写工具（`grant_system_permission`、`submit_reimbursement` 等）直接写入 MySQL 的工单亦由 `chat_ws.py` 主动广播本事件，驱动前端 `ticketStore` 与 `/tickets` 实时刷新。`message` 经过脱敏清洗，绝不包含 `TICK-` 内部编号、`P0-P4` 优先级或 `SLA` 明细（工单明细由 `tickets[]` 结构化承载）。
   ```json
   {
     "type": "ticket_created",
@@ -402,6 +461,7 @@
     "type": "complete",
     "thread_id": "ws_thread_c1",
     "session_id": "s_ws_c1",
+    "request_id": "req_1765971200000_a1b2c3",
     "final_answer": "单笔采购金额超过 5,000 元需要提交部门主管审批。",
     "current_step": "completed",
     "message_id": "db_msg_1024",
@@ -556,7 +616,9 @@
 
 #### 2.5.2 处理审批单 (批准/拒绝)
 - **接口路径**：`POST /approval/action`
-- **功能描述**：主管或管理员审批同意或驳回，经 `asyncio.to_thread` 非阻塞持久化 `approver_username`、`approver_name`、`comment` 至 `approvals` 表，通过 `await graph.aget_state(config)` 与 `await graph.ainvoke(Command(resume={...}), config=config)` 从持久化 LangGraph Checkpointer（`lg_checkpoints`）唤醒对应挂起线程（支持进程重启与图重建后的 `thread_id` 恢复）。审批同意后由真实 MySQL Saga（`execute_procurement_saga`）原子扣减 `inventories.stock`、创建关联 `Ticket`（含 `workflow_logs`）与 `Purchase` 并回填 `Approval.purchase_id` / `ticket_id`（失败时执行 LIFO 逆序补偿并置 `db_status="FAILED"`）；审批驳回时执行幂等 `compensate_rejected_approval()`（仅当存在已关联单据时补偿），并在唤醒后重新读取最新 `Approval` 状态序列化返回 `purchase_id` 与 `ticket_id`（已处理的重复请求同样返回 `ALREADY_PROCESSED` 及对应 `purchase_id`、`ticket_id`）。
+- **功能描述**：主管或管理员审批同意或驳回，经 `asyncio.to_thread` 非阻塞持久化 `approver_username`、`approver_name`、`comment` 至 `approvals` 表：
+  - **采购审批 (`purchase_id` 非空或非 `perm_`/`reimb_` 线程)**：通过 `await graph.aget_state(config)` 与 `await graph.ainvoke(Command(resume={...}), config=config)` 从持久化 LangGraph Checkpointer（`lg_checkpoints`）唤醒对应挂起线程（支持进程重启与图重建后的 `thread_id` 恢复）。审批同意后由真实 MySQL Saga（`execute_procurement_saga`）原子扣减 `inventories.stock`、创建关联 `Ticket`（含 `workflow_logs`）与 `Purchase` 并回填 `Approval.purchase_id` / `ticket_id`（失败时执行 LIFO 逆序补偿并置 `db_status="FAILED"`）；审批驳回时执行幂等 `compensate_rejected_approval()`（仅当存在已关联单据时补偿），并在唤醒后重新读取最新 `Approval` 状态序列化返回 `purchase_id` 与 `ticket_id`（已处理的重复请求同样返回 `ALREADY_PROCESSED` 及对应 `purchase_id`、`ticket_id`）。
+  - **非采购直写审批 (`Issue-0091`, `purchase_id is None` 且 `thread_id` 以 `perm_` 或 `reimb_` 开头)**：跳过采购 Saga `Command(resume=...)` 与 `compensate_rejected_approval()`，通过 `asyncio.to_thread(_sync_linked_non_purchase_ticket, ...)` 同步将关联 `Ticket.status` 更新为 `APPROVED` 或 `REJECTED`（不误置为 `CANCELLED`），写入主管审批人、`approved_at` 与 `workflow_logs` 审计记录，使 `/approvals` 与 `/tickets` 状态严格保持一致。
 - **请求 Body (JSON)**:
   ```json
   {
@@ -869,7 +931,7 @@
           "prefix_cache_rate_percent": 0.0
         },
         "ttft": { "total_observations": 0, "avg_ms": 0.0, "buckets": [] },
-        "tools": { "registered_count": 8, "total_calls": 0, "success_calls": 0, "error_calls": 0, "success_rate_percent": 0.0, "by_tool": [], "recent_audits": [] },
+        "tools": { "registered_count": 16, "total_calls": 0, "success_calls": 0, "error_calls": 0, "success_rate_percent": 0.0, "by_tool": [], "recent_audits": [] },
         "cognitive": {
           "routing": {
             "total_routed": 0,
@@ -981,9 +1043,9 @@
 
 ### 2.10 多部门闭环工单协同中心 (Multi-Department Closed-Loop Tickets)
 
-> **六大规范制度域与严格 RBAC 隔离约定 (`Issue-0067`)**：
+> **六大规范制度域与严格 RBAC 隔离约定 (`Issue-0067` / `Issue-0091`)**：
 > - **规范受理部门 (`CANONICAL_DEPARTMENTS`)**：`IT`（IT运维部）、`HR`（行政人事部）、`PROCUREMENT`（采购管理部）、`FINANCE`（财务部）、`SECURITY`（信息安全与合规部）、`CS`（客户服务部）。
-> - **8 类工单类型 (`TICKET_TYPE_REGISTRY`)**：`ASSET_LOAN`（设备借用，`requires_approval=True`）、`REPAIR`（故障报修，`False`）、`HR_SERVICE`（行政人事，`False`）、`FINANCE_REQUEST`（财务特批，`True`）、`SECURITY_REVIEW`（安全合规，`True`）、`CS_SUPPORT`（客户售后，`False`）、`PROCUREMENT_SERVICE`（采购验收，`True`）、`GENERAL`（通用工单，`False`）。
+> - **10 类工单类型 (`TICKET_TYPE_REGISTRY`)**：`ASSET_LOAN`（设备借用，`requires_approval=True`）、`REPAIR`（故障报修，`False`）、`HR_SERVICE`（行政人事，`False`）、`LEAVE_REQUEST`（请休假申请，`HR`，`True`，`Issue-0091` 新增）、`ATTENDANCE_CORRECTION`（考勤补卡，`HR`，`True`，`Issue-0091` 新增）、`FINANCE_REQUEST`（财务特批，`True`）、`SECURITY_REVIEW`（安全合规，`True`）、`CS_SUPPORT`（客户售后，`False`）、`PROCUREMENT_SERVICE`（采购验收，`True`）、`GENERAL`（通用工单，`False`）。
 > - **闭环状态机 (`TRANSITION_TABLE`)**：
 >   - `PENDING_APPROVAL` --(`approve`/`reject`/`cancel`/`transfer`)--> `APPROVED` / `REJECTED` / `CANCELLED` / (`PENDING_APPROVAL` | `OPEN`)
 >   - `OPEN` / `APPROVED` / `REOPENED` --(`start`/`resolve`/`cancel`/`transfer`)--> `IN_PROGRESS` / `RESOLVED` / `CANCELLED` / (`PENDING_APPROVAL` | `OPEN`)
@@ -1259,6 +1321,28 @@
     "realtime_notified": true
   }
   ```
+
+#### 2.10.7 企业制度可操作工具目录（16 Tools · `Issue-0091`）
+> `ToolRegistry.get_openai_tools()` 按工具名称字母序输出 16 个 Pydantic v2（`ConfigDict(extra="forbid")`）工具，覆盖 `docs/sample_kb/` 六大制度域全部 34 项可操作流程；其中 9 个工单草稿工具在对话路径经 `tool_node` 零写库生成草稿并进入 `ticket_confirm` HITL 确认（严禁虚构日期/金额/天数/客户名，缺参自动发起自然语言追问）。
+
+| 工具名称 | 归属域 | 覆盖制度流程 | 目标部门 / 工单类型 / 审批策略 |
+| :--- | :---: | :--- | :--- |
+| `apply_attendance_correction` | `HR` | `HR-01` 考勤补打卡（3工作日/月上限3次） | `HR` / `ATTENDANCE_CORRECTION` / `requires_approval=True` |
+| `apply_customer_refund` | `CS` | `CS-02` 客户退款与赔偿分级授权 | `CS` / `CS_SUPPORT` / `requires_approval=(amount > 500)`（`>50k` 升 `P1`） |
+| `apply_finance_special_request` | `FINANCE` | `FIN-02` 超标住宿、`FIN-03` 商务招待、`FIN-04` 超期报销 | `FINANCE` / `FINANCE_REQUEST` / `requires_approval=True`（`>60d` 硬拒绝 0 写库） |
+| `apply_hr_workflow` | `HR` | `HR-03` 年假折薪、`HR-07` PIP、`HR-08` 晋升、`HR-09` 福利 | `HR` / `HR_SERVICE` / `requires_approval=True` |
+| `apply_leave` | `HR` | `HR-02` 年假、`HR-04` 病假、`HR-05` 婚/产/陪产/育儿、`HR-06` 事假/调休 | `HR` / `LEAVE_REQUEST` / `requires_approval=True` |
+| `create_purchase` | `PROCUREMENT` | `PROC-01` 四级采购审批与库存 Saga | `PROCUREMENT` / `<=5k` 直采、`>5k` HITL 审批 |
+| `create_ticket` | `ALL` | `IT-01`/`IT-04`/`IT-06`、`CS-01`（Critical/Major/Minor SLA）及通用 6 域 | 6 规范部门 / 10 类工单 / 按类型或显式覆写 |
+| `grant_system_permission` | `IT`/`SECURITY` | `IT-05`、`SEC-01` 系统/VPN/ZTNA 权限（12h 会话提示） | `IT` or `SECURITY` / `SECURITY_REVIEW` / `perm_` 审批联动 |
+| `query_employee` | `HR` | 员工目录查询 | 只读查询 |
+| `query_inventory` | `IT`/`ERP` | `IT-08` 办公设备与 IT 资产库存查询 | 只读查询 |
+| `request_it_asset` | `IT` | `IT-02` 入职配机/换新、`IT-03` 临时借用/续借/归还（`<=14d`） | `IT` / `ASSET_LOAN` / `requires_approval=True` |
+| `search_knowledge_base` | `ALL` | `FIN-05` 开票信息与全量制度问答（`intent="retrieve"`） | 只读检索 |
+| `send_email` | `GENERAL` | 企业邮件发送 | 事务执行 |
+| `submit_procurement_service` | `PROCUREMENT` | `PROC-02~07` 准入/合同/验收/三方对账/急采补签/廉洁举报 | `PROCUREMENT` / `FINANCE` / `SECURITY` / `requires_approval=True` |
+| `submit_reimbursement` | `FINANCE` | `FIN-01` 差旅与费用报销（含 `city_tier` 封顶/超期提示） | `FINANCE` / `FINANCE_REQUEST` / `reimb_` 审批联动 |
+| `submit_security_compliance` | `SECURITY` | `SEC-01~03` 数据导出/外部 AI/安全事件与 `IT-07` 开源/密钥泄露 | `SECURITY` / `SECURITY_REVIEW` / `requires_approval=True` |
 
 ---
 

@@ -8,7 +8,7 @@
         </div>
         <div class="min-w-0">
           <h4 class="text-xs sm:text-sm font-semibold text-text-main truncate">
-            {{ displayData.title || '采购审批单' }}
+            {{ cardTitle }}
           </h4>
         </div>
       </div>
@@ -29,9 +29,9 @@
     <!-- Specification Grid (100% Backend Extracted Slots, Zero Fake Fallbacks) -->
     <div class="p-4 space-y-4">
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-        <!-- Item Name & Quantity × Unit Price -->
+        <!-- Item / Permission / Category Name -->
         <div class="bg-bg-surface px-3 py-2.5 rounded-lg border border-border-subtle space-y-1">
-          <span class="text-[11px] text-text-muted block">采购物品</span>
+          <span class="text-[11px] text-text-muted block">{{ primaryFieldLabel }}</span>
           <div class="font-medium text-text-main text-xs sm:text-sm truncate" :title="displayItemName">
             {{ displayItemName }}
           </div>
@@ -40,14 +40,17 @@
           </div>
         </div>
 
-        <!-- Total Amount -->
+        <!-- Secondary Metric (Total Amount or Approval Scope) -->
         <div class="bg-bg-surface px-3 py-2.5 rounded-lg border border-border-subtle flex flex-col justify-between space-y-1">
           <div class="flex items-center justify-between gap-2 text-[11px] text-text-muted">
-            <span>采购总额</span>
-            <span class="font-mono">超 ￥5,000 需复核</span>
+            <span>{{ secondaryFieldLabel }}</span>
+            <span class="font-mono">{{ secondaryFieldHint }}</span>
           </div>
-          <div class="font-semibold text-text-main font-mono tabular-nums text-base tracking-tight">
-            {{ formattedTotalPrice }}
+          <div
+            class="font-semibold text-text-main tracking-tight"
+            :class="isPermissionApproval ? 'text-xs sm:text-sm' : 'font-mono tabular-nums text-base'"
+          >
+            {{ secondaryFieldValue }}
           </div>
         </div>
 
@@ -70,11 +73,11 @@
 
       <!-- Policy Citation Line -->
       <div
-        v-if="displayData.policy_ref"
+        v-if="displayPolicyRef"
         class="px-3 py-2 rounded-lg bg-bg-surface border border-border-subtle text-[11px] text-text-secondary flex items-center gap-2"
       >
         <FileText class="w-3.5 h-3.5 text-text-muted shrink-0" />
-        <span class="truncate">制度依据：{{ displayData.policy_ref }}</span>
+        <span class="truncate">制度依据：{{ displayPolicyRef }}</span>
       </div>
 
       <!-- Pending Action Section -->
@@ -97,7 +100,7 @@
               class="btn-primary flex-1 py-2 px-3.5 rounded-lg font-medium text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Check class="w-3.5 h-3.5" />
-              <span>{{ isSubmitting && lastAction === 'approve' ? '正在提交...' : '同意并提交采购' }}</span>
+              <span>{{ isSubmitting && lastAction === 'approve' ? '正在提交...' : approveButtonLabel }}</span>
             </button>
 
             <!-- Hold-to-Confirm Destructive Reject CTA (@vue-bits/HoldButton pattern) -->
@@ -140,7 +143,7 @@
             />
             <div>
               <div class="font-medium text-text-main">
-                {{ currentStatus === 'APPROVED' ? '已核准并流转采购执行' : '已驳回此申请' }}
+                {{ currentStatus === 'APPROVED' ? approvedResultText : '已驳回此申请' }}
               </div>
               <div class="text-[11px] text-text-muted mt-0.5 flex items-center gap-1.5">
                 <UserCheck class="w-3 h-3" />
@@ -168,6 +171,8 @@ import {
   X,
   UserCheck,
   Lock,
+  ShieldCheck,
+  Receipt,
 } from 'lucide-vue-next';
 import { useAuthStore } from '../../stores/authStore';
 import { useApprovalStore } from '../../stores/approvalStore';
@@ -222,13 +227,85 @@ const currentStatus = computed(() => {
   return displayData.value.status || 'PENDING';
 });
 
+const DEPARTMENT_DISPLAY_NAMES = {
+  IT: 'IT运维部',
+  HR: '行政人事部',
+  PROCUREMENT: '采购管理部',
+  FINANCE: '财务部',
+  SECURITY: '信息安全与合规部',
+  CS: '客户服务部',
+  RD: '研发部',
+};
+
+const approvalCategory = computed(() => {
+  const tid = String(displayData.value.thread_id || '').trim().toLowerCase();
+  if (tid.startsWith('perm_')) return 'permission';
+  if (tid.startsWith('reimb_')) return 'reimbursement';
+  return 'purchase';
+});
+
+const isPermissionApproval = computed(() => approvalCategory.value === 'permission');
+const isReimbursementApproval = computed(() => approvalCategory.value === 'reimbursement');
+
+const cardTitle = computed(() => {
+  if (isPermissionApproval.value) return displayData.value.title || '系统权限审批';
+  if (isReimbursementApproval.value) return displayData.value.title || '费用报销审批';
+  return displayData.value.title || '采购审批单';
+});
+
+const primaryFieldLabel = computed(() => {
+  if (isPermissionApproval.value) return '申请权限项';
+  if (isReimbursementApproval.value) return '报销类别';
+  return '采购物品';
+});
+
 const displayApprovalId = computed(() => displayData.value.approval_id || displayData.value.id || '');
-const displayItemName = computed(() => displayData.value.item_name || '未指定采购物品');
-const displayDepartment = computed(() => displayData.value.department || '未标注部门');
-const displayApplicant = computed(() => displayData.value.applicant || '业务提交人');
-const displayReason = computed(() => displayData.value.reason || '常规业务需求');
+
+const displayItemName = computed(() => {
+  const raw = String(displayData.value.item_name || '').trim();
+  if (isPermissionApproval.value) {
+    const cleaned = raw.replace(/^系统权限[:：]\s*/, '').trim();
+    return cleaned || '未指定系统权限';
+  }
+  if (isReimbursementApproval.value) {
+    const cleaned = raw.replace(/^费用报销[:：]\s*/, '').trim();
+    return cleaned || '未指定报销类别';
+  }
+  return raw || '未指定采购物品';
+});
+
+const displayDepartment = computed(() => {
+  const raw = String(displayData.value.department || '').trim();
+  if (!raw) return '未标注部门';
+  return DEPARTMENT_DISPLAY_NAMES[raw.toUpperCase()] || raw;
+});
+
+const displayApplicant = computed(
+  () =>
+    displayData.value.applicant ||
+    displayData.value.applicant_name ||
+    displayData.value.applicant_username ||
+    '业务提交人'
+);
+
+const displayReason = computed(() => {
+  if (displayData.value.reason) return displayData.value.reason;
+  if (isPermissionApproval.value) return '系统访问权限申请';
+  if (isReimbursementApproval.value) return '日常业务费用报销';
+  return '常规业务需求';
+});
+
+const displayPolicyRef = computed(() => {
+  if (displayData.value.policy_ref) return displayData.value.policy_ref;
+  if (isPermissionApproval.value) return '《信息安全与访问控制管理规范》';
+  if (isReimbursementApproval.value) return '《企业财务报销与差旅管理规范》';
+  return '';
+});
 
 const quantityPriceLine = computed(() => {
+  if (isPermissionApproval.value || isReimbursementApproval.value) {
+    return displayData.value.ticket_id ? `关联工单：${displayData.value.ticket_id}` : '';
+  }
   const qty = Number(displayData.value.quantity);
   const unit = Number(displayData.value.unit_price);
   if (Number.isFinite(qty) && qty > 0 && Number.isFinite(unit) && unit > 0) {
@@ -248,10 +325,46 @@ const formattedTotalPrice = computed(() => {
   return `￥${Number(raw).toLocaleString('zh-CN', { minimumFractionDigits: 2 })}`;
 });
 
+const secondaryFieldLabel = computed(() => {
+  if (isPermissionApproval.value) return '审批类型';
+  if (isReimbursementApproval.value) return '报销金额';
+  return '采购总额';
+});
+
+const secondaryFieldHint = computed(() => {
+  if (isPermissionApproval.value) return '权限分级复核';
+  if (isReimbursementApproval.value) {
+    const raw = Number(displayData.value.total_price ?? displayData.value.amount ?? 0);
+    return Number.isFinite(raw) && raw > 5000 ? '大额费用复核' : '财务报销审核';
+  }
+  return '超 ￥5,000 需复核';
+});
+
+const secondaryFieldValue = computed(() => {
+  if (isPermissionApproval.value) return '系统访问权限';
+  return formattedTotalPrice.value;
+});
+
+const approveButtonLabel = computed(() => {
+  if (isPermissionApproval.value) return '同意开通权限';
+  if (isReimbursementApproval.value) return '同意报销申请';
+  return '同意并提交采购';
+});
+
+const approvedResultText = computed(() => {
+  if (isPermissionApproval.value) return '已核准系统权限申请';
+  if (isReimbursementApproval.value) return '已核准费用报销申请';
+  return '已核准并流转采购执行';
+});
+
 const displayComment = computed(() => finalizedComment.value || displayData.value.comment || '');
 
 const displayApprover = computed(() => {
-  if (displayData.value.approver) return displayData.value.approver;
+  const explicit =
+    displayData.value.approver ||
+    displayData.value.approver_name ||
+    displayData.value.approver_username;
+  if (explicit) return explicit;
   if (localStatus.value) return authStore.approverSignature;
   return '部门主管';
 });
@@ -259,6 +372,8 @@ const displayApprover = computed(() => {
 const statusIcon = computed(() => {
   if (currentStatus.value === 'APPROVED') return Check;
   if (currentStatus.value === 'REJECTED') return X;
+  if (isPermissionApproval.value) return ShieldCheck;
+  if (isReimbursementApproval.value) return Receipt;
   return FileCheck;
 });
 

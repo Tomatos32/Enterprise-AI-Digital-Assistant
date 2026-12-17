@@ -187,11 +187,11 @@ async def agrant_system_permission(
 
 @register_tool(
     name="grant_system_permission",
-    description="提交企业内部系统访问权限申请（如 VPN、GitLab、云控制台、数据库等），写入真实工单与待审批记录",
+    description="提交企业内部系统访问权限申请（如 VPN、ZTNA 零信任、GitLab、云控制台、数据库等），写入真实工单与待审批记录",
     parameters={
         "type": "object",
         "properties": {
-            "system_name": {"type": "string", "description": "目标系统名称 (例如: VPN, GitLab, AWS 控制台)"},
+            "system_name": {"type": "string", "description": "目标系统名称 (例如: VPN, ZTNA, GitLab, AWS 控制台)"},
             "permission_level": {"type": "string", "description": "权限等级 (read / write / admin)"},
             "reason": {"type": "string", "description": "申请该系统权限的业务事由说明"},
             "duration_days": {"type": "integer", "description": "权限有效期天数 (1-365 天，默认 30 天)"},
@@ -227,15 +227,28 @@ def grant_system_permission(
     ticket_type_input = "SECURITY_REVIEW" if lvl == "admin" else "GENERAL"
     priority_input = "P2" if lvl == "admin" else "P3"
 
+    low_sys = clean_sys.lower()
+    is_ztna = any(k in low_sys for k in ("vpn", "ztna", "零信任", "zero trust"))
+    policy_notes = []
+    if is_ztna:
+        policy_notes.append("遵循零信任(ZTNA)最小权限原则，单次会话最长 12 小时须重新认证并强制启用 MFA，严禁转借账号。")
+    if lvl == "admin":
+        policy_notes.append("管理员高危权限须安全主管与部门主管审批，操作全程留存审计日志。")
+    if not policy_notes:
+        policy_notes.append("权限开通遵循最小必要原则，到期自动回收。")
+
+    desc_text = (
+        f"申请系统：{clean_sys}；权限等级：{lvl}；"
+        f"有效期：{clean_days} 天；申请事由：{clean_reason}；"
+        f"合规提示：{' '.join(policy_notes)}"
+    )
+
     session_cls = getattr(sys.modules[__name__], "SessionLocal", None) or db_session.SessionLocal
     with db_session.session_scope(session_cls) as db:
         ticket_obj, approval_obj, dept_code, app_username, app_name = persist_ticket_with_approval(
             db,
             title=f"系统权限申请：{clean_sys} ({lvl})",
-            description=(
-                f"申请系统：{clean_sys}；权限等级：{lvl}；"
-                f"有效期：{clean_days} 天；申请事由：{clean_reason}"
-            ),
+            description=desc_text,
             priority=priority_input,
             department=dept_input,
             ticket_type=ticket_type_input,
@@ -251,6 +264,8 @@ def grant_system_permission(
         "status": "SUCCESS",
         "ticket_id": ticket_obj.ticket_id,
         "approval_id": approval_obj.approval_id,
+        "title": ticket_obj.title,
+        "description": ticket_obj.description,
         "ticket_status": ticket_obj.status,
         "status_label": TICKET_STATUS_LABELS.get(ticket_obj.status, ticket_obj.status),
         "approval_status": approval_obj.status,
@@ -258,6 +273,8 @@ def grant_system_permission(
         "permission_level": lvl,
         "duration_days": clean_days,
         "reason": clean_reason,
+        "is_ztna": is_ztna,
+        "policy_notes": policy_notes,
         "department": dept_code,
         "department_name": get_department_name(dept_code),
         "ticket_type": ticket_obj.ticket_type,
