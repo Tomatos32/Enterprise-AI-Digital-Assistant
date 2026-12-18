@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from backend.adapters.factory import get_oa_adapter
 from backend.tools.impl.ticket_tools import normalize_ticket_draft
 from backend.tools.registry import register_tool
+from backend.tools.ticket_polisher import apolish_domain_draft, format_structured_domain_description
 
 _PROC_ALIASES: Dict[str, str] = {
     "supplier_vetting": "supplier_vetting",
@@ -100,20 +101,21 @@ def build_procurement_service_draft(
 
     meta = _PROC_META[norm_st]
     title = f"{meta['label']}：{clean_subj}"[:60]
-    desc_parts = [f"服务类别：{meta['label']}", f"申请详情：{clean_details}"]
+    sections: List[Tuple[str, str]] = [("服务类别", meta["label"]), ("申请详情", clean_details)]
     if po_number and str(po_number).strip():
-        desc_parts.append(f"关联PO单号：{str(po_number).strip()}")
+        sections.append(("关联PO单号", str(po_number).strip()))
     if supplier_name and str(supplier_name).strip():
-        desc_parts.append(f"供应商：{str(supplier_name).strip()}")
+        sections.append(("供应商", str(supplier_name).strip()))
     if amount is not None:
-        desc_parts.append(f"涉及金额：￥{float(amount):,.2f}")
-    desc_parts.append(f"审批链路：{meta['approval_chain']}")
-    desc_parts.append(f"合规核验清单：{meta['checklist']}")
+        sections.append(("涉及金额", f"￥{float(amount):,.2f}"))
+    sections.append(("审批链路", meta["approval_chain"]))
+    sections.append(("合规核验清单", meta["checklist"]))
+    description = format_structured_domain_description(sections, prose_lead=f"提交{title}")
 
     draft = normalize_ticket_draft(
         {
             "title": title,
-            "description": "；".join(desc_parts),
+            "description": description,
             "department": meta["department"],
             "ticket_type": meta["ticket_type"],
             "priority": meta["priority"],
@@ -148,6 +150,11 @@ async def asubmit_procurement_service(
         po_number=po_number,
         supplier_name=supplier_name,
         amount=amount,
+    )
+    built = await apolish_domain_draft(
+        built,
+        source_tool="submit_procurement_service",
+        raw_user_text=str(details or ""),
     )
     draft = built["draft"]
     res = await get_oa_adapter().acreate_ticket(

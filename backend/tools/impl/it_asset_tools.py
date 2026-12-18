@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from backend.adapters.factory import get_oa_adapter
 from backend.tools.impl.ticket_tools import normalize_ticket_draft
 from backend.tools.registry import register_tool
+from backend.tools.ticket_polisher import apolish_domain_draft, format_structured_domain_description
 
 _OP_ALIASES: Dict[str, str] = {
     "borrow": "borrow",
@@ -111,19 +112,23 @@ def build_it_asset_draft(
     days_part = f"（{int(duration_days)}天）" if (duration_days is not None and norm_op in ("borrow", "renew")) else ""
     title = f"{op_label}：{clean_asset}{days_part}"[:60]
 
-    desc_parts = [f"操作类型：{op_label}", f"目标设备：{clean_asset}"]
+    sections: List[Tuple[str, str]] = [("操作类型", op_label), ("目标设备", clean_asset)]
     if duration_days is not None:
-        desc_parts.append(f"借用/续借天数：{int(duration_days)} 天")
+        sections.append(("借用/续借天数", f"{int(duration_days)} 天"))
     if role_category and str(role_category).strip():
-        desc_parts.append(f"岗位类别：{str(role_category).strip()}")
-    desc_parts.append(f"申请事由：{clean_reason}")
-    desc_parts.append("审批链路：IT 运维主管审批")
-    desc_parts.append(f"制度合规提示：{' '.join(notes)}")
+        sections.append(("岗位类别", str(role_category).strip()))
+    sections.append(("申请事由", clean_reason))
+    sections.append(("审批链路", "IT 运维主管审批"))
+    sections.append(("制度合规提示", " ".join(notes)))
+    description = format_structured_domain_description(
+        sections,
+        prose_lead=f"申请办理{op_label}，涉及设备：{clean_asset}",
+    )
 
     draft = normalize_ticket_draft(
         {
             "title": title,
-            "description": "；".join(desc_parts),
+            "description": description,
             "department": "IT",
             "ticket_type": "ASSET_LOAN",
             "priority": "P2" if norm_op == "onboarding_provision" else "P3",
@@ -170,6 +175,11 @@ async def arequest_it_asset(
             "policy_notes": built["policy_notes"],
             "message": built["message"],
         }
+    built = await apolish_domain_draft(
+        built,
+        source_tool="request_it_asset",
+        raw_user_text=str(reason or ""),
+    )
     draft = built["draft"]
     res = await get_oa_adapter().acreate_ticket(
         title=draft["title"],

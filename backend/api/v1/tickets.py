@@ -44,6 +44,7 @@ from backend.graph.workflow import graph
 from backend.models.chat import ChatMessage, ChatSession
 from backend.models.ticket import Ticket
 from backend.models.user import User
+from backend.tools.ticket_polisher import apolish_ticket_text
 
 router = APIRouter()
 
@@ -99,6 +100,30 @@ class TicketConfirmPayload(BaseModel):
     action: str = ""
     drafts: Optional[List[TicketDraftEditItem]] = None
     comment: Optional[str] = ""
+
+
+class TicketPolishRequest(BaseModel):
+    mode: str = Field(..., description="润色模式: ticket_draft | new_ticket | transfer_reason")
+    title: str = Field("", max_length=200)
+    description: str = Field("", max_length=2000)
+    reason: str = Field("", max_length=1000)
+    department: str = Field("", max_length=32)
+    ticket_type: str = Field("", max_length=40)
+    priority: str = Field("", max_length=8)
+    target_department: str = Field("", max_length=32)
+    target_ticket_type: str = Field("", max_length=40)
+    raw_context: str = Field("", max_length=1000)
+
+
+class TicketPolishResponse(BaseModel):
+    status: str = "SUCCESS"
+    mode: str
+    title: str = ""
+    description: str = ""
+    reason: str = ""
+    polish_source: str = "local_fallback"
+    changed: bool = False
+    locked_facts_preserved: bool = True
 
 
 def _format_dt(dt: Optional[datetime]) -> Optional[str]:
@@ -661,6 +686,38 @@ async def confirm_ticket_drafts(
         "tickets": created_tickets,
         "realtime_notified": realtime_notified,
     }
+
+
+@router.post("/polish", response_model=TicketPolishResponse)
+async def polish_ticket_content(
+    req: TicketPolishRequest,
+    current_user: UserPayload = Depends(get_current_user),
+) -> TicketPolishResponse:
+    """On-demand non-thinking LLM text polishing for ticket drafts, new tickets, and transfer reasons."""
+    _ = current_user
+    clean_mode = str(req.mode or "").strip()
+    if clean_mode not in ("ticket_draft", "new_ticket", "transfer_reason"):
+        raise HTTPException(status_code=400, detail="不支持的润色模式，仅允许 ticket_draft、new_ticket 或 transfer_reason")
+    if clean_mode == "transfer_reason":
+        if not (req.reason.strip() or req.description.strip()):
+            raise HTTPException(status_code=400, detail="请先填写转单原因后再发起润色整理")
+    else:
+        if not (req.title.strip() or req.description.strip()):
+            raise HTTPException(status_code=400, detail="请先填写工单标题或描述后再发起润色整理")
+
+    result = await apolish_ticket_text(
+        mode=clean_mode,
+        title=req.title,
+        description=req.description,
+        reason=req.reason,
+        department=req.department,
+        ticket_type=req.ticket_type,
+        priority=req.priority,
+        target_department=req.target_department,
+        target_ticket_type=req.target_ticket_type,
+        raw_context=req.raw_context,
+    )
+    return TicketPolishResponse(**result)
 
 
 @router.get("/{ticket_id}")

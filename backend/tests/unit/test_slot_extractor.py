@@ -981,3 +981,229 @@ async def test_pending_create_ticket_does_not_trap_send_email_field_label():
     assert res["metadata"].get("routing_method") != "slot_clarification_resume"
     assert res["metadata"].get("topic_drift_detected") is True
     assert "pending_slot_tool" not in res["metadata"]
+
+
+# ---------------------------------------------------------------------------
+# 9. Issue-0094: Purpose Clause Stripping & Dirty-Field Hybrid LLM Refinement
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_purchase_purpose_clause_stripping_and_noun_preservation(isolated_db_and_offline_llm):
+    from backend.tools.domain_extractors import strip_item_purpose_clause
+
+    assert strip_item_purpose_clause("数位板用于工作") == ("数位板", "用于工作")
+    assert strip_item_purpose_clause("供暖器") == ("供暖器", None)
+    assert strip_item_purpose_clause("显示器") == ("显示器", None)
+    assert strip_item_purpose_clause("电源供应器") == ("电源供应器", None)
+
+    r_tab = await extract_slots_for_tool(
+        "create_purchase",
+        "我想申请采购一台数位板用于工作",
+        [HumanMessage(content="我想申请采购一台数位板用于工作")],
+    )
+    assert r_tab.slots["item_name"] == "数位板"
+    assert r_tab.slots["reason"] == "用于工作"
+    assert r_tab.is_complete is False
+    assert "unit_price" in r_tab.missing_slots
+
+    r_heater = await extract_slots_for_tool(
+        "create_purchase",
+        "采购一台供暖器用于办公室，单价800元",
+        [HumanMessage(content="采购一台供暖器用于办公室，单价800元")],
+    )
+    assert r_heater.is_complete is True
+    assert r_heater.slots["item_name"] == "供暖器"
+    assert r_heater.slots["reason"] == "用于办公室"
+
+
+@pytest.mark.asyncio
+async def test_dirty_field_llm_refinement_calendar_anchor_and_price_lock(
+    isolated_db_and_offline_llm,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from datetime import date
+    from backend.tools.date_resolver import is_iso_date, resolve_chinese_date_range
+    from backend.tools.domain_extractors import detect_slot_refinement_needs, merge_domain_llm_slots
+
+    # 1. Already-resolved ISO dates MUST NOT be flagged dirty; unresolved colloquial cues MUST still be flagged
+    assert detect_slot_refinement_needs(
+        "apply_leave",
+        {"start_date": "2026-12-24", "end_date": "2026-12-25", "days": 2.0},
+        ["请下周四五年假"],
+    ) == []
+    assert detect_slot_refinement_needs(
+        "apply_leave",
+        {"leave_type": "年假"},
+        ["请下周四五年假"],
+    ) == ["start_date", "end_date", "days"]
+    assert detect_slot_refinement_needs(
+        "apply_attendance_correction",
+        {"correction_date": "2026-12-16"},
+        ["下礼拜三忘打卡"],
+    ) == []
+    assert detect_slot_refinement_needs(
+        "apply_attendance_correction",
+        {},
+        ["下礼拜三忘打卡"],
+    ) == ["correction_date"]
+    assert detect_slot_refinement_needs("create_purchase", {"item_name": "数位板用于工作"}, ["采购数位板用于工作"]) == [
+        "item_name",
+        "reason",
+    ]
+
+    # 2. Unresolved dirty date fields still accept valid ISO overrides & revert invalid LLM dates
+    valid_override = merge_domain_llm_slots(
+        "apply_leave",
+        {"leave_type": "年假"},
+        {"start_date": "2026-12-24", "end_date": "2026-12-25", "days": 2.0},
+        ["请下周四五年假"],
+        dirty_fields=["start_date", "end_date", "days"],
+        today=date(2026, 12, 19),
+    )
+    assert valid_override["start_date"] == "2026-12-24"
+    assert valid_override["end_date"] == "2026-12-25"
+    assert valid_override["days"] == 2.0
+
+    reverted_bad = merge_domain_llm_slots(
+        "apply_leave",
+        {"leave_type": "年假", "start_date": "下周四", "end_date": "下周五", "days": 2.0},
+        {"start_date": "2026-02-30", "end_date": "2026-02-20", "days": 99},
+        ["请下周四五年假"],
+        dirty_fields=["start_date", "end_date", "days"],
+        today=date(2026, 12, 19),
+    )
+    assert reverted_bad["start_date"] == "下周四"
+    assert reverted_bad["end_date"] == "下周五"
+    assert reverted_bad["days"] == 2.0
+
+    # 3. Missing non-date field triggers non-thinking LLM with calendar anchor,
+    #    while Deterministic Calendar Lock blocks drifted LLM dates & still fills leave_type/reason
+    captured_msgs = []
+
+    async def _fake_llm_drifted(msgs, timeout_sec):
+        captured_msgs.extend(msgs)
+        return '{"leave_type":"年假","reason":"回家探亲","start_date":"2026-12-23","end_date":"2026-12-24","days":14}'
+
+    monkeypatch.setattr(settings, "SLOT_EXTRACTOR_LLM_ENABLED", True)
+    monkeypatch.setattr(slot_extractor, "_invoke_slot_extractor_llm", _fake_llm_drifted)
+    exp_rng = resolve_chinese_date_range("请下周四五回家探亲", today=date.today())
+    assert exp_rng is not None
+    r_leave = await extract_slots_for_tool(
+        "apply_leave",
+        "请下周四五回家探亲",
+        [HumanMessage(content="请下周四五回家探亲")],
+    )
+    assert r_leave.is_complete is True
+    assert r_leave.slots["leave_type"] == "年假"
+    assert r_leave.slots["reason"] == "回家探亲"
+    assert r_leave.slots["start_date"] == exp_rng.start_date
+    assert r_leave.slots["end_date"] == exp_rng.end_date
+    assert r_leave.slots["days"] == 2.0
+    assert is_iso_date(r_leave.slots["start_date"])
+    assert is_iso_date(r_leave.slots["end_date"])
+    assert captured_msgs
+    assert f"今日真实日历锚点：{date.today().isoformat()}" in str(captured_msgs[0].content)
+
+    # 4. Dirty item_name override works while Strategy 5.2 price lock stays absolute
+    async def _fake_llm_item(msgs, timeout_sec):
+        return '{"item_name":"数位板","reason":"用于工作","unit_price":2999,"total_price":2999}'
+
+    monkeypatch.setattr(slot_extractor, "_invoke_slot_extractor_llm", _fake_llm_item)
+    merged_p = slot_extractor._merge_llm_slots_safely(
+        "create_purchase",
+        {"item_name": "数位板用于工作", "quantity": 1},
+        {"item_name": "数位板", "reason": "用于工作", "unit_price": 2999, "total_price": 2999},
+        ["我想申请采购一台数位板用于工作"],
+        dirty_fields=["item_name", "reason"],
+    )
+    assert merged_p["item_name"] == "数位板"
+    assert merged_p["reason"] == "用于工作"
+    assert "unit_price" not in merged_p and "total_price" not in merged_p
+
+    # Hard structural guard: slot_extractor.py <= 550 lines
+    assert len(Path(slot_extractor.__file__).read_text(encoding="utf-8").splitlines()) <= 550
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "query, exp_start_20261219, exp_end_20261219, exp_days, drifted_llm_payload",
+    [
+        (
+            "请下周四五年假回家探亲",
+            "2026-12-24",
+            "2026-12-25",
+            2.0,
+            {"leave_type": "年假", "start_date": "2026-12-23", "end_date": "2026-12-24", "days": 2.0, "reason": "回家探亲"},
+        ),
+        (
+            "后天起请3天年假",
+            "2026-12-21",
+            "2026-12-23",
+            3.0,
+            {"leave_type": "年假", "start_date": "2026-12-22", "end_date": "2026-12-23", "days": 2.0},
+        ),
+        (
+            "下周一起请3天年假",
+            "2026-12-21",
+            "2026-12-23",
+            3.0,
+            {"leave_type": "年假", "start_date": "2026-12-24", "end_date": "2027-01-06", "days": 14.0},
+        ),
+    ],
+)
+async def test_live_2b_calendar_drift_regression_locked(
+    isolated_db_and_offline_llm,
+    monkeypatch: pytest.MonkeyPatch,
+    query: str,
+    exp_start_20261219: str,
+    exp_end_20261219: str,
+    exp_days: float,
+    drifted_llm_payload: dict,
+):
+    """Regression for Wave 5 qwen3.5:2b live drift: deterministic ISO dates MUST NOT be overwritten by LLM."""
+    from datetime import date
+    from backend.tools.date_resolver import resolve_chinese_date_range
+    from backend.tools.domain_extractors import (
+        _extract_leave_slots,
+        detect_slot_refinement_needs,
+        merge_domain_llm_slots,
+    )
+
+    anchor = date(2026, 12, 19)
+    det_anchored = _extract_leave_slots([query], today=anchor)
+    assert det_anchored["start_date"] == exp_start_20261219
+    assert det_anchored["end_date"] == exp_end_20261219
+    assert det_anchored["days"] == exp_days
+    assert detect_slot_refinement_needs("apply_leave", det_anchored, [query]) == []
+
+    # Even if merge_domain_llm_slots is invoked directly with dirty_fields, ISO dates stay locked
+    locked = merge_domain_llm_slots(
+        "apply_leave",
+        det_anchored,
+        drifted_llm_payload,
+        [query],
+        dirty_fields=["start_date", "end_date", "days"],
+        today=anchor,
+    )
+    assert locked["start_date"] == exp_start_20261219
+    assert locked["end_date"] == exp_end_20261219
+    assert locked["days"] == exp_days
+    if "reason" in drifted_llm_payload:
+        assert locked["reason"] == drifted_llm_payload["reason"]
+
+    # End-to-end extract_slots_for_tool must NOT call LLM when leave_type + ISO dates are already resolved
+    monkeypatch.setattr(settings, "SLOT_EXTRACTOR_LLM_ENABLED", True)
+
+    async def _fail_if_called(msgs, timeout_sec):
+        raise AssertionError(f"LLM must not be invoked to overwrite resolved ISO dates for {query!r}")
+
+    monkeypatch.setattr(slot_extractor, "_invoke_slot_extractor_llm", _fail_if_called)
+    exp_today = resolve_chinese_date_range(query, today=date.today())
+    assert exp_today is not None
+    res = await extract_slots_for_tool("apply_leave", query, [HumanMessage(content=query)])
+    assert res.is_complete is True
+    assert res.extraction_method == "deterministic"
+    assert res.slots["start_date"] == exp_today.start_date
+    assert res.slots["end_date"] == exp_today.end_date
+    assert res.slots["days"] == exp_days

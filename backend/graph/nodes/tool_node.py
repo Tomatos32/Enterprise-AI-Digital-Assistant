@@ -18,6 +18,7 @@ from backend.tools.slot_extractor import (
     APPROVAL_THRESHOLD_RMB,
     extract_slots_for_tool,
 )
+from backend.tools.ticket_polisher import apolish_domain_draft
 
 logger = logging.getLogger(__name__)
 
@@ -326,6 +327,15 @@ async def tool_node(state: AgentState) -> Dict[str, Any]:
                             name=tool_name,
                         )
                         continue
+                    raw_human_p1 = next(
+                        (str(getattr(m, "content", "")) for m in reversed(messages) if getattr(m, "type", "") == "human"),
+                        "",
+                    )
+                    built = await apolish_domain_draft(
+                        built,
+                        source_tool=tool_name,
+                        raw_user_text=raw_human_p1,
+                    )
                     draft = normalize_ticket_draft(
                         built["draft"],
                         draft_index=len(pending_ticket_drafts) + 1,
@@ -519,6 +529,11 @@ async def tool_node(state: AgentState) -> Dict[str, Any]:
                     "metadata": metadata,
                     "current_step": "tool_executed",
                 }
+            built = await apolish_domain_draft(
+                built,
+                source_tool=tool_name,
+                raw_user_text=query,
+            )
             drafts = [normalize_ticket_draft(built["draft"], draft_index=1)]
 
         applicant_info: Dict[str, str] = {}

@@ -19,7 +19,8 @@ from backend.core.metrics import record_slot_extraction_event
 from backend.core.resilience import async_retry_with_backoff
 from backend.models.inventory import Inventory
 from backend.models.user import User
-from backend.tools.domain_extractors import DOMAIN_LLM_SCHEMAS, DOMAIN_TOOLS, extract_domain_tool_slots, merge_domain_llm_slots, validate_domain_tool_slots
+from backend.tools.date_resolver import format_today_calendar_anchor
+from backend.tools.domain_extractors import DOMAIN_LLM_SCHEMAS, DOMAIN_TOOLS, detect_slot_refinement_needs, extract_domain_tool_slots, extract_purpose_reason, merge_domain_llm_slots, strip_item_purpose_clause, validate_domain_tool_slots
 from backend.tools.impl.ticket_tools import adistill_ticket_drafts, normalize_ticket_draft
 from backend.tools.slot_escape import (
     _CANCEL_WORDS as _CANCEL_WORDS,
@@ -198,9 +199,9 @@ def _find_item_in_turns(turns: Sequence[str], pats: Tuple[str, ...], dept: Optio
             return known
         for seg in targets:
             for pat in pats:
-                if (m := re.search(pat, seg, re.I)) and _is_valid_item(cand := (lambda x: x[len(dept) :].lstrip("的 ") if dept and x.startswith(dept) else x)(re.sub(r"^(?:一下|下|公司|仓库|目前|现在|当前|一台|两台|几台|一个|一批|大额|办公用|用于|的)+", "", re.sub(r"(?:单价|每台|总价|预算|总共|共|约|大约|￥|¥|\d+\s*[台个件套把张元块]).*$", "", m.group(1).strip())).strip(" ，,。；;！？!?\t\n"))):
+                if (m := re.search(pat, seg, re.I)) and _is_valid_item(cand := strip_item_purpose_clause((lambda x: x[len(dept) :].lstrip("的 ") if dept and x.startswith(dept) else x)(re.sub(r"^(?:一下|下|公司|仓库|目前|现在|当前|一台|两台|几台|一个|一批|大额|办公用|用于|的)+", "", re.sub(r"(?:单价|每台|总价|预算|总共|共|约|大约|￥|¥|\d+\s*[台个件套把张元块]).*$", "", m.group(1).strip())).strip(" ，,。；;！？!?\t\n")))[0]):
                     return cand
-        if stock_first and (is_followup or (idx == 0 and len(turns) > 1)) and _is_valid_item(s := re.sub(r"(?:的)?(?:库存|余量|现货|备货)[。！？!?\s]*$", "", re.sub(r"^(?:请问|请|帮我|麻烦|查(?:询|一下|下)?|看看|我想查|设备|物料|物品|是|为|[:：\s])+", "", text)).strip()):
+        if stock_first and (is_followup or (idx == 0 and len(turns) > 1)) and _is_valid_item(s := strip_item_purpose_clause(re.sub(r"(?:的)?(?:库存|余量|现货|备货)[。！？!?\s]*$", "", re.sub(r"^(?:请问|请|帮我|麻烦|查(?:询|一下|下)?|看看|我想查|设备|物料|物品|是|为|[:：\s])+", "", text)).strip())[0]):
             return s
     return None
 def _extract_employee_slots(turns: Sequence[str], *, is_followup: bool = False) -> Dict[str, Any]:
@@ -257,8 +258,8 @@ def _extract_purchase_slots(turns: Sequence[str], metadata: Dict[str, Any]) -> D
         slots["total_price"] = round(int(slots.get("quantity") or 1) * float(slots["unit_price"]), 2)
     if not slots.get("department") and (d := (_extract_department(combined) or (str(metadata["department"]).strip() if metadata.get("department") else None))):
         slots["department"] = d
-    if not slots.get("reason") and (rm := re.search(r"(?:理由|原因|事由|用途|用于)\s*(?:为|是|:|：)?\s*([^，,。；;\n]{2,60})", combined)) and len(rm.group(1).strip()) >= 2:
-        slots["reason"] = rm.group(1).strip()
+    if not slots.get("reason") and (rsn := extract_purpose_reason(combined)):
+        slots["reason"] = rsn
     return slots
 def _extract_kb_slots(turns: Sequence[str]) -> Dict[str, Any]:
     parts = [c for t in turns if len(c := re.sub(r"^(?:请帮我|帮我|请|麻烦)?(?:检索|搜索|查(?:询|一下|下)?)\s*(?:知识库|规章制度|企业制度|文档|手册|SOP)\s*", "", re.sub(r"^/(?:kb|search|rag)\b\s*", "", t.strip(), flags=re.I), flags=re.I).strip(" ，,。：:？?")) >= 2]
@@ -309,8 +310,8 @@ async def _invoke_slot_extractor_llm(prompt_messages: List[BaseMessage], timeout
         return None
     finally:
         await close_if_not_pooled(async_client)
-def _pick_valid(dst: Dict[str, Any], key: str, raw: Any, check: Callable[[str], bool], limit: Optional[int] = None) -> None:
-    if not dst.get(key) and (v := str(raw or "").strip()) and check(v):
+def _pick_valid(dst: Dict[str, Any], key: str, raw: Any, check: Callable[[str], bool], limit: Optional[int] = None, *, allow_override: bool = False) -> None:
+    if (allow_override or not dst.get(key)) and (v := str(raw or "").strip()) and check(v):
         dst[key] = v[:limit] if limit else v
 def _require_slots(slots: Dict[str, Any], checks: Sequence[Tuple[str, bool]]) -> List[str]:
     missing: List[str] = []
@@ -320,17 +321,21 @@ def _require_slots(slots: Dict[str, Any], checks: Sequence[Tuple[str, bool]]) ->
             missing.append(key)
     return missing
 
-def _merge_llm_slots_safely(tool_name: str, det: Dict[str, Any], llm_p: Dict[str, Any], turns: Sequence[str]) -> Dict[str, Any]:
-    merged, combined = dict(det), "\n".join(turns)
+def _merge_llm_slots_safely(tool_name: str, det: Dict[str, Any], llm_p: Dict[str, Any], turns: Sequence[str], *, dirty_fields: Optional[Sequence[str]] = None) -> Dict[str, Any]:
+    merged, combined, dirty_set = dict(det), "\n".join(turns), set(dirty_fields or ())
     has_price = bool(_TOTAL_PRICE_RE.search(combined) or _UNIT_PRICE_RE.search(combined) or _CURRENCY_RE.search(combined) or _MAG_RE.search(combined))
+    def _clean_item_fn(s: str) -> bool:
+        return _is_valid_item(s) and strip_item_purpose_clause(s)[1] is None and len(s) <= 14 and s.lower() in combined.lower()
+
     if tool_name in ("create_purchase", "approval"):
-        _pick_valid(merged, "item_name", llm_p.get("item_name"), _is_valid_item)
+        _pick_valid(merged, "item_name", llm_p.get("item_name"), _clean_item_fn if "item_name" in dirty_set else _is_valid_item, allow_override="item_name" in dirty_set)
         if "quantity" not in merged and (q := _pos_float(llm_p.get("quantity"))) is not None and 1 <= int(q) <= 10000 and (_QTY_RE.search(combined) or str(int(q)) in combined):
             merged["quantity"] = int(q)
         if "unit_price" not in merged and has_price and (val := _pos_float(llm_p.get("unit_price")) or ((rt / int(merged.get("quantity") or 1)) if (rt := _pos_float(llm_p.get("total_price"))) else None)) is not None:
             merged["unit_price"] = round(val, 2)
         for k in ("department", "reason"):
-            if not merged.get(k) and (v := str(llm_p.get(k) or "").strip()) and (k != "department" or v in combined) and v not in ("硬件升级需求", "办公设备采购"):
+            ovr = k == "reason" and k in dirty_set
+            if (ovr or not merged.get(k)) and (v := str(llm_p.get(k) or "").strip()) and len(v) >= 2 and (k != "department" or v in combined) and v not in ("硬件升级需求", "办公设备采购"):
                 merged[k] = v
     elif tool_name == "send_email":
         _pick_valid(merged, "to_email", llm_p.get("to_email"), lambda ce: bool(_EMAIL_RE.fullmatch(ce)) and ce in combined)
@@ -341,8 +346,8 @@ def _merge_llm_slots_safely(tool_name: str, det: Dict[str, Any], llm_p: Dict[str
             cs = str(llm_p.get("subject") or "").strip()
             merged["subject"] = cs[:48] if len(cs) >= 2 and cs != "系统自动化通知" else str(merged["body"])[:24]
     elif tool_name in ("query_employee", "query_inventory", "search_knowledge_base"):
-        k, fn = {"query_employee": ("name", lambda s: _is_valid_person(s) and s in combined), "query_inventory": ("item_name", lambda s: _is_valid_item(s) and s.lower() in combined.lower()), "search_knowledge_base": ("query", lambda s: len(s) >= 2)}[tool_name]
-        _pick_valid(merged, k, llm_p.get(k), fn)
+        k, fn = {"query_employee": ("name", lambda s: _is_valid_person(s) and s in combined), "query_inventory": ("item_name", _clean_item_fn if "item_name" in dirty_set else lambda s: _is_valid_item(s) and s.lower() in combined.lower()), "search_knowledge_base": ("query", lambda s: len(s) >= 2)}[tool_name]
+        _pick_valid(merged, k, llm_p.get(k), fn, allow_override=(k in dirty_set))
     elif tool_name == "grant_system_permission":
         _pick_valid(merged, "system_name", llm_p.get("system_name"), lambda s: len(s) >= 2 and s not in _SYS_STOP)
         if not merged.get("permission_level") and (lv := _norm_perm_level(llm_p.get("permission_level"))) and _norm_perm_level(combined) == lv:
@@ -356,7 +361,7 @@ def _merge_llm_slots_safely(tool_name: str, det: Dict[str, Any], llm_p: Dict[str
         _pick_valid(merged, "expense_date", llm_p.get("expense_date"), lambda s: bool(_DATE_RE.search(s)))
         _pick_valid(merged, "receipt_no", llm_p.get("receipt_no"), lambda s: len(s) >= 4)
     elif tool_name in DOMAIN_TOOLS:
-        return merge_domain_llm_slots(tool_name, det, llm_p, turns)
+        return merge_domain_llm_slots(tool_name, det, llm_p, turns, dirty_fields=dirty_fields)
     return merged
 
 _SIMPLE_CLARIFICATIONS: Dict[str, Tuple[str, str, Callable[[str], bool], str]] = {
@@ -487,9 +492,12 @@ async def extract_slots_for_tool(tool_name: str, query: str, messages: Sequence[
         if v is not None:
             det_slots.setdefault(k, v)
     res = _validate_and_build_clarification(tool_name, det_slots, meta, extraction_method="deterministic", merged_from_history=merged)
-    if not res.is_complete and getattr(settings, "SLOT_EXTRACTOR_LLM_ENABLED", True):
+    dirty_fields = detect_slot_refinement_needs(tool_name, det_slots, turns)
+    if (not res.is_complete or dirty_fields) and getattr(settings, "SLOT_EXTRACTOR_LLM_ENABLED", True):
         t_sec = max(0.05, float(getattr(settings, "SLOT_EXTRACTOR_LLM_TIMEOUT", 2.5)))
-        msgs = [SystemMessage(content=f"你是企业语义槽位提取器。目标工具：{tool_name}。仅输出合法 JSON：{_LLM_SCHEMAS.get(tool_name, '{}')}。严禁编造或套用目录价格(unit_price/total_price)，未提及填 null。"), HumanMessage(content="\n".join(f"用户第 {i + 1} 轮：{t}" for i, t in enumerate(turns)))]
+        anchor = format_today_calendar_anchor()
+        refine_hint = f"重点核验并纠偏以下口语/噪声字段：{','.join(dirty_fields)}（日期输出 YYYY-MM-DD，物料名剥离目的从句）。" if dirty_fields else ""
+        msgs = [SystemMessage(content=f"你是企业语义槽位提取器。今日真实日历锚点：{anchor}。目标工具：{tool_name}。{refine_hint}仅输出合法 JSON：{_LLM_SCHEMAS.get(tool_name, '{}')}。严禁编造或套用目录价格(unit_price/total_price)，未提及填 null。"), HumanMessage(content="\n".join(f"用户第 {i + 1} 轮：{t}" for i, t in enumerate(turns)))]
         cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", re.sub(r"<think>.*?</think>", "", (await _invoke_slot_extractor_llm(msgs, timeout_sec=t_sec)) or "", flags=re.S | re.I).strip(), flags=re.I)
         s, e = cleaned.find("{"), cleaned.rfind("}")
         try:
@@ -497,7 +505,7 @@ async def extract_slots_for_tool(tool_name: str, query: str, messages: Sequence[
         except (json.JSONDecodeError, ValueError):
             parsed = None
         if parsed:
-            res = _validate_and_build_clarification(tool_name, _merge_llm_slots_safely(tool_name, det_slots, parsed, turns), meta, extraction_method="hybrid_llm", merged_from_history=merged)
+            res = _validate_and_build_clarification(tool_name, _merge_llm_slots_safely(tool_name, det_slots, parsed, turns, dirty_fields=dirty_fields), meta, extraction_method="hybrid_llm", merged_from_history=merged)
     try:
         record_slot_extraction_event(is_complete=res.is_complete, extraction_method=res.extraction_method, merged_from_history=res.merged_from_history)
     except Exception:

@@ -6,6 +6,12 @@ from datetime import date
 import re
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from backend.tools.date_resolver import (
+    detect_colloquial_date_cue,
+    is_iso_date,
+    resolve_chinese_date_range,
+    resolve_date_span_endpoints,
+)
 from backend.tools.impl.cs_refund_tools import build_customer_refund_draft
 from backend.tools.impl.finance_special_tools import build_finance_special_draft
 from backend.tools.impl.hr_tools import (
@@ -93,6 +99,102 @@ _RANGE_RE = re.compile(rf"({_DATE_TOKEN_PAT})\s*(?:到|至|-|~|—)\s*({_DATE_TO
 _SINGLE_DATE_RE = re.compile(
     r"(\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?|\d{1,2}月\d{1,2}[日号]?|今天|明天|后天|大后天|下周[一二三四五六日天]|本周[一二三四五六日天]|周[一二三四五六日天])"
 )
+_MULTI_PURPOSE_CONN_RE = re.compile(r"^(.+?)\s*(用于|用来|用作|为了|以便|作为|因为)\s*(.+)$")
+_SINGLE_PURPOSE_CONN_RE = re.compile(r"^(.+?)\s*(给|供)\s*(.+)$")
+_NOUN_SUPPLY_SUFFIX_RE = re.compile(r"^(?:应|暖|水|电|氧|热|气|油|纸|料|货|能|求|需|墨|粉|网|光|风|声|信|号|器|机|泵|站|台|箱|管|线|阀)")
+_PURPOSE_REASON_RE = re.compile(
+    r"(?:理由|原因|事由|用途)\s*(?:为|是|:|：)?\s*([^，,。；;\n]{2,60})"
+    r"|((?:用于|用来|用作|为了|以便|作为|因为)[^，,。；;\n]{2,60})"
+)
+_ITEM_NOISE_TAIL_RE = re.compile(r"(?:用于|用来|用作|为了|以便|作为|因为)")
+_ITEM_AMBIG_SINGLE_RE = re.compile(
+    r"(?:给|供)(?!应|暖|水|电|氧|热|气|油|纸|料|货|能|求|需|墨|粉|网|光|风|声|信|号|器|机|泵|站|台|箱|管|线|阀).{2,}"
+)
+
+
+def strip_item_purpose_clause(raw_item: str) -> Tuple[str, Optional[str]]:
+    """Splits trailing purpose clauses (e.g. '数位板用于工作' -> ('数位板', '用于工作')) without mangling nouns."""
+    text = str(raw_item or "").strip()
+    if not text:
+        return "", None
+    for pat, is_single in ((_MULTI_PURPOSE_CONN_RE, False), (_SINGLE_PURPOSE_CONN_RE, True)):
+        if m := pat.match(text):
+            left, conn, right = m.group(1).strip(), m.group(2), m.group(3).strip(" ，,。；;！？!?")
+            if len(left) >= 2 and len(right) >= 2:
+                if is_single and _NOUN_SUPPLY_SUFFIX_RE.match(right):
+                    continue
+                return left, f"{conn}{right}"
+    return text, None
+
+
+def extract_purpose_reason(text: str) -> Optional[str]:
+    """Extracts explicit reason text while preserving purpose connectors such as '用于工作'."""
+    if not text:
+        return None
+    if m := _PURPOSE_REASON_RE.search(text):
+        val = (m.group(1) or m.group(2) or "").strip()
+        return val if len(val) >= 2 else None
+    return None
+
+
+def _is_item_value_dirty(val: Any) -> bool:
+    s = str(val or "").strip()
+    if not s:
+        return False
+    if len(s) > 14:
+        return True
+    if _ITEM_NOISE_TAIL_RE.search(s) or _ITEM_AMBIG_SINGLE_RE.search(s):
+        return True
+    return strip_item_purpose_clause(s)[1] is not None
+
+
+def detect_slot_refinement_needs(
+    tool_name: str,
+    det_slots: Dict[str, Any],
+    turns: Sequence[str],
+) -> List[str]:
+    """Returns dirty/colloquial slot keys that warrant non-thinking LLM refinement even if regex is complete."""
+    combined = "\n".join(t for t in turns if t)
+    if tool_name == "apply_leave":
+        if not detect_colloquial_date_cue(combined):
+            return []
+        s_val = det_slots.get("start_date")
+        e_val = det_slots.get("end_date")
+        d_val = det_slots.get("days")
+        valid_days: Optional[float] = (
+            float(d_val) if isinstance(d_val, (int, float)) and 0 < float(d_val) <= 365 else None
+        )
+        if valid_days is not None and is_iso_date(s_val) and (e_val is None or is_iso_date(e_val)):
+            return []
+        if (
+            valid_days is not None
+            and s_val
+            and resolve_date_span_endpoints(
+                str(s_val),
+                str(e_val) if e_val else None,
+                days=valid_days,
+                prefer_past=False,
+            )
+            is not None
+        ):
+            return []
+        return ["start_date", "end_date", "days"]
+    if tool_name == "apply_attendance_correction":
+        if not detect_colloquial_date_cue(combined):
+            return []
+        c_val = str(det_slots.get("correction_date") or "").strip()
+        if is_iso_date(c_val):
+            return []
+        if c_val and resolve_chinese_date_range(c_val, prefer_past=True) is not None:
+            return []
+        return ["correction_date"]
+    if tool_name in ("create_purchase", "approval"):
+        return ["item_name", "reason"] if _is_item_value_dirty(det_slots.get("item_name")) else []
+    if tool_name == "query_inventory":
+        return ["item_name"] if _is_item_value_dirty(det_slots.get("item_name")) else []
+    if tool_name == "request_it_asset":
+        return ["asset_name", "reason"] if _is_item_value_dirty(det_slots.get("asset_name")) else []
+    return []
 
 
 def _cn_num(token: str) -> Optional[float]:
@@ -110,29 +212,25 @@ def _fmt_clar(hdr: str, known: List[str], lines: List[str], tail: str) -> str:
     return f"{hdr}{f'{chr(10)}{chr(10)}当前已识别信息：{joined_known}。' if joined_known else ''}\n\n{chr(10).join(lines)}\n\n{tail}"
 
 
-def _calc_date_span_days(start_tok: str, end_tok: str) -> Optional[float]:
+def _calc_date_span_days(start_tok: str, end_tok: str, *, today: Optional[date] = None) -> Optional[float]:
+    resolved = resolve_chinese_date_range(f"{start_tok}至{end_tok}", today=today, prefer_past=False)
+    if resolved is not None:
+        return resolved.days
     m1 = re.search(r"周([一二三四五六日天])$", start_tok)
     m2 = re.search(r"周([一二三四五六日天])$", end_tok)
     if m1 and m2:
         i1, i2 = _WEEKDAY_IDX[m1.group(1)], _WEEKDAY_IDX[m2.group(1)]
         diff = i2 - i1 if i2 >= i1 else (7 - i1 + i2)
         return float(diff + 1)
-    d1 = re.fullmatch(r"(?:(\d{4})[-/年])?(\d{1,2})[-/月](\d{1,2})[日号]?", start_tok)
-    d2 = re.fullmatch(r"(?:(\d{4})[-/年])?(\d{1,2})[-/月](\d{1,2})[日号]?", end_tok)
-    if d1 and d2:
-        try:
-            y1 = int(d1.group(1) or date.today().year)
-            y2 = int(d2.group(1) or y1)
-            dt1 = date(y1, int(d1.group(2)), int(d1.group(3)))
-            dt2 = date(y2, int(d2.group(2)), int(d2.group(3)))
-            if dt2 >= dt1:
-                return float((dt2 - dt1).days + 1)
-        except ValueError:
-            return None
     return None
 
 
-def _extract_leave_slots(turns: Sequence[str], *, is_followup: bool = False) -> Dict[str, Any]:
+def _extract_leave_slots(
+    turns: Sequence[str],
+    *,
+    is_followup: bool = False,
+    today: Optional[date] = None,
+) -> Dict[str, Any]:
     combined = "\n".join(t for t in turns if t)
     leave_types = ("陪产假", "育儿假", "年假", "病假", "事假", "婚假", "产假", "调休")
     leave_type = next((lt for t in reversed(turns) for lt in leave_types if lt in t), None)
@@ -163,13 +261,33 @@ def _extract_leave_slots(turns: Sequence[str], *, is_followup: bool = False) -> 
     start_date: Optional[str] = None
     end_date: Optional[str] = None
     for t in reversed(turns):
+        resolved = resolve_chinese_date_range(t, today=today, prefer_past=False)
+        if resolved is not None and resolved.is_colloquial:
+            start_date = resolved.start_date
+            end_date = resolved.end_date if resolved.end_date != resolved.start_date or resolved.calendar_days > 1 else None
+            if days is None:
+                days = resolved.days
+            break
         if rm := _RANGE_RE.search(t):
+            if resolved is None and re.search(r"\d{1,2}月\d{1,2}", rm.group(0)):
+                break
             start_date, end_date = rm.group(1), rm.group(2)
             if days is None:
-                days = _calc_date_span_days(start_date, end_date) or 1.0
+                days = resolved.days if resolved else (_calc_date_span_days(start_date, end_date, today=today) or 1.0)
             break
         if dm := _SINGLE_DATE_RE.search(t):
+            if resolved is None and re.search(r"\d{1,2}月\d{1,2}", dm.group(1)):
+                break
             start_date = dm.group(1)
+            if days is None and resolved is not None and resolved.half_day:
+                days = 0.5
+            break
+        if resolved is not None:
+            start_date = resolved.start_date
+            if resolved.end_date != resolved.start_date:
+                end_date = resolved.end_date
+            if days is None:
+                days = resolved.days
             break
 
     if days is None and start_date:
@@ -195,15 +313,26 @@ def _extract_leave_slots(turns: Sequence[str], *, is_followup: bool = False) -> 
     }
 
 
-def _extract_attendance_slots(turns: Sequence[str], *, is_followup: bool = False) -> Dict[str, Any]:
+def _extract_attendance_slots(
+    turns: Sequence[str],
+    *,
+    is_followup: bool = False,
+    today: Optional[date] = None,
+) -> Dict[str, Any]:
     combined = "\n".join(t for t in turns if t)
     corr_date: Optional[str] = None
     for t in reversed(turns):
+        resolved = resolve_chinese_date_range(t, today=today, prefer_past=True)
         if m := re.search(
             r"(\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?|\d{1,2}月\d{1,2}[日号]?|昨天|前天|今天|上周[一二三四五六日天]|本周[一二三四五六日天]|周[一二三四五六日天])",
             t,
         ):
+            if resolved is None and re.search(r"\d{1,2}月\d{1,2}", m.group(1)):
+                break
             corr_date = m.group(1)
+            break
+        if resolved is not None:
+            corr_date = resolved.start_date
             break
 
     clock_type: Optional[str] = None
@@ -299,7 +428,7 @@ def _extract_it_asset_slots(turns: Sequence[str], *, is_followup: bool = False) 
 
     asset_name = next((a for t in reversed(turns) for a in _KNOWN_IT_ASSETS if a.lower() in t.lower()), None)
     if not asset_name and is_followup and len(turns) > 1:
-        cand = turns[-1].strip(" ，,。：:！？!?")
+        cand, _ = strip_item_purpose_clause(turns[-1].strip(" ，,。：:！？!?"))
         if 2 <= len(cand) <= 30 and not re.fullmatch(r"\d+\s*天?", cand):
             asset_name = cand
 
@@ -566,18 +695,34 @@ def merge_domain_llm_slots(
     det: Dict[str, Any],
     llm_p: Dict[str, Any],
     turns: Sequence[str],
+    *,
+    dirty_fields: Optional[Sequence[str]] = None,
+    today: Optional[date] = None,
 ) -> Dict[str, Any]:
     merged = dict(det)
     combined = "\n".join(turns)
+    dirty_set = set(dirty_fields or ())
+    prefer_past = tool_name == "apply_attendance_correction"
+    # Deterministic Calendar Lock: never let LLM overwrite already-resolved ISO calendar dates.
+    locked_date_keys: set[str] = set()
+    if tool_name == "apply_leave":
+        ds, de, dd = det.get("start_date"), det.get("end_date"), det.get("days")
+        has_det_valid_days = isinstance(dd, (int, float)) and 0 < float(dd) <= 365
+        if (is_iso_date(ds) and is_iso_date(de)) or (is_iso_date(ds) and de is None and has_det_valid_days):
+            locked_date_keys.update({"start_date", "end_date", "days"})
+    elif tool_name == "apply_attendance_correction" and is_iso_date(det.get("correction_date")):
+        locked_date_keys.add("correction_date")
     for k, v in llm_p.items():
-        if k in merged and merged[k] is not None:
+        if k in locked_date_keys:
+            continue
+        if k in merged and merged[k] is not None and k not in dirty_set:
             continue
         if v is None:
             continue
         if k in ("days", "amount", "seniority_years"):
             try:
                 num = float(v)
-                if num > 0 and (k != "amount" or re.search(r"\d", combined)):
+                if num > 0 and (k != "days" or num <= 365) and (k != "amount" or (k not in dirty_set and re.search(r"\d", combined))):
                     merged[k] = round(num, 2)
             except (TypeError, ValueError):
                 pass
@@ -588,10 +733,54 @@ def merge_domain_llm_slots(
                     merged[k] = iv
             except (TypeError, ValueError):
                 pass
+        elif k in ("start_date", "end_date", "correction_date") and k in dirty_set:
+            sv = str(v).strip()
+            if is_iso_date(sv):
+                merged[k] = sv
+            else:
+                res_d = resolve_chinese_date_range(sv, today=today, prefer_past=prefer_past)
+                if res_d is not None:
+                    merged[k] = res_d.start_date
+        elif k == "asset_name" and k in dirty_set:
+            sv = str(v).strip()
+            if 2 <= len(sv) <= 30 and not _is_item_value_dirty(sv) and sv.lower() in combined.lower():
+                merged[k] = sv
         else:
             sv = str(v).strip()
             if sv and (k != "customer_name" or sv in combined):
+                if k == "reason" and k in dirty_set and (len(sv) < 2 or sv in ("硬件升级需求", "办公设备采购")):
+                    continue
                 merged[k] = sv[:300]
+
+    # Deterministic calendar re-verification for dirty leave date/day overrides (when not locked)
+    if tool_name == "apply_leave" and not locked_date_keys and dirty_set.intersection({"start_date", "end_date", "days"}):
+        s_val = merged.get("start_date")
+        e_val = merged.get("end_date")
+        dt1: Optional[date] = None
+        dt2: Optional[date] = None
+        if s_val:
+            if is_iso_date(s_val):
+                dt1 = date.fromisoformat(str(s_val))
+            elif (r_s := resolve_chinese_date_range(str(s_val), today=today)) is not None:
+                dt1 = date.fromisoformat(r_s.start_date)
+        if e_val:
+            if is_iso_date(e_val):
+                dt2 = date.fromisoformat(str(e_val))
+            elif (r_e := resolve_chinese_date_range(str(e_val), today=today)) is not None:
+                dt2 = date.fromisoformat(r_e.start_date)
+        if (s_val and dt1 is None) or (e_val and dt2 is None) or (dt1 is not None and dt2 is not None and dt2 < dt1):
+            for dk in ("start_date", "end_date", "days"):
+                if dk in det:
+                    merged[dk] = det[dk]
+                else:
+                    merged.pop(dk, None)
+        elif dt1 is not None and dt2 is not None:
+            expected_days = float((dt2 - dt1).days + 1)
+            cur_days = merged.get("days")
+            if not isinstance(cur_days, (int, float)) or (
+                float(cur_days) != expected_days and not (dt1 == dt2 and float(cur_days) == 0.5)
+            ):
+                merged["days"] = expected_days
     return merged
 
 
@@ -744,7 +933,7 @@ def should_preserve_clarification_for_tool(pending_tool: str, active_query: str)
         return True
     return bool(
         re.search(
-            r"(?:下周|本周|周[一二三四五六日天]|明天|后天|大后天|\d+\s*(?:个?工作)?天|[一二两三四五六七八九十半]+天|\d{1,2}月\d{1,2})",
+            r"(?:下周|本周|周[一二三四五六日天]|周[一二三四五六日天][一二三四五六日]|明天|后天|大后天|明后|今天明天|今明|后天起|明天起|下周起|\d+\s*(?:个?工作)?天|[一二两三四五六七八九十半]+天|\d{1,2}月\d{1,2})",
             active_query or "",
         )
     )

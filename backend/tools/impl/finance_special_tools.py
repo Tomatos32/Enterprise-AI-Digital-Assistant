@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import math
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from backend.adapters.factory import get_oa_adapter
 from backend.tools.impl.ticket_tools import normalize_ticket_draft
 from backend.tools.registry import register_tool
+from backend.tools.ticket_polisher import apolish_domain_draft, format_structured_domain_description
 
 _REQ_TYPE_ALIASES: Dict[str, str] = {
     "hospitality_pre_approval": "hospitality_pre_approval",
@@ -137,26 +138,27 @@ def build_finance_special_draft(
             notes.append("常规报销须在 15 个工作日内提交；超期 30-60 天须部门VP与财务总监双签，超过 60 天不予受理。")
         title = f"超期报销特批申请（￥{clean_amt:,.2f}）"
 
-    desc_parts = [f"申请金额：￥{clean_amt:,.2f}", f"申请事由：{clean_reason}"]
+    sections: List[Tuple[str, str]] = [("申请金额", f"￥{clean_amt:,.2f}"), ("申请事由", clean_reason)]
     if norm_tier:
-        desc_parts.append(f"城市等级：{norm_tier}")
+        sections.append(("城市等级", norm_tier))
     if client_count is not None:
-        desc_parts.append(f"客户人数：{int(client_count)} 人")
+        sections.append(("客户人数", f"{int(client_count)} 人"))
     if host_count is not None:
-        desc_parts.append(f"我方陪餐：{int(host_count)} 人")
+        sections.append(("我方陪餐", f"{int(host_count)} 人"))
     if per_capita is not None:
-        desc_parts.append(f"测算人均：￥{per_capita:,.2f}/人")
+        sections.append(("测算人均", f"￥{per_capita:,.2f}/人"))
     if overdue_days is not None:
-        desc_parts.append(f"超期天数：{int(overdue_days)} 天")
+        sections.append(("超期天数", f"{int(overdue_days)} 天"))
     if compliance_alerts:
-        desc_parts.append(f"合规预警：{' '.join(compliance_alerts)}")
-    desc_parts.append(f"审批链路：{approval_chain}")
-    desc_parts.append(f"制度规范：{' '.join(notes)}")
+        sections.append(("合规预警", " ".join(compliance_alerts)))
+    sections.append(("审批链路", approval_chain))
+    sections.append(("制度规范", " ".join(notes)))
+    description = format_structured_domain_description(sections, prose_lead=f"提交{title}")
 
     draft = normalize_ticket_draft(
         {
             "title": title,
-            "description": "；".join(desc_parts),
+            "description": description,
             "department": "FINANCE",
             "ticket_type": "FINANCE_REQUEST",
             "priority": priority,
@@ -211,6 +213,11 @@ async def aapply_finance_special_request(
             "policy_notes": built["policy_notes"],
             "message": built["message"],
         }
+    built = await apolish_domain_draft(
+        built,
+        source_tool="apply_finance_special_request",
+        raw_user_text=str(reason or ""),
+    )
     draft = built["draft"]
     res = await get_oa_adapter().acreate_ticket(
         title=draft["title"],

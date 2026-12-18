@@ -29,6 +29,7 @@ from backend.core.departments import (
 from backend.core.http_pool import close_if_not_pooled
 from backend.core.llm import get_slot_extractor_llm
 from backend.core.resilience import async_retry_with_backoff
+from backend.tools.date_resolver import format_today_calendar_anchor
 from backend.tools.registry import register_tool
 
 logger = logging.getLogger(__name__)
@@ -710,6 +711,7 @@ async def adistill_ticket_drafts(
     sys_prompt = (
         "你是企业工单草稿提炼器。请结合近几轮上下文，将用户诉求提炼为 1 张或多张语义完整的工单草稿"
         "（若包含多个不同事项如借设备+修网络，请拆分为多条；单一诉求保持 1 条）。\n"
+        f"今日真实日历锚点：{format_today_calendar_anchor()}。\n"
         "部门与类型对照：\n"
         "- IT: ASSET_LOAN(设备/备用机借用), REPAIR(故障报修/断网/蓝屏/密码重置/软件授权), GENERAL(常规IT支持)\n"
         "- HR: LEAVE_REQUEST(年假/病假/事假等请休假), ATTENDANCE_CORRECTION(考勤补打卡), HR_SERVICE(在职证明/工牌/门禁)\n"

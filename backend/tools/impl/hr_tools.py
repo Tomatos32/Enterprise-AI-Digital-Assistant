@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from datetime import date
+from typing import Any, Dict, List, Optional, Tuple
 
 from backend.adapters.factory import get_oa_adapter
+from backend.tools.date_resolver import resolve_chinese_date_range, resolve_date_span_endpoints
 from backend.tools.impl.ticket_tools import normalize_ticket_draft
 from backend.tools.registry import register_tool
+from backend.tools.ticket_polisher import apolish_domain_draft, format_structured_domain_description
 
 _LEAVE_TYPE_ALIASES: Dict[str, str] = {
     "年假": "年假",
@@ -177,6 +180,7 @@ def build_leave_ticket_draft(
     end_date: Optional[str] = None,
     reason: Optional[str] = None,
     seniority_years: Optional[float] = None,
+    today: Optional[date] = None,
 ) -> Dict[str, Any]:
     """Builds a pure zero-DB LEAVE_REQUEST ticket draft with 01_HR policy rules."""
     raw_lt = str(leave_type or "").strip()
@@ -198,23 +202,32 @@ def build_leave_ticket_draft(
 
     policy = _evaluate_leave_policy(norm_lt, eff_days, seniority_years)
     days_str = _fmt_days(eff_days)
+    resolved = (
+        resolve_date_span_endpoints(clean_start, clean_end, days=eff_days, today=today, prefer_past=False)
+        if clean_start
+        else None
+    )
     title = f"{norm_lt}申请（{days_str}天）"
-    desc_parts = [f"假期类型：{norm_lt}", f"申请天数：{days_str} 天"]
-    if clean_start and clean_end:
-        desc_parts.append(f"请假时段：{clean_start} 至 {clean_end}")
+    lead = f"申请{norm_lt}，共 {days_str} 天"
+    sections: List[Tuple[str, str]] = [("假期类型", norm_lt), ("申请天数", f"{days_str} 天")]
+    if resolved is not None:
+        sections.append(("请假时段", resolved.format_display()))
+    elif clean_start and clean_end:
+        sections.append(("请假时段", f"{clean_start} 至 {clean_end}"))
     elif clean_start:
-        desc_parts.append(f"开始日期：{clean_start}")
+        sections.append(("开始日期", clean_start))
     if reason and str(reason).strip():
-        desc_parts.append(f"请假事由：{str(reason).strip()}")
+        sections.append(("请假事由", str(reason).strip()))
     if seniority_years is not None:
-        desc_parts.append(f"申报司龄：{seniority_years:g} 年")
-    desc_parts.append(f"审批链路：{policy['approval_chain']}")
-    desc_parts.append(f"制度合规提示：{' '.join(policy['policy_notes'])}")
+        sections.append(("申报司龄", f"{seniority_years:g} 年"))
+    sections.append(("审批链路", policy["approval_chain"]))
+    sections.append(("制度合规提示", " ".join(policy["policy_notes"])))
+    description = format_structured_domain_description(sections, prose_lead=lead)
 
     draft = normalize_ticket_draft(
         {
             "title": title,
-            "description": "；".join(desc_parts),
+            "description": description,
             "department": "HR",
             "ticket_type": "LEAVE_REQUEST",
             "priority": policy["priority"],
@@ -223,7 +236,7 @@ def build_leave_ticket_draft(
         },
         draft_index=1,
     )
-    return {
+    out: Dict[str, Any] = {
         "rejected": False,
         "draft": draft,
         "leave_type": norm_lt,
@@ -233,6 +246,10 @@ def build_leave_ticket_draft(
         "approval_chain": policy["approval_chain"],
         "policy_notes": policy["policy_notes"],
     }
+    if resolved is not None:
+        out["resolved_start_date"] = resolved.start_date
+        out["resolved_end_date"] = resolved.end_date
+    return out
 
 
 async def aapply_leave(
@@ -252,6 +269,11 @@ async def aapply_leave(
         end_date=end_date,
         reason=reason,
         seniority_years=seniority_years,
+    )
+    built = await apolish_domain_draft(
+        built,
+        source_tool="apply_leave",
+        raw_user_text=str(reason or ""),
     )
     draft = built["draft"]
     res = await get_oa_adapter().acreate_ticket(
@@ -320,6 +342,7 @@ def build_attendance_correction_draft(
     clock_type: str,
     reason: str,
     monthly_count: Optional[int] = None,
+    today: Optional[date] = None,
 ) -> Dict[str, Any]:
     """Builds a pure zero-DB ATTENDANCE_CORRECTION ticket draft with HR-01 rules."""
     clean_date = str(correction_date or "").strip()
@@ -340,10 +363,19 @@ def build_attendance_correction_draft(
             f"超限提示：申报本月第 {monthly_count} 次补卡（已超过每月 3 次上限），须附充分证明并由 HRBP 复核。"
         )
 
-    title = f"考勤补卡申请（{clean_date} {norm_clock}）"[:60]
-    description = (
-        f"补卡日期：{clean_date}；补卡时段：{norm_clock}；补卡原因：{clean_reason}；"
-        f"审批链路：直属主管审批；制度合规提示：{' '.join(notes)}"
+    resolved_dt = resolve_chinese_date_range(clean_date, today=today, prefer_past=True)
+    date_display = resolved_dt.format_single_display() if resolved_dt is not None else clean_date
+    title = f"考勤补卡申请（{resolved_dt.start_date if resolved_dt else clean_date} {norm_clock}）"[:60]
+    sections: List[Tuple[str, str]] = [
+        ("补卡日期", date_display),
+        ("补卡时段", norm_clock),
+        ("补卡原因", clean_reason),
+        ("审批链路", "直属主管审批"),
+        ("制度合规提示", " ".join(notes)),
+    ]
+    description = format_structured_domain_description(
+        sections,
+        prose_lead=f"申请办理 {date_display} 的{norm_clock}考勤补卡",
     )
     draft = normalize_ticket_draft(
         {
@@ -357,7 +389,7 @@ def build_attendance_correction_draft(
         },
         draft_index=1,
     )
-    return {
+    out: Dict[str, Any] = {
         "rejected": False,
         "draft": draft,
         "correction_date": clean_date,
@@ -365,6 +397,9 @@ def build_attendance_correction_draft(
         "approval_chain": "直属主管审批",
         "policy_notes": notes,
     }
+    if resolved_dt is not None:
+        out["resolved_correction_date"] = resolved_dt.start_date
+    return out
 
 
 async def aapply_attendance_correction(
@@ -380,6 +415,11 @@ async def aapply_attendance_correction(
         clock_type=clock_type,
         reason=reason,
         monthly_count=monthly_count,
+    )
+    built = await apolish_domain_draft(
+        built,
+        source_tool="apply_attendance_correction",
+        raw_user_text=clean_reason if (clean_reason := str(reason or "")) else "",
     )
     draft = built["draft"]
     res = await get_oa_adapter().acreate_ticket(
@@ -451,18 +491,22 @@ def build_hr_workflow_draft(
         raise ValueError("details 不能为空")
 
     meta = _HR_WORKFLOW_META[norm_wf]
-    desc_parts = [f"业务类型：{meta['label']}", f"申报内容：{clean_details}"]
+    sections: List[Tuple[str, str]] = [("业务类型", meta["label"]), ("申报内容", clean_details)]
     if target_period and str(target_period).strip():
-        desc_parts.append(f"目标周期/窗口：{str(target_period).strip()}")
+        sections.append(("目标周期/窗口", str(target_period).strip()))
     if extra_info and str(extra_info).strip():
-        desc_parts.append(f"补充信息：{str(extra_info).strip()}")
-    desc_parts.append(f"审批链路：{meta['approval_chain']}")
-    desc_parts.append(f"制度规范：{meta['policy']}")
+        sections.append(("补充信息", str(extra_info).strip()))
+    sections.append(("审批链路", meta["approval_chain"]))
+    sections.append(("制度规范", meta["policy"]))
+    description = format_structured_domain_description(
+        sections,
+        prose_lead=f"提交{meta['label']}申请",
+    )
 
     draft = normalize_ticket_draft(
         {
             "title": meta["title"],
-            "description": "；".join(desc_parts),
+            "description": description,
             "department": "HR",
             "ticket_type": "HR_SERVICE",
             "priority": "P2" if norm_wf in ("leave_cashout", "pip_plan") else "P3",
@@ -493,6 +537,11 @@ async def aapply_hr_workflow(
         details=details,
         target_period=target_period,
         extra_info=extra_info,
+    )
+    built = await apolish_domain_draft(
+        built,
+        source_tool="apply_hr_workflow",
+        raw_user_text=str(details or ""),
     )
     draft = built["draft"]
     res = await get_oa_adapter().acreate_ticket(

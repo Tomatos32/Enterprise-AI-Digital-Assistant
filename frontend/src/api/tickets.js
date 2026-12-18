@@ -318,3 +318,136 @@ export async function transferTicket(
   );
 }
 
+const VALID_POLISH_MODES = ['ticket_draft', 'new_ticket', 'transfer_reason'];
+
+/**
+ * Polishes ticket title/description or transfer reason text without altering business metadata.
+ * Matches backend POST /api/v1/tickets/polish (`TicketPolishRequest`).
+ *
+ * @param {Object} [payload]
+ * @param {'ticket_draft'|'new_ticket'|'transfer_reason'} [payload.mode]
+ * @param {string} [payload.title]
+ * @param {string} [payload.description]
+ * @param {string} [payload.reason]
+ * @param {string} [payload.department]
+ * @param {string} [payload.ticket_type]
+ * @param {string} [payload.priority]
+ * @param {string} [payload.target_department]
+ * @param {string} [payload.target_ticket_type]
+ * @param {string} [payload.raw_context]
+ * @param {Object} [options]
+ * @param {Object} [options.headers]
+ * @param {Function|null} [options.onUnauthorized]
+ * @returns {Promise<{ ok: boolean, status: number, data: Object|null, error: string }>}
+ */
+export async function polishTicketContent(
+  payload = {},
+  { headers = {}, onUnauthorized = null } = {}
+) {
+  const cleanMode = String(payload?.mode || 'ticket_draft').trim().toLowerCase();
+  if (!VALID_POLISH_MODES.includes(cleanMode)) {
+    return {
+      ok: false,
+      status: 400,
+      data: null,
+      error: '不支持的文字润色场景，请刷新后重试。',
+    };
+  }
+
+  const title = String(payload?.title || '').trim();
+  const description = String(payload?.description || '').trim();
+  const reason = String(payload?.reason || '').trim();
+
+  if (cleanMode === 'transfer_reason') {
+    if (!reason && !description) {
+      return {
+        ok: false,
+        status: 400,
+        data: null,
+        error: '请先填写转移原因说明后再进行润色整理。',
+      };
+    }
+  } else if (!title && !description) {
+    return {
+      ok: false,
+      status: 400,
+      data: null,
+      error: '请先填写工单标题或详细描述后再进行润色整理。',
+    };
+  }
+
+  const body = {
+    mode: cleanMode,
+    title,
+    description,
+    reason,
+    department: String(payload?.department || '').trim().toUpperCase(),
+    ticket_type: String(payload?.ticket_type || '').trim().toUpperCase(),
+    priority: String(payload?.priority || '').trim().toUpperCase(),
+    target_department: String(payload?.target_department || '').trim().toUpperCase(),
+    target_ticket_type: String(payload?.target_ticket_type || '').trim().toUpperCase(),
+    raw_context: String(payload?.raw_context || '').trim(),
+  };
+
+  try {
+    const resp = await fetch('/api/v1/tickets/polish', {
+      method: 'POST',
+      headers: resolveAuthHeaders({
+        'Content-Type': 'application/json',
+        ...headers,
+      }),
+      body: JSON.stringify(body),
+    });
+
+    const data = await resp.json().catch(() => ({}));
+
+    if (resp.status === 401) {
+      if (typeof onUnauthorized === 'function') {
+        onUnauthorized();
+      }
+      return {
+        ok: false,
+        status: 401,
+        data: null,
+        error: extractApiError(data, '登录状态已失效，请重新登录后再试。'),
+      };
+    }
+
+    if (!resp.ok || (typeof data?.code === 'number' && data.code >= 400)) {
+      const errorStatus = !resp.ok ? resp.status : data.code;
+      const defaultMsg =
+        errorStatus === 400
+          ? '润色内容不符合要求，请检查输入后重试。'
+          : errorStatus === 422
+            ? '输入内容过长或格式有误，请精简后重试。'
+            : errorStatus === 403
+              ? '当前身份暂无权使用文字润色功能。'
+              : '文字润色服务暂时不可用，请稍后重试。';
+      const detailText =
+        errorStatus === 422 && Array.isArray(data?.detail)
+          ? defaultMsg
+          : extractApiError(data, defaultMsg);
+      return {
+        ok: false,
+        status: errorStatus,
+        data: data && typeof data === 'object' ? data : null,
+        error: detailText,
+      };
+    }
+
+    return {
+      ok: true,
+      status: resp.status,
+      data: data && typeof data === 'object' ? data : {},
+      error: '',
+    };
+  } catch {
+    return {
+      ok: false,
+      status: 0,
+      data: null,
+      error: '网络请求异常，暂未完成润色整理，请稍后重试。',
+    };
+  }
+}
+

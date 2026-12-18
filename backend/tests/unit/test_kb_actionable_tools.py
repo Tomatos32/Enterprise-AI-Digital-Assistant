@@ -621,3 +621,53 @@ async def test_kb_actionable_escape_from_clarification_preserves_route_accuracy(
     assert res["metadata"].get("tool_hint") == expected_tool_hint
     assert res["metadata"].get("topic_drift_detected") is True
 
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "query, expected_leave_type, expected_days",
+    [
+        ("请下周四五年假", "年假", 2.0),
+        ("明后两天请病假", "病假", 2.0),
+    ],
+)
+async def test_colloquial_leave_dates_resolve_iso_in_draft_description(
+    isolated_kb_tools_env,
+    query: str,
+    expected_leave_type: str,
+    expected_days: float,
+):
+    """End-to-end colloquial leave queries resolve concrete ISO YYYY-MM-DD dates in slots & ticket draft."""
+    from datetime import date
+    from backend.tools.date_resolver import is_iso_date, resolve_chinese_date_range
+
+    db, _ = isolated_kb_tools_env
+    expected_rng = resolve_chinese_date_range(query, today=date.today())
+    assert expected_rng is not None
+
+    routed = await router_node({"messages": [HumanMessage(content=query)]})
+    assert routed["intent"] == "tool"
+    assert routed["metadata"]["tool_hint"] == "apply_leave"
+
+    tool_out = await tool_node(
+        {
+            "messages": [HumanMessage(content=query)],
+            "user_id": "emp_rd",
+            "metadata": {**routed["metadata"], "display_name": "李娜", "department": "研发部"},
+        }
+    )
+    assert tool_out["current_step"] == "escalated_to_ticket_confirm"
+    args = tool_out["metadata"]["extracted_tool_args"]
+    assert args["leave_type"] == expected_leave_type
+    assert args["days"] == expected_days
+    assert is_iso_date(args["start_date"])
+    assert is_iso_date(args["end_date"])
+    assert args["start_date"] == expected_rng.start_date
+    assert args["end_date"] == expected_rng.end_date
+
+    draft = tool_out["ticket_drafts"][0]
+    assert draft["department"] == "HR"
+    assert draft["ticket_type"] == "LEAVE_REQUEST"
+    assert expected_rng.start_date in draft["description"]
+    assert expected_rng.end_date in draft["description"]
+    assert db.query(Ticket).count() == 0
+

@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from backend.adapters.factory import get_oa_adapter
 from backend.tools.impl.ticket_tools import normalize_ticket_draft
 from backend.tools.registry import register_tool
+from backend.tools.ticket_polisher import apolish_domain_draft, format_structured_domain_description
 
 _SEC_ALIASES: Dict[str, str] = {
     "data_export_access": "data_export_access",
@@ -97,18 +98,19 @@ def build_security_compliance_draft(
         )
         title = f"安全事件/漏洞报备：{clean_asset}"[:60]
 
-    desc_parts = [
-        f"合规类别：{norm_ct}",
-        f"目标资产：{clean_asset}",
-        f"数据密级：{eff_class}",
-        f"申请说明：{clean_details}",
-        f"审批链路：{approval_chain}",
-        f"安全合规要求：{' '.join(notes)}",
+    sections: List[Tuple[str, str]] = [
+        ("合规类别", norm_ct),
+        ("目标资产", clean_asset),
+        ("数据密级", eff_class),
+        ("申请说明", clean_details),
+        ("审批链路", approval_chain),
+        ("安全合规要求", " ".join(notes)),
     ]
+    description = format_structured_domain_description(sections, prose_lead=f"提交{title}")
     draft = normalize_ticket_draft(
         {
             "title": title,
-            "description": "；".join(desc_parts),
+            "description": description,
             "department": "SECURITY",
             "ticket_type": "SECURITY_REVIEW",
             "priority": priority,
@@ -140,6 +142,11 @@ async def asubmit_security_compliance(
         target_asset=target_asset,
         details=details,
         classification_level=classification_level,
+    )
+    built = await apolish_domain_draft(
+        built,
+        source_tool="submit_security_compliance",
+        raw_user_text=str(details or ""),
     )
     draft = built["draft"]
     res = await get_oa_adapter().acreate_ticket(

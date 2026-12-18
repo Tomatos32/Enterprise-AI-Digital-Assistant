@@ -854,6 +854,130 @@
               ></textarea>
             </div>
 
+            <!-- On-demand Polish Toolbar & Preview (Create Ticket) -->
+            <div class="space-y-2 pt-1 border-t border-border-subtle">
+              <div class="flex items-center justify-between gap-2 flex-wrap">
+                <span class="text-[11px] text-text-secondary">
+                  仅优化标题与说明表达，保留部门、优先级及业务信息
+                </span>
+                <div class="flex items-center gap-1.5 shrink-0">
+                  <button
+                    v-if="createPolishUndo"
+                    type="button"
+                    :disabled="ticketStore.actionLoading || createPolishLoading"
+                    @click="undoCreatePolish"
+                    class="btn-secondary px-2.5 py-1 rounded-md text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                  >
+                    <Undo2 class="w-3 h-3 text-text-secondary" />
+                    <span>撤销</span>
+                  </button>
+                  <button
+                    type="button"
+                    :disabled="ticketStore.actionLoading || createPolishLoading || !canPolishCreateForm"
+                    @click="requestCreatePolish"
+                    class="btn-secondary px-2.5 py-1 rounded-md text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                    title="优化工单标题与详细说明文字表达"
+                  >
+                    <Loader2
+                      v-if="createPolishLoading"
+                      class="w-3 h-3 animate-spin text-text-main"
+                    />
+                    <Sparkles v-else class="w-3 h-3 text-text-main" />
+                    <span>{{ createPolishLoading ? '整理中...' : 'AI 润色整理' }}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div
+                v-if="createPolishError"
+                role="alert"
+                class="px-3 py-1.5 rounded-lg bg-bg-surface border border-status-danger/40 text-status-danger text-[11px] flex items-start gap-1.5"
+              >
+                <AlertCircle class="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                <span>{{ createPolishError }}</span>
+              </div>
+
+              <div
+                v-if="createPolishPreview"
+                class="p-3 rounded-lg bg-bg-surface border border-border-strong space-y-2"
+              >
+                <div class="flex items-center justify-between gap-2 flex-wrap">
+                  <span
+                    class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium border"
+                    :class="
+                      createPolishPreview.polish_source === 'llm'
+                        ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-700/60 text-emerald-900 dark:text-emerald-200'
+                        : 'bg-bg-card border-border-card text-text-main'
+                    "
+                  >
+                    <Sparkles class="w-3 h-3 shrink-0" />
+                    <span>
+                      {{
+                        createPolishPreview.polish_source === 'llm'
+                          ? '智能润色建议'
+                          : '规范整理建议'
+                      }}
+                    </span>
+                  </span>
+                  <div class="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      :disabled="ticketStore.actionLoading"
+                      @click="dismissCreatePolish"
+                      class="btn-secondary px-2 py-0.5 rounded-md text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                    >
+                      <X class="w-3 h-3" />
+                      <span>放弃</span>
+                    </button>
+                    <button
+                      type="button"
+                      :disabled="ticketStore.actionLoading || isCreatePolishUnchanged"
+                      @click="applyCreatePolish"
+                      class="btn-primary px-2 py-0.5 rounded-md text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      <Check class="w-3 h-3" />
+                      <span>采用</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div
+                  v-if="isCreatePolishUnchanged"
+                  class="text-[11px] text-text-secondary"
+                >
+                  当前表述已较清晰，暂无大幅调整建议。
+                </div>
+
+                <div v-else class="space-y-1.5 text-[11px]">
+                  <div
+                    v-if="createPolishPreview.title && createPolishPreview.title !== createForm.title.trim()"
+                    class="space-y-0.5"
+                  >
+                    <div class="text-text-secondary font-medium">建议标题</div>
+                    <div class="px-2.5 py-1.5 rounded bg-bg-card border border-border-subtle text-text-main font-medium break-words">
+                      {{ createPolishPreview.title }}
+                    </div>
+                    <div v-if="createForm.title.trim()" class="text-text-secondary break-words">
+                      原内容：{{ createForm.title }}
+                    </div>
+                  </div>
+
+                  <div
+                    v-if="createPolishPreview.description && createPolishPreview.description !== createForm.description.trim()"
+                    class="space-y-0.5"
+                  >
+                    <div class="text-text-secondary font-medium">建议说明</div>
+                    <div class="px-2.5 py-1.5 rounded bg-bg-card border border-border-subtle text-text-main whitespace-pre-wrap leading-relaxed break-words">
+                      {{ createPolishPreview.description }}
+                    </div>
+                    <div v-if="createForm.description.trim()" class="text-text-secondary whitespace-pre-wrap leading-relaxed break-words">
+                      原内容：{{ createForm.description }}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
             <div
               v-if="createFormError"
               class="px-3 py-2 rounded-lg bg-bg-surface border border-status-danger/40 text-status-danger text-xs"
@@ -1048,10 +1172,38 @@
               </div>
             </div>
 
-            <div>
-              <label for="transfer-reason" class="block text-xs font-medium text-text-secondary mb-1.5">
-                转移原因说明 <span class="text-status-danger">*</span>
-              </label>
+            <div class="space-y-2">
+              <div class="flex items-center justify-between gap-2 flex-wrap">
+                <label for="transfer-reason" class="block text-xs font-medium text-text-secondary">
+                  转移原因说明 <span class="text-status-danger">*</span>
+                </label>
+                <div class="flex items-center gap-1.5 shrink-0">
+                  <button
+                    v-if="transferPolishUndo"
+                    type="button"
+                    :disabled="ticketStore.actionLoading || transferPolishLoading"
+                    @click="undoTransferPolish"
+                    class="btn-secondary px-2 py-0.5 rounded-md text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                  >
+                    <Undo2 class="w-3 h-3 text-text-secondary" />
+                    <span>撤销</span>
+                  </button>
+                  <button
+                    type="button"
+                    :disabled="ticketStore.actionLoading || transferPolishLoading || !canPolishTransferReason"
+                    @click="requestTransferPolish"
+                    class="btn-secondary px-2.5 py-0.5 rounded-md text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                    title="优化转移原因说明表达"
+                  >
+                    <Loader2
+                      v-if="transferPolishLoading"
+                      class="w-3 h-3 animate-spin text-text-main"
+                    />
+                    <Sparkles v-else class="w-3 h-3 text-text-main" />
+                    <span>{{ transferPolishLoading ? '整理中...' : 'AI 润色整理' }}</span>
+                  </button>
+                </div>
+              </div>
               <textarea
                 id="transfer-reason"
                 v-model="transferForm.comment"
@@ -1061,6 +1213,77 @@
                 placeholder="请说明转单事由（例如：备用机暂无库存，转为设备故障报修；或事项应由财务部核验处理）"
                 class="w-full px-3 py-2 rounded-lg bg-bg-input border border-border-card text-xs text-text-main placeholder-text-muted focus:outline-none focus:border-border-focus resize-y"
               ></textarea>
+
+              <div
+                v-if="transferPolishError"
+                role="alert"
+                class="px-3 py-1.5 rounded-lg bg-bg-surface border border-status-danger/40 text-status-danger text-[11px] flex items-start gap-1.5"
+              >
+                <AlertCircle class="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                <span>{{ transferPolishError }}</span>
+              </div>
+
+              <div
+                v-if="transferPolishPreview"
+                class="p-3 rounded-lg bg-bg-surface border border-border-strong space-y-2"
+              >
+                <div class="flex items-center justify-between gap-2 flex-wrap">
+                  <span
+                    class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium border"
+                    :class="
+                      transferPolishPreview.polish_source === 'llm'
+                        ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-700/60 text-emerald-900 dark:text-emerald-200'
+                        : 'bg-bg-card border-border-card text-text-main'
+                    "
+                  >
+                    <Sparkles class="w-3 h-3 shrink-0" />
+                    <span>
+                      {{
+                        transferPolishPreview.polish_source === 'llm'
+                          ? '智能润色建议'
+                          : '规范整理建议'
+                      }}
+                    </span>
+                  </span>
+                  <div class="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      :disabled="ticketStore.actionLoading"
+                      @click="dismissTransferPolish"
+                      class="btn-secondary px-2 py-0.5 rounded-md text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                    >
+                      <X class="w-3 h-3" />
+                      <span>放弃</span>
+                    </button>
+                    <button
+                      type="button"
+                      :disabled="ticketStore.actionLoading || isTransferPolishUnchanged"
+                      @click="applyTransferPolish"
+                      class="btn-primary px-2 py-0.5 rounded-md text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      <Check class="w-3 h-3" />
+                      <span>采用</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div
+                  v-if="isTransferPolishUnchanged"
+                  class="text-[11px] text-text-secondary"
+                >
+                  当前表述已较清晰，暂无大幅调整建议。
+                </div>
+
+                <div v-else class="space-y-1 text-[11px]">
+                  <div class="text-text-secondary font-medium">建议原因说明</div>
+                  <div class="px-2.5 py-1.5 rounded bg-bg-card border border-border-subtle text-text-main whitespace-pre-wrap leading-relaxed break-words">
+                    {{ transferPolishPreview.reason }}
+                  </div>
+                  <div v-if="transferForm.comment.trim()" class="text-text-secondary whitespace-pre-wrap leading-relaxed break-words">
+                    原内容：{{ transferForm.comment }}
+                  </div>
+                </div>
+              </div>
             </div>
 
             <div
@@ -1121,7 +1344,11 @@ import {
   History,
   ArrowRight,
   ArrowRightLeft,
+  Sparkles,
+  Loader2,
+  Undo2,
 } from 'lucide-vue-next';
+import { polishTicketContent } from '../api/tickets';
 import { useAuthStore } from '../stores/authStore';
 import { useTicketStore } from '../stores/ticketStore';
 import Counter from '../components/ui/Counter.vue';
@@ -1214,6 +1441,11 @@ const createForm = ref({
   title: '',
   description: '',
 });
+const createPolishLoading = ref(false);
+const createPolishError = ref('');
+const createPolishPreview = ref(null);
+const createPolishUndo = ref(null);
+let createPolishEpoch = 0;
 
 const showTransferModal = ref(false);
 const transferTargetTicket = ref(null);
@@ -1224,6 +1456,11 @@ const transferForm = ref({
   target_priority: 'P3',
   comment: '',
 });
+const transferPolishLoading = ref(false);
+const transferPolishError = ref('');
+const transferPolishPreview = ref(null);
+const transferPolishUndo = ref(null);
+let transferPolishEpoch = 0;
 
 let searchDebounceTimer = null;
 let slaTimer = null;
@@ -1932,8 +2169,198 @@ const toggleLogs = (ticketId) => {
   };
 };
 
+const canPolishCreateForm = computed(() =>
+  Boolean(createForm.value.title.trim() || createForm.value.description.trim())
+);
+
+const isCreatePolishUnchanged = computed(() => {
+  const preview = createPolishPreview.value;
+  if (!preview) return true;
+  const curTitle = createForm.value.title.trim();
+  const curDesc = createForm.value.description.trim();
+  const nextTitle = preview.title || curTitle;
+  const nextDesc = preview.description || curDesc;
+  return nextTitle === curTitle && nextDesc === curDesc;
+});
+
+const canPolishTransferReason = computed(() =>
+  Boolean(transferForm.value.comment.trim())
+);
+
+const isTransferPolishUnchanged = computed(() => {
+  const preview = transferPolishPreview.value;
+  if (!preview) return true;
+  const curReason = transferForm.value.comment.trim();
+  const nextReason = preview.reason || curReason;
+  return nextReason === curReason;
+});
+
+const resetCreatePolishState = () => {
+  createPolishEpoch += 1;
+  createPolishLoading.value = false;
+  createPolishError.value = '';
+  createPolishPreview.value = null;
+  createPolishUndo.value = null;
+};
+
+const resetTransferPolishState = () => {
+  transferPolishEpoch += 1;
+  transferPolishLoading.value = false;
+  transferPolishError.value = '';
+  transferPolishPreview.value = null;
+  transferPolishUndo.value = null;
+};
+
+const requestCreatePolish = async () => {
+  if (ticketStore.actionLoading || createPolishLoading.value) return;
+  if (!canPolishCreateForm.value) {
+    createPolishError.value = '请先填写工单标题或详细说明后再进行润色整理。';
+    return;
+  }
+  const reqEpoch = ++createPolishEpoch;
+  createPolishLoading.value = true;
+  createPolishError.value = '';
+
+  const res = await polishTicketContent(
+    {
+      mode: 'new_ticket',
+      title: String(createForm.value.title || ''),
+      description: String(createForm.value.description || ''),
+      department: String(createForm.value.department || ''),
+      ticket_type: String(createForm.value.ticket_type || ''),
+      priority: String(createForm.value.priority || ''),
+    },
+    {
+      headers: authStore.getAuthHeaders(),
+      onUnauthorized: () => authStore.handleUnauthorized(),
+    }
+  );
+
+  if (reqEpoch !== createPolishEpoch || !showCreateModal.value) return;
+  createPolishLoading.value = false;
+
+  if (!res.ok) {
+    createPolishError.value = res.error || '文字润色整理失败，请稍后重试。';
+    return;
+  }
+
+  createPolishPreview.value = {
+    title: String(res.data?.title ?? '').trim(),
+    description: String(res.data?.description ?? '').trim(),
+    polish_source: res.data?.polish_source === 'llm' ? 'llm' : 'local_fallback',
+    changed: Boolean(res.data?.changed),
+  };
+};
+
+const applyCreatePolish = () => {
+  const preview = createPolishPreview.value;
+  if (!preview || ticketStore.actionLoading) return;
+  if (isCreatePolishUnchanged.value) {
+    createPolishPreview.value = null;
+    createPolishError.value = '';
+    return;
+  }
+  createPolishUndo.value = {
+    title: String(createForm.value.title || ''),
+    description: String(createForm.value.description || ''),
+  };
+  if (preview.title) createForm.value.title = preview.title;
+  if (preview.description) createForm.value.description = preview.description;
+  createPolishPreview.value = null;
+  createPolishError.value = '';
+  createFormError.value = '';
+};
+
+const dismissCreatePolish = () => {
+  createPolishPreview.value = null;
+  createPolishError.value = '';
+};
+
+const undoCreatePolish = () => {
+  const snapshot = createPolishUndo.value;
+  if (!snapshot || ticketStore.actionLoading) return;
+  createForm.value.title = snapshot.title;
+  createForm.value.description = snapshot.description;
+  createPolishUndo.value = null;
+  createPolishError.value = '';
+};
+
+const requestTransferPolish = async () => {
+  if (ticketStore.actionLoading || transferPolishLoading.value) return;
+  if (!canPolishTransferReason.value) {
+    transferPolishError.value = '请先填写转移原因说明后再进行润色整理。';
+    return;
+  }
+  const src = transferTargetTicket.value;
+  const reqEpoch = ++transferPolishEpoch;
+  transferPolishLoading.value = true;
+  transferPolishError.value = '';
+
+  const res = await polishTicketContent(
+    {
+      mode: 'transfer_reason',
+      reason: String(transferForm.value.comment || ''),
+      title: String(src?.title || ''),
+      description: String(src?.description || ''),
+      department: String(src?.department || ''),
+      ticket_type: String(src?.ticket_type || ''),
+      target_department: String(transferForm.value.target_department || ''),
+      target_ticket_type: String(transferForm.value.target_ticket_type || ''),
+    },
+    {
+      headers: authStore.getAuthHeaders(),
+      onUnauthorized: () => authStore.handleUnauthorized(),
+    }
+  );
+
+  if (reqEpoch !== transferPolishEpoch || !showTransferModal.value) return;
+  transferPolishLoading.value = false;
+
+  if (!res.ok) {
+    transferPolishError.value = res.error || '文字润色整理失败，请稍后重试。';
+    return;
+  }
+
+  transferPolishPreview.value = {
+    reason: String(res.data?.reason ?? '').trim(),
+    polish_source: res.data?.polish_source === 'llm' ? 'llm' : 'local_fallback',
+    changed: Boolean(res.data?.changed),
+  };
+};
+
+const applyTransferPolish = () => {
+  const preview = transferPolishPreview.value;
+  if (!preview || ticketStore.actionLoading) return;
+  if (isTransferPolishUnchanged.value) {
+    transferPolishPreview.value = null;
+    transferPolishError.value = '';
+    return;
+  }
+  transferPolishUndo.value = {
+    comment: String(transferForm.value.comment || ''),
+  };
+  if (preview.reason) transferForm.value.comment = preview.reason;
+  transferPolishPreview.value = null;
+  transferPolishError.value = '';
+  transferFormError.value = '';
+};
+
+const dismissTransferPolish = () => {
+  transferPolishPreview.value = null;
+  transferPolishError.value = '';
+};
+
+const undoTransferPolish = () => {
+  const snapshot = transferPolishUndo.value;
+  if (!snapshot || ticketStore.actionLoading) return;
+  transferForm.value.comment = snapshot.comment;
+  transferPolishUndo.value = null;
+  transferPolishError.value = '';
+};
+
 const openTransferModal = (ticket) => {
   if (!ticket) return;
+  resetTransferPolishState();
   transferTargetTicket.value = ticket;
   transferFormError.value = '';
   const currentType = String(ticket.ticket_type || 'GENERAL').trim().toUpperCase();
@@ -1951,6 +2378,7 @@ const openTransferModal = (ticket) => {
 };
 
 const closeTransferModal = () => {
+  resetTransferPolishState();
   showTransferModal.value = false;
   transferTargetTicket.value = null;
   transferFormError.value = '';
@@ -2094,6 +2522,7 @@ const handleTicketTypeChange = () => {
 };
 
 const openCreateModal = () => {
+  resetCreatePolishState();
   createFormError.value = '';
   createForm.value = {
     ticket_type: 'ASSET_LOAN',
@@ -2106,6 +2535,7 @@ const openCreateModal = () => {
 };
 
 const closeCreateModal = () => {
+  resetCreatePolishState();
   showCreateModal.value = false;
   createFormError.value = '';
 };
@@ -2125,7 +2555,7 @@ const submitNewTicket = async () => {
     requires_approval: selectedTypeMeta.value ? selectedTypeMeta.value.requires_approval : null,
   });
   if (res.success) {
-    showCreateModal.value = false;
+    closeCreateModal();
     feedbackMessage.value = `已创建工单 ${res.data?.ticket_id || ''}，状态：${res.data?.status_label || '已受理'}`;
     if (activeTab.value === 'my_approvals') {
       activeTab.value = roleTabs.value[0]?.key || 'mine';

@@ -285,6 +285,133 @@
               class="w-full px-2.5 py-1.5 text-xs bg-bg-input border border-border-card rounded-lg text-text-main placeholder-text-secondary focus:outline-none focus:border-border-focus resize-y disabled:opacity-60"
             ></textarea>
           </div>
+
+          <!-- On-demand Polish Toolbar & Preview (Single Draft) -->
+          <div
+            v-if="canEditField('title') || canEditField('description')"
+            class="space-y-2 pt-1 border-t border-border-subtle"
+          >
+            <div class="flex items-center justify-between gap-2 flex-wrap">
+              <span class="text-[11px] text-text-secondary">
+                仅优化标题与描述，保留部门、类型及业务日期信息
+              </span>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <button
+                  v-if="hasUndoSnapshot(singleDraft)"
+                  type="button"
+                  :disabled="submitting || getPolishState(singleDraft).loading"
+                  @click="undoDraftPolish(singleDraft)"
+                  class="btn-secondary px-2 py-1 rounded-md text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                >
+                  <Undo2 class="w-3 h-3 text-text-secondary" />
+                  <span>撤销</span>
+                </button>
+                <button
+                  type="button"
+                  :disabled="submitting || getPolishState(singleDraft).loading || !canTriggerPolish(singleDraft)"
+                  @click="requestDraftPolish(singleDraft)"
+                  class="btn-secondary px-2.5 py-1 rounded-md text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                  title="优化标题与描述文字表达"
+                >
+                  <Loader2
+                    v-if="getPolishState(singleDraft).loading"
+                    class="w-3 h-3 animate-spin text-text-main"
+                  />
+                  <Sparkles v-else class="w-3 h-3 text-text-main" />
+                  <span>{{ getPolishState(singleDraft).loading ? '整理中...' : 'AI 润色整理' }}</span>
+                </button>
+              </div>
+            </div>
+
+            <div
+              v-if="getPolishState(singleDraft).error"
+              role="alert"
+              class="px-2.5 py-1.5 rounded-lg bg-bg-card border border-status-danger/50 text-status-danger text-[11px] flex items-start gap-1.5"
+            >
+              <AlertCircle class="w-3.5 h-3.5 shrink-0 mt-0.5" />
+              <span>{{ getPolishState(singleDraft).error }}</span>
+            </div>
+
+            <div
+              v-if="getPolishState(singleDraft).preview"
+              class="p-2.5 rounded-lg bg-bg-card border border-border-strong space-y-2"
+            >
+              <div class="flex items-center justify-between gap-2 flex-wrap">
+                <span
+                  class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium border"
+                  :class="
+                    getPolishState(singleDraft).preview.polish_source === 'llm'
+                      ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-700/60 text-emerald-900 dark:text-emerald-200'
+                      : 'bg-bg-surface border-border-card text-text-main'
+                  "
+                >
+                  <Sparkles class="w-3 h-3 shrink-0" />
+                  <span>
+                    {{
+                      getPolishState(singleDraft).preview.polish_source === 'llm'
+                        ? '智能润色建议'
+                        : '规范整理建议'
+                    }}
+                  </span>
+                </span>
+                <div class="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    :disabled="submitting"
+                    @click="dismissDraftPolish(singleDraft)"
+                    class="btn-secondary px-2 py-0.5 rounded-md text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                  >
+                    <X class="w-3 h-3" />
+                    <span>放弃</span>
+                  </button>
+                  <button
+                    type="button"
+                    :disabled="submitting || isPolishUnchanged(singleDraft, getPolishState(singleDraft).preview)"
+                    @click="applyDraftPolish(singleDraft)"
+                    class="btn-primary px-2 py-0.5 rounded-md text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    <Check class="w-3 h-3" />
+                    <span>采用</span>
+                  </button>
+                </div>
+              </div>
+
+              <div
+                v-if="isPolishUnchanged(singleDraft, getPolishState(singleDraft).preview)"
+                class="text-[11px] text-text-secondary"
+              >
+                当前表述已较清晰，暂无大幅调整建议。
+              </div>
+
+              <div v-else class="space-y-1.5 text-[11px]">
+                <div
+                  v-if="canEditField('title') && getPolishState(singleDraft).preview.title && getPolishState(singleDraft).preview.title !== String(singleDraft.title || '').trim()"
+                  class="space-y-0.5"
+                >
+                  <div class="text-text-secondary font-medium">建议标题</div>
+                  <div class="px-2 py-1 rounded bg-bg-surface border border-border-subtle text-text-main font-medium break-words">
+                    {{ getPolishState(singleDraft).preview.title }}
+                  </div>
+                  <div v-if="String(singleDraft.title || '').trim()" class="text-text-secondary break-words">
+                    原内容：{{ singleDraft.title }}
+                  </div>
+                </div>
+
+                <div
+                  v-if="canEditField('description') && getPolishState(singleDraft).preview.description && getPolishState(singleDraft).preview.description !== String(singleDraft.description || '').trim()"
+                  class="space-y-0.5"
+                >
+                  <div class="text-text-secondary font-medium">建议描述</div>
+                  <div class="px-2 py-1.5 rounded bg-bg-surface border border-border-subtle text-text-main whitespace-pre-wrap leading-relaxed break-words">
+                    {{ getPolishState(singleDraft).preview.description }}
+                  </div>
+                  <div v-if="String(singleDraft.description || '').trim()" class="text-text-secondary whitespace-pre-wrap leading-relaxed break-words">
+                    原内容：{{ singleDraft.description }}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -443,6 +570,133 @@
                     placeholder="请补充详细描述"
                     class="w-full px-2.5 py-1.5 text-xs bg-bg-input border border-border-card rounded-lg text-text-main placeholder-text-secondary focus:outline-none focus:border-border-focus resize-y disabled:opacity-60"
                   ></textarea>
+                </div>
+
+                <!-- On-demand Polish Toolbar & Preview (Multi-Draft Stepper) -->
+                <div
+                  v-if="canEditField('title') || canEditField('description')"
+                  class="space-y-2 pt-1 border-t border-border-subtle"
+                >
+                  <div class="flex items-center justify-between gap-2 flex-wrap">
+                    <span class="text-[11px] text-text-secondary">
+                      仅优化标题与描述，保留部门、类型及业务日期信息
+                    </span>
+                    <div class="flex items-center gap-1.5 shrink-0">
+                      <button
+                        v-if="hasUndoSnapshot(draft)"
+                        type="button"
+                        :disabled="submitting || getPolishState(draft).loading"
+                        @click="undoDraftPolish(draft)"
+                        class="btn-secondary px-2 py-1 rounded-md text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                      >
+                        <Undo2 class="w-3 h-3 text-text-secondary" />
+                        <span>撤销</span>
+                      </button>
+                      <button
+                        type="button"
+                        :disabled="submitting || getPolishState(draft).loading || !canTriggerPolish(draft)"
+                        @click="requestDraftPolish(draft)"
+                        class="btn-secondary px-2.5 py-1 rounded-md text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                        title="优化标题与描述文字表达"
+                      >
+                        <Loader2
+                          v-if="getPolishState(draft).loading"
+                          class="w-3 h-3 animate-spin text-text-main"
+                        />
+                        <Sparkles v-else class="w-3 h-3 text-text-main" />
+                        <span>{{ getPolishState(draft).loading ? '整理中...' : 'AI 润色整理' }}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div
+                    v-if="getPolishState(draft).error"
+                    role="alert"
+                    class="px-2.5 py-1.5 rounded-lg bg-bg-card border border-status-danger/50 text-status-danger text-[11px] flex items-start gap-1.5"
+                  >
+                    <AlertCircle class="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                    <span>{{ getPolishState(draft).error }}</span>
+                  </div>
+
+                  <div
+                    v-if="getPolishState(draft).preview"
+                    class="p-2.5 rounded-lg bg-bg-card border border-border-strong space-y-2"
+                  >
+                    <div class="flex items-center justify-between gap-2 flex-wrap">
+                      <span
+                        class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium border"
+                        :class="
+                          getPolishState(draft).preview.polish_source === 'llm'
+                            ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-700/60 text-emerald-900 dark:text-emerald-200'
+                            : 'bg-bg-surface border-border-card text-text-main'
+                        "
+                      >
+                        <Sparkles class="w-3 h-3 shrink-0" />
+                        <span>
+                          {{
+                            getPolishState(draft).preview.polish_source === 'llm'
+                              ? '智能润色建议'
+                              : '规范整理建议'
+                          }}
+                        </span>
+                      </span>
+                      <div class="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          :disabled="submitting"
+                          @click="dismissDraftPolish(draft)"
+                          class="btn-secondary px-2 py-0.5 rounded-md text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                        >
+                          <X class="w-3 h-3" />
+                          <span>放弃</span>
+                        </button>
+                        <button
+                          type="button"
+                          :disabled="submitting || isPolishUnchanged(draft, getPolishState(draft).preview)"
+                          @click="applyDraftPolish(draft)"
+                          class="btn-primary px-2 py-0.5 rounded-md text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                        >
+                          <Check class="w-3 h-3" />
+                          <span>采用</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div
+                      v-if="isPolishUnchanged(draft, getPolishState(draft).preview)"
+                      class="text-[11px] text-text-secondary"
+                    >
+                      当前表述已较清晰，暂无大幅调整建议。
+                    </div>
+
+                    <div v-else class="space-y-1.5 text-[11px]">
+                      <div
+                        v-if="canEditField('title') && getPolishState(draft).preview.title && getPolishState(draft).preview.title !== String(draft.title || '').trim()"
+                        class="space-y-0.5"
+                      >
+                        <div class="text-text-secondary font-medium">建议标题</div>
+                        <div class="px-2 py-1 rounded bg-bg-surface border border-border-subtle text-text-main font-medium break-words">
+                          {{ getPolishState(draft).preview.title }}
+                        </div>
+                        <div v-if="String(draft.title || '').trim()" class="text-text-secondary break-words">
+                          原内容：{{ draft.title }}
+                        </div>
+                      </div>
+
+                      <div
+                        v-if="canEditField('description') && getPolishState(draft).preview.description && getPolishState(draft).preview.description !== String(draft.description || '').trim()"
+                        class="space-y-0.5"
+                      >
+                        <div class="text-text-secondary font-medium">建议描述</div>
+                        <div class="px-2 py-1.5 rounded bg-bg-surface border border-border-subtle text-text-main whitespace-pre-wrap leading-relaxed break-words">
+                          {{ getPolishState(draft).preview.description }}
+                        </div>
+                        <div v-if="String(draft.description || '').trim()" class="text-text-secondary whitespace-pre-wrap leading-relaxed break-words">
+                          原内容：{{ draft.description }}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
@@ -659,6 +913,133 @@
                     ></textarea>
                   </div>
 
+                  <!-- On-demand Polish Toolbar & Preview (Expanded Review Modal) -->
+                  <div
+                    v-if="canEditField('title') || canEditField('description')"
+                    class="space-y-2.5 pt-1 border-t border-border-subtle"
+                  >
+                    <div class="flex items-center justify-between gap-2 flex-wrap">
+                      <span class="text-xs text-text-secondary">
+                        仅优化标题与描述，保留部门、类型及业务日期信息
+                      </span>
+                      <div class="flex items-center gap-2 shrink-0">
+                        <button
+                          v-if="hasUndoSnapshot(modalDraft)"
+                          type="button"
+                          :disabled="submitting || getPolishState(modalDraft).loading"
+                          @click="undoDraftPolish(modalDraft)"
+                          class="btn-secondary px-2.5 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                        >
+                          <Undo2 class="w-3.5 h-3.5 text-text-secondary" />
+                          <span>撤销</span>
+                        </button>
+                        <button
+                          type="button"
+                          :disabled="submitting || getPolishState(modalDraft).loading || !canTriggerPolish(modalDraft)"
+                          @click="requestDraftPolish(modalDraft)"
+                          class="btn-secondary px-3 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                          title="优化标题与描述文字表达"
+                        >
+                          <Loader2
+                            v-if="getPolishState(modalDraft).loading"
+                            class="w-3.5 h-3.5 animate-spin text-text-main"
+                          />
+                          <Sparkles v-else class="w-3.5 h-3.5 text-text-main" />
+                          <span>{{ getPolishState(modalDraft).loading ? '整理中...' : 'AI 润色整理' }}</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div
+                      v-if="getPolishState(modalDraft).error"
+                      role="alert"
+                      class="px-3 py-2 rounded-lg bg-bg-surface border border-status-danger/50 text-status-danger text-xs flex items-start gap-2"
+                    >
+                      <AlertCircle class="w-4 h-4 shrink-0 mt-0.5" />
+                      <span>{{ getPolishState(modalDraft).error }}</span>
+                    </div>
+
+                    <div
+                      v-if="getPolishState(modalDraft).preview"
+                      class="p-3 rounded-lg bg-bg-surface border border-border-strong space-y-2.5"
+                    >
+                      <div class="flex items-center justify-between gap-2 flex-wrap">
+                        <span
+                          class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-medium border"
+                          :class="
+                            getPolishState(modalDraft).preview.polish_source === 'llm'
+                              ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-700/60 text-emerald-900 dark:text-emerald-200'
+                              : 'bg-bg-card border-border-card text-text-main'
+                          "
+                        >
+                          <Sparkles class="w-3.5 h-3.5 shrink-0" />
+                          <span>
+                            {{
+                              getPolishState(modalDraft).preview.polish_source === 'llm'
+                                ? '智能润色建议'
+                                : '规范整理建议'
+                            }}
+                          </span>
+                        </span>
+                        <div class="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            :disabled="submitting"
+                            @click="dismissDraftPolish(modalDraft)"
+                            class="btn-secondary px-2.5 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                          >
+                            <X class="w-3.5 h-3.5" />
+                            <span>放弃</span>
+                          </button>
+                          <button
+                            type="button"
+                            :disabled="submitting || isPolishUnchanged(modalDraft, getPolishState(modalDraft).preview)"
+                            @click="applyDraftPolish(modalDraft)"
+                            class="btn-primary px-2.5 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                          >
+                            <Check class="w-3.5 h-3.5" />
+                            <span>采用</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      <div
+                        v-if="isPolishUnchanged(modalDraft, getPolishState(modalDraft).preview)"
+                        class="text-xs text-text-secondary"
+                      >
+                        当前表述已较清晰，暂无大幅调整建议。
+                      </div>
+
+                      <div v-else class="space-y-2 text-xs">
+                        <div
+                          v-if="canEditField('title') && getPolishState(modalDraft).preview.title && getPolishState(modalDraft).preview.title !== String(modalDraft.title || '').trim()"
+                          class="space-y-1"
+                        >
+                          <div class="text-text-secondary font-medium">建议标题</div>
+                          <div class="px-2.5 py-1.5 rounded bg-bg-card border border-border-subtle text-text-main font-medium break-words">
+                            {{ getPolishState(modalDraft).preview.title }}
+                          </div>
+                          <div v-if="String(modalDraft.title || '').trim()" class="text-text-secondary break-words">
+                            原内容：{{ modalDraft.title }}
+                          </div>
+                        </div>
+
+                        <div
+                          v-if="canEditField('description') && getPolishState(modalDraft).preview.description && getPolishState(modalDraft).preview.description !== String(modalDraft.description || '').trim()"
+                          class="space-y-1"
+                        >
+                          <div class="text-text-secondary font-medium">建议描述</div>
+                          <div class="px-2.5 py-2 rounded bg-bg-card border border-border-subtle text-text-main whitespace-pre-wrap leading-relaxed break-words">
+                            {{ getPolishState(modalDraft).preview.description }}
+                          </div>
+                          <div v-if="String(modalDraft.description || '').trim()" class="text-text-secondary whitespace-pre-wrap leading-relaxed break-words">
+                            原内容：{{ modalDraft.description }}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
                   <div class="space-y-1.5">
                     <label class="text-xs font-medium text-text-main block">补充备注（可选）</label>
                     <input
@@ -722,13 +1103,18 @@ import {
   ChevronRight,
   ClipboardCheck,
   ClipboardList,
+  Loader2,
   Maximize2,
   Pencil,
   ShieldCheck,
+  Sparkles,
   Trash2,
+  Undo2,
   X,
   XCircle,
 } from 'lucide-vue-next';
+import { polishTicketContent } from '../../api/tickets';
+import { useAuthStore } from '../../stores/authStore';
 import SpotlightCard from '../ui/SpotlightCard.vue';
 import Stepper, { Step } from '../ui/Stepper.vue';
 
@@ -750,6 +1136,7 @@ const props = defineProps({
 const emit = defineEmits(['submit']);
 
 const router = useRouter();
+const authStore = useAuthStore();
 
 const localDrafts = ref([]);
 const originalCount = ref(0);
@@ -761,6 +1148,51 @@ const isModalOpen = ref(false);
 const modalDraftIndex = ref(0);
 const commentText = ref('');
 const validationError = ref('');
+const polishStates = ref({});
+
+let polishEpoch = 0;
+let polishSeq = 0;
+const activePolishSeqByDraft = new Map();
+
+const createEmptyPolishState = () => ({
+  loading: false,
+  error: '',
+  preview: null,
+  undoSnapshot: null,
+});
+
+const getPolishState = (draft) => {
+  const key = String(draft?.draft_id || '').trim();
+  if (!key) return createEmptyPolishState();
+  return polishStates.value[key] || createEmptyPolishState();
+};
+
+const setPolishState = (draftId, patch) => {
+  const key = String(draftId || '').trim();
+  if (!key) return;
+  const prev = polishStates.value[key] || createEmptyPolishState();
+  polishStates.value = {
+    ...polishStates.value,
+    [key]: { ...prev, ...patch },
+  };
+};
+
+const clearPolishState = (draftId) => {
+  const key = String(draftId || '').trim();
+  if (!key) return;
+  activePolishSeqByDraft.delete(key);
+  if (Object.prototype.hasOwnProperty.call(polishStates.value, key)) {
+    const next = { ...polishStates.value };
+    delete next[key];
+    polishStates.value = next;
+  }
+};
+
+const clearAllPolishStates = () => {
+  polishEpoch += 1;
+  activePolishSeqByDraft.clear();
+  polishStates.value = {};
+};
 
 const normalizeDraftItem = (item = {}, idx = 0) => ({
   draft_id: String(item.draft_id || `draft_${idx + 1}`).trim() || `draft_${idx + 1}`,
@@ -799,6 +1231,7 @@ const hydrateFromDraftData = () => {
   modalDraftIndex.value = 0;
   commentText.value = String(props.draftData?.comment || '');
   validationError.value = '';
+  clearAllPolishStates();
 };
 
 watch(
@@ -817,6 +1250,7 @@ watch(
       isSingleEditing.value = false;
       editingStepIndex.value = -1;
       validationError.value = '';
+      clearAllPolishStates();
     }
   }
 );
@@ -1000,10 +1434,159 @@ const toggleMultiDraftEdit = (idx) => {
   editingStepIndex.value = editingStepIndex.value === idx ? -1 : idx;
 };
 
+const canTriggerPolish = (draft) => {
+  if (!draft) return false;
+  return Boolean(String(draft.title || '').trim() || String(draft.description || '').trim());
+};
+
+const isPolishUnchanged = (draft, preview) => {
+  if (!draft || !preview) return true;
+  const curTitle = String(draft.title || '').trim();
+  const curDesc = String(draft.description || '').trim();
+  const nextTitle = canEditField('title') && preview.title ? preview.title : curTitle;
+  const nextDesc =
+    canEditField('description') && preview.description ? preview.description : curDesc;
+  return nextTitle === curTitle && nextDesc === curDesc;
+};
+
+const hasUndoSnapshot = (draft) => Boolean(getPolishState(draft).undoSnapshot);
+
+const requestDraftPolish = async (draft) => {
+  if (!draft || props.submitting || isFinalized.value) return;
+  const draftId = String(draft.draft_id || '').trim();
+  if (!draftId) return;
+  if (!canTriggerPolish(draft)) {
+    setPolishState(draftId, {
+      error: '请先填写工单标题或详细描述后再进行润色整理。',
+    });
+    return;
+  }
+
+  polishSeq += 1;
+  const reqSeq = polishSeq;
+  const reqEpoch = polishEpoch;
+  activePolishSeqByDraft.set(draftId, reqSeq);
+
+  setPolishState(draftId, { loading: true, error: '' });
+
+  const res = await polishTicketContent(
+    {
+      mode: 'ticket_draft',
+      title: String(draft.title || ''),
+      description: String(draft.description || ''),
+      department: String(draft.department || ''),
+      ticket_type: String(draft.ticket_type || ''),
+      priority: String(draft.priority || ''),
+    },
+    {
+      headers: authStore.getAuthHeaders(),
+      onUnauthorized: () => authStore.handleUnauthorized(),
+    }
+  );
+
+  if (
+    reqEpoch !== polishEpoch ||
+    activePolishSeqByDraft.get(draftId) !== reqSeq ||
+    isFinalized.value ||
+    !localDrafts.value.some((item) => item.draft_id === draftId)
+  ) {
+    return;
+  }
+
+  activePolishSeqByDraft.delete(draftId);
+
+  if (!res.ok) {
+    setPolishState(draftId, {
+      loading: false,
+      error: res.error || '文字润色整理失败，请稍后重试。',
+    });
+    return;
+  }
+
+  const nextTitle = String(res.data?.title ?? '').trim();
+  const nextDesc = String(res.data?.description ?? '').trim();
+  const polishSource = res.data?.polish_source === 'llm' ? 'llm' : 'local_fallback';
+
+  setPolishState(draftId, {
+    loading: false,
+    error: '',
+    preview: {
+      title: nextTitle,
+      description: nextDesc,
+      polish_source: polishSource,
+      changed: Boolean(res.data?.changed),
+      locked_facts_preserved: res.data?.locked_facts_preserved !== false,
+    },
+  });
+};
+
+const applyDraftPolish = (draft) => {
+  if (!draft || props.submitting || isFinalized.value) return;
+  const draftId = String(draft.draft_id || '').trim();
+  const state = getPolishState(draft);
+  const preview = state.preview;
+  if (!draftId || !preview) return;
+
+  if (isPolishUnchanged(draft, preview)) {
+    setPolishState(draftId, { preview: null, error: '' });
+    return;
+  }
+
+  const snapshot = {
+    title: String(draft.title || ''),
+    description: String(draft.description || ''),
+  };
+
+  if (canEditField('title') && preview.title) {
+    draft.title = preview.title;
+  }
+  if (canEditField('description') && preview.description) {
+    draft.description = preview.description;
+  }
+
+  validationError.value = '';
+  setPolishState(draftId, {
+    preview: null,
+    error: '',
+    undoSnapshot: snapshot,
+  });
+};
+
+const dismissDraftPolish = (draft) => {
+  if (!draft) return;
+  const draftId = String(draft.draft_id || '').trim();
+  if (!draftId) return;
+  setPolishState(draftId, { preview: null, error: '' });
+};
+
+const undoDraftPolish = (draft) => {
+  if (!draft || props.submitting || isFinalized.value) return;
+  const draftId = String(draft.draft_id || '').trim();
+  const state = getPolishState(draft);
+  const snapshot = state.undoSnapshot;
+  if (!draftId || !snapshot) return;
+
+  if (canEditField('title')) {
+    draft.title = snapshot.title;
+  }
+  if (canEditField('description')) {
+    draft.description = snapshot.description;
+  }
+
+  validationError.value = '';
+  setPolishState(draftId, {
+    undoSnapshot: null,
+    error: '',
+  });
+};
+
 const removeDraftAt = (idx) => {
   if (props.submitting || localDrafts.value.length <= 1) return;
   validationError.value = '';
-  localDrafts.value.splice(idx, 1);
+  const [removed] = localDrafts.value.splice(idx, 1);
+  if (removed?.draft_id) {
+    clearPolishState(removed.draft_id);
+  }
   if (activeStep.value > localDrafts.value.length) {
     activeStep.value = localDrafts.value.length;
   }
@@ -1134,6 +1717,7 @@ const handleConfirmSubmit = () => {
 const handleCancelSubmit = () => {
   if (props.submitting || isFinalized.value) return;
   validationError.value = '';
+  clearAllPolishStates();
   emit('submit', {
     action: 'cancel',
     drafts: null,

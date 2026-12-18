@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import math
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from backend.adapters.factory import get_oa_adapter
 from backend.tools.impl.ticket_tools import normalize_ticket_draft
 from backend.tools.registry import register_tool
+from backend.tools.ticket_polisher import apolish_domain_draft, format_structured_domain_description
 
 _COMPENSATION_ALIASES: Dict[str, str] = {
     "退款": "退款",
@@ -85,21 +86,22 @@ def build_customer_refund_draft(
 
     tier = evaluate_cs_refund_tier(clean_amt)
     title = f"客户{norm_comp}申请：{clean_cust}（￥{clean_amt:,.2f}）"[:60]
-    desc_parts = [
-        f"客户名称：{clean_cust}",
-        f"补偿方式：{norm_comp}",
-        f"申请金额：￥{clean_amt:,.2f}",
+    sections: List[Tuple[str, str]] = [
+        ("客户名称", clean_cust),
+        ("补偿方式", norm_comp),
+        ("申请金额", f"￥{clean_amt:,.2f}"),
     ]
     if order_no and str(order_no).strip():
-        desc_parts.append(f"关联订单号：{str(order_no).strip()}")
-    desc_parts.append(f"申请事由：{clean_reason}")
-    desc_parts.append(f"授权级别：{tier['approval_chain']}")
-    desc_parts.append(f"制度规范：{tier['policy_note']}")
+        sections.append(("关联订单号", str(order_no).strip()))
+    sections.append(("申请事由", clean_reason))
+    sections.append(("授权级别", tier["approval_chain"]))
+    sections.append(("制度规范", tier["policy_note"]))
+    description = format_structured_domain_description(sections, prose_lead=f"提交{title}")
 
     draft = normalize_ticket_draft(
         {
             "title": title,
-            "description": "；".join(desc_parts),
+            "description": description,
             "department": "CS",
             "ticket_type": "CS_SUPPORT",
             "priority": tier["priority"],
@@ -136,6 +138,11 @@ async def aapply_customer_refund(
         reason=reason,
         order_no=order_no,
         compensation_type=compensation_type,
+    )
+    built = await apolish_domain_draft(
+        built,
+        source_tool="apply_customer_refund",
+        raw_user_text=str(reason or ""),
     )
     draft = built["draft"]
     res = await get_oa_adapter().acreate_ticket(

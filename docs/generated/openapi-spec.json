@@ -1859,6 +1859,66 @@
         }
       }
     },
+    "/api/v1/tickets/polish": {
+      "post": {
+        "tags": [
+          "Service Tickets"
+        ],
+        "summary": "Polish Ticket Content",
+        "description": "On-demand non-thinking LLM text polishing for ticket drafts, new tickets, and transfer reasons.",
+        "operationId": "polish_ticket_content_api_v1_tickets_polish_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TicketPolishRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TicketPolishResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/tickets/{ticket_id}": {
       "get": {
         "tags": [
@@ -4082,6 +4142,122 @@
         },
         "type": "object",
         "title": "TicketDraftEditItem"
+      },
+      "TicketPolishRequest": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "title": "Mode",
+            "description": "润色模式: ticket_draft | new_ticket | transfer_reason"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Title",
+            "default": ""
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 2000,
+            "title": "Description",
+            "default": ""
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 1000,
+            "title": "Reason",
+            "default": ""
+          },
+          "department": {
+            "type": "string",
+            "maxLength": 32,
+            "title": "Department",
+            "default": ""
+          },
+          "ticket_type": {
+            "type": "string",
+            "maxLength": 40,
+            "title": "Ticket Type",
+            "default": ""
+          },
+          "priority": {
+            "type": "string",
+            "maxLength": 8,
+            "title": "Priority",
+            "default": ""
+          },
+          "target_department": {
+            "type": "string",
+            "maxLength": 32,
+            "title": "Target Department",
+            "default": ""
+          },
+          "target_ticket_type": {
+            "type": "string",
+            "maxLength": 40,
+            "title": "Target Ticket Type",
+            "default": ""
+          },
+          "raw_context": {
+            "type": "string",
+            "maxLength": 1000,
+            "title": "Raw Context",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "mode"
+        ],
+        "title": "TicketPolishRequest"
+      },
+      "TicketPolishResponse": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "default": "SUCCESS"
+          },
+          "mode": {
+            "type": "string",
+            "title": "Mode"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title",
+            "default": ""
+          },
+          "description": {
+            "type": "string",
+            "title": "Description",
+            "default": ""
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason",
+            "default": ""
+          },
+          "polish_source": {
+            "type": "string",
+            "title": "Polish Source",
+            "default": "local_fallback"
+          },
+          "changed": {
+            "type": "boolean",
+            "title": "Changed",
+            "default": false
+          },
+          "locked_facts_preserved": {
+            "type": "boolean",
+            "title": "Locked Facts Preserved",
+            "default": true
+          }
+        },
+        "type": "object",
+        "required": [
+          "mode"
+        ],
+        "title": "TicketPolishResponse"
       },
       "ValidationError": {
         "properties": {

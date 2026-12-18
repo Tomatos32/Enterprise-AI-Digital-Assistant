@@ -1322,7 +1322,48 @@
   }
   ```
 
-#### 2.10.7 企业制度可操作工具目录（16 Tools · `Issue-0091`）
+#### 2.10.7 按需润色整理工单标题/描述或转单原因（`Issue-0094`）
+- **接口路径**：`POST /tickets/polish`（完整路径：`POST /api/v1/tickets/polish`，OpenAPI 全量接口数随本次同步更新为 `46` paths；路由声明严格位于 `GET /tickets/{ticket_id}` 之前，防止路径匹配遮蔽）
+- **鉴权要求**：强制要求有效 JWT Bearer Token（`Depends(get_current_user)`，未认证返回 HTTP `401`），对 `employee`、`manager`、`admin` 全角色开放。
+- **功能描述**：面向前端草稿编辑器（`TicketDraftCard.vue`）及工单中心新建/转单弹窗（`TicketCenterView.vue`）提供按需文字整理润色能力。内部通过 `backend/tools/ticket_polisher.py :: apolish_ticket_text()` 调用非思考轻量模型（`thinking=False`、`streaming=False`、`callbacks=[]`、`tags=["internal_slot_extractor", "internal_ticket_polish"]`），支持超时或离线时无缝降级至确定性整理（`polish_source: "local_fallback"`）。
+- **合规字段硬锁定与安全防线**：
+  - 仅润色自然语言 `title`、`description` 或 `reason`，**绝不修改或回传** `department`、`ticket_type`、`priority`、`requires_approval` 或时限等合规元数据，且通过事实 Token 校验锁定既有 ISO 日期、天数、金额、编号与审批链路关键词。
+  - 自动拦截并拒收包含 `<think>` 块、代码围栏、系统 Emoji、系统提示词回显或篡改/捏造事实的候选输出（触发合规锁定退回原文或确定性整理）。
+- **请求 Body (`TicketPolishRequest` JSON)**:
+  ```json
+  {
+    "mode": "ticket_draft",
+    "title": "请下周四五年假",
+    "description": "假期类型：年假；时段：2026-12-24（下周四）至 2026-12-25（下周五），共 2 天",
+    "reason": "",
+    "department": "HR",
+    "ticket_type": "LEAVE_REQUEST",
+    "priority": "P3",
+    "target_department": "",
+    "target_ticket_type": "",
+    "raw_context": ""
+  }
+  ```
+  - `mode`（必填）：仅允许 `"ticket_draft"` | `"new_ticket"` | `"transfer_reason"`（非法值返回 HTTP `400`）。
+  - 字段长度约束（超限由 Pydantic 返回 HTTP `422`）：`title <= 200`、`description <= 2000`、`reason <= 1000`、`department <= 32`、`ticket_type <= 40`、`priority <= 8`、`target_department <= 32`、`target_ticket_type <= 40`、`raw_context <= 1000`。
+  - 必填内容校验（HTTP `400`）：`mode == "transfer_reason"` 时要求 `reason.strip()` 或 `description.strip()` 非空；`ticket_draft` / `new_ticket` 时要求 `title.strip()` 或 `description.strip()` 非空。
+- **响应 Data (`TicketPolishResponse`, HTTP `200`)**:
+  ```json
+  {
+    "status": "SUCCESS",
+    "mode": "ticket_draft",
+    "title": "年假申请（2026-12-24 至 2026-12-25，共 2 天）",
+    "description": "申请于 2026-12-24（下周四）至 2026-12-25（下周五）休年假，共 2 天。请主管审批。",
+    "reason": "",
+    "polish_source": "llm",
+    "changed": true,
+    "locked_facts_preserved": true
+  }
+  ```
+  - `polish_source` 枚举：`"llm"`（非思考大模型润色）| `"local_fallback"`（离线/超时/校验兜底规范整理）。
+  - `locked_facts_preserved`：布尔值，指示锁定事实与合规边界校验通过状态。
+
+#### 2.10.8 企业制度可操作工具目录（16 Tools · `Issue-0091`）
 > `ToolRegistry.get_openai_tools()` 按工具名称字母序输出 16 个 Pydantic v2（`ConfigDict(extra="forbid")`）工具，覆盖 `docs/sample_kb/` 六大制度域全部 34 项可操作流程；其中 9 个工单草稿工具在对话路径经 `tool_node` 零写库生成草稿并进入 `ticket_confirm` HITL 确认（严禁虚构日期/金额/天数/客户名，缺参自动发起自然语言追问）。
 
 | 工具名称 | 归属域 | 覆盖制度流程 | 目标部门 / 工单类型 / 审批策略 |
