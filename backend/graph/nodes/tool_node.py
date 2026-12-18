@@ -13,6 +13,7 @@ from backend.graph.state import AgentState
 from backend.tools.domain_extractors import TICKET_DRAFT_TOOLS, TICKET_DRAFT_TOOL_BUILDERS
 from backend.tools.impl.ticket_tools import normalize_ticket_draft
 from backend.tools.registry import ToolArgumentError, registry
+from backend.tools.slot_escape import count_consecutive_clarifications
 from backend.tools.slot_extractor import (
     APPROVAL_THRESHOLD_RMB,
     extract_slots_for_tool,
@@ -429,12 +430,14 @@ async def tool_node(state: AgentState) -> Dict[str, Any]:
 
     # 2A. Missing required slots -> zero tool execution, zero DB writes, polite clarification
     if not extraction.is_complete:
+        prev_attempts = count_consecutive_clarifications(messages, tool_name, metadata)
         metadata["tool_executed"] = False
         metadata["slot_clarification_needed"] = True
         metadata["slot_clarification_question"] = extraction.clarification_question
         metadata["missing_slots"] = list(extraction.missing_slots)
         metadata["pending_slot_tool"] = tool_name
         metadata["pending_slots"] = dict(extraction.slots)
+        metadata["slot_clarification_attempts"] = prev_attempts + 1
         metadata.pop("escalate_to_approval", None)
         return {
             "metadata": metadata,
@@ -447,6 +450,7 @@ async def tool_node(state: AgentState) -> Dict[str, Any]:
     metadata.pop("missing_slots", None)
     metadata.pop("pending_slot_tool", None)
     metadata.pop("pending_slots", None)
+    metadata.pop("slot_clarification_attempts", None)
 
     # 2B. Dynamic 5,000 RMB approval escalation guard for create_purchase
     if tool_name == "create_purchase":

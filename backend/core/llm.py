@@ -552,6 +552,16 @@ class LocalEnterpriseChatModel(BaseChatModel):
                 return match.group(1).strip()
             return "您好，为确保业务准确办理，请补充必要的业务参数信息。"
 
+        if "[Slot Clarification Cancelled]" in clean_system_text:
+            match = re.search(
+                r"\[Slot Clarification Cancelled\]:\s*(.*?)(?:\n+\[(?:当前用户信息|对话历史摘要|当前日期)\]|【参考制度依据】|$)",
+                clean_system_text,
+                re.DOTALL,
+            )
+            if match and match.group(1).strip():
+                return match.group(1).strip()
+            return "好的，已为您取消当前申请流程。如果后续有其他需要协助的事项，请随时告诉我。"
+
         # 0.5. Check for approval execution outcome (including compound retrieve -> approval)
         if "[Approval Execution Result]" in clean_system_text:
             match = re.search(

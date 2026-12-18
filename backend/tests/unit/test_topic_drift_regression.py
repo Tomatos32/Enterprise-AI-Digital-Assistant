@@ -600,3 +600,192 @@ def test_role_immutability_and_inventory_guard_contracts() -> None:
     assert "UI工程师" not in joined
     assert "Pro Display XDR" not in joined
     assert "显示器坏了" in joined
+
+
+@pytest.mark.asyncio
+async def test_issue_0093_6turn_clarification_escape_zero_contamination_e2e(
+    isolated_env,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Replays the exact 6-turn production conversation ensuring zero loop lock & zero contamination."""
+    from backend.rag.query_rewriter import QueryRewriter, slice_history_after_drift
+
+    class _OnboardingDesignRetriever:
+        async def aretrieve(self, **kwargs: Any) -> List[Document]:
+            return [
+                Document(
+                    page_content="2.1 新员工入职设备标准配置矩阵：UI/UX 设计师配备 Mac Studio、Pro Display XDR 与 Wacom 绘图板。",
+                    metadata={
+                        "source_file": "03_IT_运维与资产借用指南.md",
+                        "section_path": "2.1 新员工入职设备标准配置矩阵",
+                        "rerank_score": 0.94,
+                    },
+                )
+            ]
+
+    monkeypatch.setattr(
+        retrieve_node_module,
+        "get_hybrid_retriever",
+        lambda **kwargs: _OnboardingDesignRetriever(),
+    )
+    local_graph = build_graph(checkpointer=SQLAlchemyCheckpointSaver())
+    thread_id = "thread_issue_0093_6turn_e2e"
+    cfg = {"configurable": {"thread_id": thread_id}}
+    user_meta = {"display_name": "林小晴", "department": "产品设计部", "user_role": "employee"}
+
+    # Turn 1:我想请年假 -> apply_leave clarification
+    res1 = await local_graph.ainvoke(
+        {"messages": [HumanMessage(content="我想请年假")], "user_id": "emp_lin", "session_id": "s_93", "metadata": dict(user_meta)},
+        config=cfg,
+    )
+    assert res1["intent"] == "tool"
+    assert res1["metadata"]["tool_hint"] == "apply_leave"
+    assert res1["metadata"]["slot_clarification_needed"] is True
+
+    # Turn 2: 请下周四五 -> completes apply_leave & pauses at ticket_confirm -> confirm
+    try:
+        await local_graph.ainvoke(
+            {"messages": [HumanMessage(content="请下周四五")], "user_id": "emp_lin", "session_id": "s_93", "metadata": dict(user_meta)},
+            config=cfg,
+        )
+    except Exception:
+        pass
+    assert local_graph.get_state(cfg).next == ("ticket_confirm",)
+    res2 = await local_graph.ainvoke(Command(resume={"action": "confirm"}), config=cfg)
+    assert res2["current_step"] == "completed"
+    assert res2["intent"] == "tool"
+    assert res2["metadata"]["tool_hint"] == "apply_leave"
+
+    # Turn 3: 我想申请采购一台数位板用于工作 -> create_purchase clarification (missing unit_price)
+    res3 = await local_graph.ainvoke(
+        {"messages": [HumanMessage(content="我想申请采购一台数位板用于工作")], "user_id": "emp_lin", "session_id": "s_93", "metadata": dict(user_meta)},
+        config=cfg,
+    )
+    assert res3["intent"] == "tool"
+    assert res3["metadata"]["tool_hint"] == "create_purchase"
+    assert res3["metadata"]["slot_clarification_needed"] is True
+    assert "预估单价或总预算" in str(res3["messages"][-1].content)
+
+    # Turn 4: Cancel purchase + colloquial onboarding policy inquiry -> MUST escape to retrieve with zero purchase pollution
+    res4 = await local_graph.ainvoke(
+        {
+            "messages": [HumanMessage(content="算了 我先问问入职UI设计师会分配吗，会的话我下个月就转职了，就无需申请")],
+            "user_id": "emp_lin",
+            "session_id": "s_93",
+            "metadata": dict(user_meta),
+        },
+        config=cfg,
+    )
+    assert res4["intent"] == "retrieve"
+    assert res4["metadata"].get("tool_hint") is None
+    assert res4["metadata"]["topic_drift_detected"] is True
+    assert res4["metadata"]["drift_reason"] == "slot_clarification_escape"
+    assert "数位板" not in str(res4["metadata"].get("rewritten_query") or "")
+    assert "采购" not in str(res4["metadata"].get("rewritten_query") or "")
+    assert "预估单价" not in str(res4["messages"][-1].content)
+
+    # Verify slice_history_after_drift and filter_history_for_turn independently purge abandoned clarification frame
+    prior_with_purchase = [
+        HumanMessage(content="我想申请采购一台数位板用于工作"),
+        AIMessage(content="为确保采购申请准确提交并核对审批额度，请补充以下信息：\n\n当前已识别信息：采购物品：数位板。"),
+    ]
+    sliced, sliced_drift = slice_history_after_drift(
+        "我先问问入职UI设计师会分配吗",
+        prior_with_purchase,
+        topic_drift=True,
+    )
+    assert sliced == []
+    assert sliced_drift is True
+    rw = QueryRewriter().rewrite("我先问问入职UI设计师会分配吗", history=prior_with_purchase, topic_drift=True)
+    assert "数位板" not in rw.standalone_query
+    assert "采购" not in rw.standalone_query
+
+    filtered_hist, cleared_sum = filter_history_for_turn(
+        prior_with_purchase,
+        intent="retrieve",
+        metadata={"topic_drift_detected": True, "drift_reason": "slot_clarification_escape"},
+        conversation_summary="用户曾申请采购数位板",
+        current_query="我先问问入职UI设计师会分配吗",
+    )
+    assert filtered_hist == []
+    assert cleared_sum == ""
+
+    # Turn 5: 我想请假 -> clean apply_leave clarification (no purchase contamination)
+    res5 = await local_graph.ainvoke(
+        {"messages": [HumanMessage(content="我想请假")], "user_id": "emp_lin", "session_id": "s_93", "metadata": dict(user_meta)},
+        config=cfg,
+    )
+    assert res5["intent"] == "tool"
+    assert res5["metadata"]["tool_hint"] == "apply_leave"
+    assert res5["metadata"]["slot_clarification_needed"] is True
+    assert "数位板" not in str(res5["messages"][-1].content)
+
+    # Turn 6: 你好，介绍一下你自己 -> MUST escape apply_leave to chitchat (not trapped!)
+    res6 = await local_graph.ainvoke(
+        {"messages": [HumanMessage(content="你好，介绍一下你自己")], "user_id": "emp_lin", "session_id": "s_93", "metadata": dict(user_meta)},
+        config=cfg,
+    )
+    assert res6["intent"] == "chat"
+    assert res6["metadata"]["routing_reason"] == "pure_chitchat_guard"
+    assert res6["metadata"]["topic_drift_detected"] is True
+    assert "请假" not in str(res6["messages"][-1].content)
+    assert "数位板" not in str(res6["messages"][-1].content)
+
+    # Active slot_clarification_resume preserves its own clarification frame while dropping older abandoned ones
+    kept_resume, _ = filter_history_for_turn(
+        [
+            HumanMessage(content="我想请年假"),
+            AIMessage(content="请问您计划请假几天或从哪天开始休假？"),
+            HumanMessage(content="算了先不请了"),
+            AIMessage(content="好的，已为您取消当前申请流程。"),
+            HumanMessage(content="我想申请采购一台数位板"),
+            AIMessage(content="为确保采购申请准确提交并核对审批额度，请补充以下信息："),
+        ],
+        intent="tool",
+        metadata={"routing_method": "slot_clarification_resume", "pending_slot_tool": "create_purchase"},
+        current_query="单价 800 元",
+    )
+    kept_txt = "\n".join(str(m.content) for m in kept_resume)
+    assert "数位板" in kept_txt
+    assert "年假" not in kept_txt
+
+    # Verify WS never leaks internal slot_clarification_* drift_reason flags
+    class _SpyWS:
+        def __init__(self) -> None:
+            self.client_state = WebSocketState.CONNECTED
+            self.sent_payloads: List[Dict[str, Any]] = []
+
+        async def send_text(self, text: str) -> None:
+            self.sent_payloads.append(json.loads(text))
+
+    class _EscapeFlagGraph:
+        async def astream_events(self, initial_state: Any, config: Any, version: str = "v2") -> Any:
+            yield {"event": "on_chain_start", "name": "router", "data": {}}
+            yield {"event": "on_chain_start", "name": "generate", "data": {}}
+
+        def get_state(self, config: Any) -> Any:
+            return SimpleNamespace(
+                next=(),
+                tasks=[],
+                values={
+                    "messages": [AIMessage(content="UI/UX 设计师入职配备 Mac Studio 与 Wacom 绘图板。")],
+                    "context": [],
+                    "current_step": "completed",
+                    "metadata": {
+                        "answer_kind": "rag",
+                        "topic_drift_detected": True,
+                        "drift_reason": "slot_clarification_escape",
+                    },
+                },
+            )
+
+    monkeypatch.setattr(chat_ws_module, "graph", _EscapeFlagGraph())
+    ws_spy = _SpyWS()
+    await chat_ws_module.process_ws_chat_stream(
+        ws_spy,  # type: ignore[arg-type]
+        "client_escape_ws",
+        {"message": "算了 我先问问入职UI设计师会分配吗", "session_id": "s_93_ws", "thread_id": "t_93_ws"},
+    )
+    ws_dump = json.dumps(ws_spy.sent_payloads, ensure_ascii=False)
+    for forbidden_flag in ("slot_clarification_escape", "slot_clarification_cancelled", "slot_clarification_loop_cap", "topic_drift_detected", "drift_reason"):
+        assert forbidden_flag not in ws_dump

@@ -52,8 +52,22 @@ DOMAIN_CLARIFICATION_MARKERS: Dict[str, Tuple[str, ...]] = {
     "apply_customer_refund": ("为确保客户退款与赔偿申请准确受理，请补充以下信息：",),
 }
 
+_DOMAIN_SWITCH_CUES: Dict[str, Tuple[str, ...]] = {
+    "apply_leave": ("请假", "休假", "请年假", "请病假", "请事假", "请婚假", "请产假"),
+    "apply_attendance_correction": ("补卡", "补打卡", "考勤补卡", "考勤修正", "漏打卡"),
+    "apply_hr_workflow": ("年假折薪", "未休年假折", "绩效改进", "晋升答辩", "职级晋升", "体检预约", "团建经费"),
+    "request_it_asset": ("借用", "租借", "借一台", "借显示器", "借备用机", "借测试机", "入职配发", "到期换新"),
+    "apply_finance_special_request": ("商务招待", "超标住宿", "住宿特批", "超期报销", "逾期报销", "财务特批"),
+    "submit_procurement_service": ("供应商准入", "非标合同", "合同审查", "到货验收", "三方对账", "紧急采购补签", "廉洁举报"),
+    "submit_security_compliance": ("外部ai", "开源协议审查", "密钥泄露", "绝密数据导出", "安全事件报备"),
+    "apply_customer_refund": ("申请退款", "办理退款", "客户退款", "客户赔付", "客户赔偿", "退款补偿"),
+}
+_BASE_CROSS_CUES: Tuple[str, ...] = (
+    "申请采购", "发起审批", "发邮件", "发封邮件", "创建工单", "提个工单",
+    "查库存", "查员工", "申请权限", "提交报销", "检索知识库",
+)
 DOMAIN_CROSS_SWITCH: Dict[str, Tuple[str, ...]] = {
-    t: ("申请采购", "发起审批", "发邮件", "发封邮件", "查库存", "查员工")
+    t: (*_BASE_CROSS_CUES, *(cue for ot, cues in _DOMAIN_SWITCH_CUES.items() if ot != t for cue in cues))
     for t in DOMAIN_TOOLS
 }
 
@@ -713,9 +727,24 @@ def validate_domain_tool_slots(
 
 
 def should_preserve_clarification_for_tool(pending_tool: str, active_query: str) -> bool:
-    """Prevents _SWITCH_KWS from prematurely aborting domain clarifications (e.g. leave follow-ups)."""
+    """Preserves domain clarification only when active_query supplies real domain slots (not chitchat/policy)."""
     qc = re.sub(r"[\s,，。！？!?.~～]+", "", active_query or "").lower()
-    if pending_tool == "apply_leave":
-        policy_markers = ("有几天", "多少天", "规定", "制度", "怎么算", "扣工资", "条件", "标准是什么")
-        return not any(m in qc for m in policy_markers)
-    return False
+    if not qc or pending_tool != "apply_leave":
+        return False
+    policy_or_chat_markers = (
+        "有几天", "多少天", "规定", "制度", "怎么算", "扣工资", "条件", "标准",
+        "分配吗", "配发吗", "给不给", "发不发", "算不算", "扣不扣", "给假吗", "算旷工吗",
+        "你好", "您好", "你是谁", "介绍一下", "自我介绍", "谢谢", "感谢", "再见", "拜拜",
+        "算了", "不用了", "取消", "放弃", "帮我翻译", "写一段代码",
+    )
+    if any(m in qc for m in policy_or_chat_markers):
+        return False
+    extracted = _extract_leave_slots([active_query], is_followup=True)
+    if any(extracted.get(k) is not None for k in ("leave_type", "days", "start_date", "end_date")):
+        return True
+    return bool(
+        re.search(
+            r"(?:下周|本周|周[一二三四五六日天]|明天|后天|大后天|\d+\s*(?:个?工作)?天|[一二两三四五六七八九十半]+天|\d{1,2}月\d{1,2})",
+            active_query or "",
+        )
+    )

@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 
 from backend.core.config import settings
+from backend.core.context_window import is_slot_clarification_message
 from backend.core.http_pool import close_if_not_pooled
 from backend.core.llm import get_rewriter_llm
 from backend.core.metrics import record_rewrite_event
@@ -1054,6 +1055,10 @@ def slice_history_after_drift(
 
     for idx in range(len(turns) - 1, -1, -1):
         turn_msgs = turns[idx]
+        if any(is_slot_clarification_message(m) for m in turn_msgs):
+            cut_turn_idx = idx + 1
+            detected_drift = True
+            break
         user_texts = [
             str(getattr(m, "content", "") or "").strip()
             for m in turn_msgs
@@ -1093,11 +1098,20 @@ def slice_history_after_drift(
 
     kept_turns = turns[cut_turn_idx:]
     if topic_drift and cut_turn_idx == 0 and kept_turns:
+        last_turn = kept_turns[-1]
         last_u = next(
-            (str(getattr(m, "content", "") or "").strip() for m in kept_turns[-1] if isinstance(m, HumanMessage)),
+            (str(getattr(m, "content", "") or "").strip() for m in last_turn if isinstance(m, HumanMessage)),
             "",
         )
-        if not last_u or _is_hypothetical_framing(last_u) or (_classify_sub_scenario(last_u) != curr_sub):
+        last_domains = _score_builtin_domains_static(last_u) if last_u else {}
+        domains_disjoint = bool(last_domains and curr_domains and not any(d in last_domains for d in curr_domains))
+        if (
+            not last_u
+            or any(is_slot_clarification_message(m) for m in last_turn)
+            or _is_hypothetical_framing(last_u)
+            or (_classify_sub_scenario(last_u) != curr_sub)
+            or domains_disjoint
+        ):
             kept_turns = []
         detected_drift = True
 

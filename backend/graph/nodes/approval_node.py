@@ -26,6 +26,7 @@ from backend.tools.impl.ticket_tools import (
     build_ticket_draft_confirm_payload,
     normalize_ticket_draft,
 )
+from backend.tools.slot_escape import count_consecutive_clarifications
 from backend.tools.slot_extractor import (
     APPROVAL_THRESHOLD_RMB,
     extract_slots_for_tool,
@@ -159,12 +160,14 @@ async def approval_node(state: AgentState) -> Dict[str, Any]:
 
     # Missing required purchase slots -> zero DB writes, zero interrupt()
     if not extraction.is_complete:
+        prev_attempts = count_consecutive_clarifications(messages, "approval", metadata)
         metadata["approval_executed"] = False
         metadata["slot_clarification_needed"] = True
         metadata["slot_clarification_question"] = extraction.clarification_question
         metadata["missing_slots"] = list(extraction.missing_slots)
         metadata["pending_slot_tool"] = "approval"
         metadata["pending_slots"] = dict(extraction.slots)
+        metadata["slot_clarification_attempts"] = prev_attempts + 1
         return {
             "metadata": metadata,
             "current_step": "slot_clarification_needed",
@@ -176,6 +179,7 @@ async def approval_node(state: AgentState) -> Dict[str, Any]:
     metadata.pop("missing_slots", None)
     metadata.pop("pending_slot_tool", None)
     metadata.pop("pending_slots", None)
+    metadata.pop("slot_clarification_attempts", None)
 
     item_name = str(extraction.slots["item_name"])
     quantity = int(extraction.slots.get("quantity", 1))

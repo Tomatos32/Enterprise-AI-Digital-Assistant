@@ -1222,6 +1222,41 @@ _SYMPTOM_FAULT_CUES = (
     "坏了", "蓝屏", "黑屏", "花屏", "死机", "闪退", "卡死", "卡顿", "很卡",
     "断网", "掉线", "丢包", "连不上", "打不开", "开不了机", "无法登录", "无信号", "报错",
 )
+_SLOT_CLARIFICATION_MARKERS: Tuple[str, ...] = (
+    "为确保采购申请准确提交并核对审批额度，请补充以下信息：",
+    "为确保采购审批单准确提交，请补充以下信息：",
+    "为确保邮件准确发送，请补充以下信息：",
+    "企业通讯录中存在多位名为",
+    "未在企业通讯录中查询到名为",
+    "为确保工单准确派发与处理，请补充以下信息：",
+    "为准确查询员工档案信息，请补充以下信息：",
+    "为准确查询设备与物料库存，请补充以下信息：",
+    "为准确检索企业规章制度，请补充以下信息：",
+    "为确保系统权限申请准确提交并进入审批流程，请补充以下信息：",
+    "为确保报销申请准确提交并进入财务审批，请补充以下信息：",
+    "请问您计划请假几天或从哪天开始休假？",
+    "为确保考勤补卡申请准确提交，请补充以下信息：",
+    "为确保该项人事申请准确提交，请补充以下信息：",
+    "为确保设备借用或配发申请准确办理，请补充以下信息：",
+    "为确保财务专项特批申请准确提交，请补充以下信息：",
+    "为确保采购与合同协同申请准确受理，请补充以下信息：",
+    "为确保信息安全与合规申请准确审核，请补充以下信息：",
+    "为确保客户退款与赔偿申请准确受理，请补充以下信息：",
+)
+
+
+def is_slot_clarification_message(msg: BaseMessage) -> bool:
+    """Returns True when msg is an assistant missing-slot clarification prompt."""
+    if not isinstance(msg, AIMessage):
+        return False
+    txt = str(getattr(msg, "content", "") or "")
+    return bool(txt) and any(marker in txt for marker in _SLOT_CLARIFICATION_MARKERS)
+
+
+def _is_slot_clarification_frame(frame: AtomicTurnFrame) -> bool:
+    if frame.has_tool_chain:
+        return False
+    return any(is_slot_clarification_message(m) for m in frame.messages)
 
 
 def _frame_combined_text(frame: AtomicTurnFrame) -> str:
@@ -1264,6 +1299,16 @@ def filter_history_for_turn(
     eff_q_lower = eff_query.lower()
 
     meta_drift = bool(meta.get("topic_drift_detected", False))
+    routing_method = str(meta.get("routing_method") or "").strip().lower()
+    drift_reason = str(meta.get("drift_reason") or "").strip().lower()
+    is_clar_escape = meta_drift or drift_reason in (
+        "slot_clarification_escape",
+        "slot_clarification_cancelled",
+        "slot_clarification_loop_cap",
+    )
+    is_clar_resume = (not is_clar_escape) and (
+        routing_method == "slot_clarification_resume" or bool(meta.get("pending_slot_tool"))
+    )
     symptom_fault = bool(meta.get("symptom_only_fault", False))
     if not symptom_fault and norm_intent == "chat" and eff_q_lower:
         if any(s in eff_q_lower for s in _SYMPTOM_FAULT_CUES) and not any(
@@ -1284,7 +1329,17 @@ def filter_history_for_turn(
     kept_frames: List[AtomicTurnFrame] = []
     pruned_any = False
 
-    for frame in frames:
+    last_non_clar_idx = -1
+    if is_clar_resume:
+        for f_idx, f in enumerate(frames):
+            if not _is_slot_clarification_frame(f):
+                last_non_clar_idx = f_idx
+
+    for f_idx, frame in enumerate(frames):
+        if _is_slot_clarification_frame(frame):
+            if not is_clar_resume or f_idx < last_non_clar_idx:
+                pruned_any = True
+                continue
         if not curr_is_onboarding_cont and _is_hypothetical_or_onboarding_frame(frame):
             pruned_any = True
             continue
@@ -1310,6 +1365,7 @@ def filter_history_for_turn(
     eff_summary = (conversation_summary or "").strip()
     if eff_summary and (
         pruned_any
+        or is_clar_escape
         or symptom_fault
         or (meta_drift and norm_intent == "retrieve")
         or (

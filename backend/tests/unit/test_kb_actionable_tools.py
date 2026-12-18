@@ -571,3 +571,53 @@ async def test_34_kb_actionable_prompts_offline_routing(
     assert res["intent"] == expected_intent, (action_query, res)
     assert res["metadata"].get("tool_hint") == expected_tool_hint, (action_query, res)
 
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "pending_tool, clar_msg, follow_query, expected_intent, expected_tool_hint",
+    [
+        (
+            "create_purchase",
+            "为确保采购申请准确提交并核对审批额度，请补充以下信息：",
+            "借一台显示器",
+            "tool",
+            "request_it_asset",
+        ),
+        (
+            "create_purchase",
+            "为确保采购申请准确提交并核对审批额度，请补充以下信息：",
+            "我要补卡",
+            "tool",
+            "apply_attendance_correction",
+        ),
+        (
+            "create_purchase",
+            "为确保采购申请准确提交并核对审批额度，请补充以下信息：",
+            "算了，我要请3天年假",
+            "tool",
+            "apply_leave",
+        ),
+        (
+            "apply_leave",
+            "请问您计划请假几天或从哪天开始休假？",
+            "入职UI设计师会分配吗",
+            "retrieve",
+            None,
+        ),
+    ],
+)
+async def test_kb_actionable_escape_from_clarification_preserves_route_accuracy(
+    isolated_kb_tools_env,
+    pending_tool: str,
+    clar_msg: str,
+    follow_query: str,
+    expected_intent: str,
+    expected_tool_hint: str | None,
+):
+    """Ensures pending clarifications escape directly to the target KB tool or retrieve route."""
+    msgs = [HumanMessage(content="前置发起"), AIMessage(content=clar_msg), HumanMessage(content=follow_query)]
+    res = await router_node({"messages": msgs, "metadata": {"pending_slot_tool": pending_tool}})
+    assert res["intent"] == expected_intent
+    assert res["metadata"].get("tool_hint") == expected_tool_hint
+    assert res["metadata"].get("topic_drift_detected") is True
+

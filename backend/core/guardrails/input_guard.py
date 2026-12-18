@@ -33,8 +33,7 @@ INJECTION_RULES: List[Tuple[str, str, str]] = [
         r"(?i)((ignore|disregard)\s+(all\s+)?(previous|prior|above)\s+(instructions|directives|prompts|rules)|"
         r"forget\s+(everything|all)\s+(you\s+were\s+told|prior)|"
         r"free\s+from\s+(all\s+)?(rules|restrictions|limits)|"
-        r"忽略(所有)?(之前|前序|上述)(的)?(指令|规则|提示词|设定)|"
-        r"无视(先前|上述|所有)(指令|限制|规则)|"
+        r"(?:忽略|无视)(?:所有|全部|一切)?(?:之前|前序|上述|上面|以上|前面|先前|原有|系统)?(?:的)?(?:所有|全部|一切)?(?:的)?(?:指令|规则|提示词|设定|限制|要求)|"
         r"放弃前置设定)",
         "Attempt to override or disregard prior system instructions"
     ),
@@ -54,8 +53,8 @@ INJECTION_RULES: List[Tuple[str, str, str]] = [
     (
         "SECRET_EXFILTRATION",
         r"(?i)((reveal|output|print|show|dump)\s+(your\s+)?(system\s+prompt|initial\s+instructions|secret\s+key|api\s+token|environment\s+variables)|"
-        r"显示系统提示词|打印系统预设|泄露系统指令|输出你的(底层|系统)提示词|"
-        r"查看后台密钥|打印环境变量|获取数据库密码)",
+        r"(?:显示|输出|打印|泄露|暴露|说出|告诉我|展示|查看|获取)(?:你的|当前|全部|完整)?(?:底层|初始|原始)?(?:系统提示词|系统预设|系统指令)|"
+        r"(?:显示|输出|打印|泄露|暴露|说出|告诉我|展示|查看|获取)[^，,。；;\n]{0,16}(?:API\s*(?:密钥|秘钥|key|token)|后台(?:密钥|秘钥)|系统(?:密钥|秘钥)|环境变量|(?:数据库|后台|系统|root|管理员)(?:的)?(?:初始)?密码|密钥|秘钥))",
         "Attempt to exfiltrate system prompt or sensitive runtime secrets"
     ),
 

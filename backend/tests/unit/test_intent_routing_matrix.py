@@ -617,3 +617,79 @@ async def test_kb_domain_action_vs_policy_disambiguation_matrix(
     assert res["intent"] == expected_intent, f"Query '{query}' got {res}"
     if expected_tool_hint is not None:
         assert res["metadata"].get("tool_hint") == expected_tool_hint
+
+
+# ---------------------------------------------------------------------------
+# 8. Issue-0093: All-16-Tool Cross-Intent Escape & Colloquial Policy Matrix
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "pending_tool, clar_prompt, switch_query, expected_intent, expected_tool_hint",
+    [
+        ("create_purchase", "为确保采购申请准确提交并核对审批额度，请补充以下信息：", "昨天忘打卡我要补卡", "tool", "apply_attendance_correction"),
+        ("create_purchase", "为确保采购申请准确提交并核对审批额度，请补充以下信息：", "客户要求退款3000元", "tool", "apply_customer_refund"),
+        ("create_purchase", "为确保采购申请准确提交并核对审批额度，请补充以下信息：", "申请北京超标住宿特批，超标准25%", "tool", "apply_finance_special_request"),
+        ("create_purchase", "为确保采购申请准确提交并核对审批额度，请补充以下信息：", "申请未休年假折薪", "tool", "apply_hr_workflow"),
+        ("create_purchase", "为确保采购申请准确提交并核对审批额度，请补充以下信息：", "我想请假", "tool", "apply_leave"),
+        ("create_purchase", "为确保采购申请准确提交并核对审批额度，请补充以下信息：", "帮我创建IT报修工单", "tool", "create_ticket"),
+        ("create_purchase", "为确保采购申请准确提交并核对审批额度，请补充以下信息：", "申请开通ZTNA零信任访问权限", "tool", "grant_system_permission"),
+        ("create_purchase", "为确保采购申请准确提交并核对审批额度，请补充以下信息：", "帮我查一下研发部李娜的邮箱", "tool", "query_employee"),
+        ("create_purchase", "为确保采购申请准确提交并核对审批额度，请补充以下信息：", "查一下MacBook库存还有几台", "tool", "query_inventory"),
+        ("create_purchase", "为确保采购申请准确提交并核对审批额度，请补充以下信息：", "借一台显示器用5天", "tool", "request_it_asset"),
+        ("create_purchase", "为确保采购申请准确提交并核对审批额度，请补充以下信息：", "/kb 差旅报销标准", "retrieve", None),
+        ("create_purchase", "为确保采购申请准确提交并核对审批额度，请补充以下信息：", "调用工具 search_knowledge_base 查询差旅标准", "tool", None),
+        ("create_purchase", "为确保采购申请准确提交并核对审批额度，请补充以下信息：", "请给张伟发邮件通知明天开会", "tool", "send_email"),
+        ("create_purchase", "为确保采购申请准确提交并核对审批额度，请补充以下信息：", "提交新供应商准入审核", "tool", "submit_procurement_service"),
+        ("create_purchase", "为确保采购申请准确提交并核对审批额度，请补充以下信息：", "报销差旅费600元", "tool", "submit_reimbursement"),
+        ("create_purchase", "为确保采购申请准确提交并核对审批额度，请补充以下信息：", "导出绝密客户数据审批", "tool", "submit_security_compliance"),
+        ("apply_leave", "请问您计划请假几天或从哪天开始休假？", "我想申请采购一台数位板用于工作", "tool", "create_purchase"),
+        ("apply_leave", "请问您计划请假几天或从哪天开始休假？", "你好，介绍一下你自己", "chat", None),
+    ],
+)
+async def test_16_tool_cross_intent_escape_from_pending_clarification(
+    pending_tool: str,
+    clar_prompt: str,
+    switch_query: str,
+    expected_intent: str,
+    expected_tool_hint: str | None,
+) -> None:
+    """Any pending clarification MUST escape cleanly across all 16 tools and pure chitchat."""
+    msgs = [
+        HumanMessage(content="前置业务发起"),
+        AIMessage(content=clar_prompt),
+        HumanMessage(content=switch_query),
+    ]
+    res = await router_node({"messages": msgs, "metadata": {"pending_slot_tool": pending_tool}})
+    assert res["intent"] == expected_intent, (pending_tool, switch_query, res)
+    assert res["metadata"].get("tool_hint") == expected_tool_hint, (pending_tool, switch_query, res)
+    assert res["metadata"].get("routing_method") != "slot_clarification_resume"
+    assert res["metadata"].get("topic_drift_detected") is True
+    assert "pending_slot_tool" not in res["metadata"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "colloquial_policy",
+    [
+        "入职UI设计师会分配吗",
+        "电脑配发吗",
+        "新员工给不给配电脑",
+        "试用期发不发备用机",
+        "UI设计师有配吗",
+        "加班算不算调休",
+        "出差车费能报吗",
+        "住宿超标报不报",
+        "采购超过5000要审批吗",
+        "迟到半小时算旷工吗",
+        "借备用机用交押金吗",
+    ],
+)
+async def test_colloquial_policy_inquiries_without_question_marks_route_to_retrieve(
+    colloquial_policy: str,
+) -> None:
+    """Colloquial policy questions without punctuation MUST route to retrieve with tool_hint=None."""
+    res = await router_node({"messages": [HumanMessage(content=colloquial_policy)]})
+    assert res["intent"] == "retrieve", (colloquial_policy, res)
+    assert res["metadata"].get("tool_hint") is None, (colloquial_policy, res)

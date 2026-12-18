@@ -8,7 +8,7 @@ import logging
 import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
+from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 import backend.db.session as db_session
 from backend.adapters.factory import get_hr_adapter
 from backend.core.config import settings
@@ -19,8 +19,17 @@ from backend.core.metrics import record_slot_extraction_event
 from backend.core.resilience import async_retry_with_backoff
 from backend.models.inventory import Inventory
 from backend.models.user import User
-from backend.tools.domain_extractors import DOMAIN_CLARIFICATION_MARKERS, DOMAIN_CROSS_SWITCH, DOMAIN_LLM_SCHEMAS, DOMAIN_TOOLS, extract_domain_tool_slots, merge_domain_llm_slots, should_preserve_clarification_for_tool, validate_domain_tool_slots
+from backend.tools.domain_extractors import DOMAIN_LLM_SCHEMAS, DOMAIN_TOOLS, extract_domain_tool_slots, merge_domain_llm_slots, validate_domain_tool_slots
 from backend.tools.impl.ticket_tools import adistill_ticket_drafts, normalize_ticket_draft
+from backend.tools.slot_escape import (
+    _CANCEL_WORDS as _CANCEL_WORDS,
+    _CLARIFICATION_MARKERS as _CLARIFICATION_MARKERS,
+    _CROSS_SWITCH as _CROSS_SWITCH,
+    _SWITCH_KWS as _SWITCH_KWS,
+    _id_clar_tool as _id_clar_tool,
+    _same_tool as _same_tool,
+    detect_pending_clarification_context as detect_pending_clarification_context,
+)
 
 logger = logging.getLogger(__name__)
 APPROVAL_THRESHOLD_RMB = 5000.0
@@ -128,48 +137,8 @@ class SlotExtractionResult:
     def is_complete(self) -> bool:
         return len(self.missing_slots) == 0
 
-_CLARIFICATION_MARKERS = {**{"create_purchase": ("为确保采购申请准确提交并核对审批额度，请补充以下信息：", "为确保采购审批单准确提交，请补充以下信息："), "approval": ("为确保采购申请准确提交并核对审批额度，请补充以下信息：", "为确保采购审批单准确提交，请补充以下信息："), "send_email": ("为确保邮件准确发送，请补充以下信息：", "企业通讯录中存在多位名为", "未在企业通讯录中查询到名为"), "create_ticket": ("为确保工单准确派发与处理，请补充以下信息：",), "query_employee": ("为准确查询员工档案信息，请补充以下信息：",), "query_inventory": ("为准确查询设备与物料库存，请补充以下信息：",), "search_knowledge_base": ("为准确检索企业规章制度，请补充以下信息：",), "grant_system_permission": ("为确保系统权限申请准确提交并进入审批流程，请补充以下信息：",), "submit_reimbursement": ("为确保报销申请准确提交并进入财务审批，请补充以下信息：",)}, **DOMAIN_CLARIFICATION_MARKERS}
-_CANCEL_WORDS = {"取消", "算了", "不用了", "先不办了", "先不买了", "不发了", "不提了", "先算了", "放弃", "退出", "cancel"}
-_SWITCH_KWS = ("怎么报销", "报销标准", "住宿标准", "差旅标准", "年假有几天", "年假几天", "年假规定", "年假制度", "年假怎么算", "请假规定", "请假制度", "请假怎么算", "借用期限", "规章制度", "管理规定", "你是谁", "你好", "您好", "谢谢", "再见", "帮我翻译", "写一段代码")
-_CROSS_SWITCH = {**{"create_purchase": ("发邮件", "发封邮件", "创建工单", "提个工单", "查库存", "查员工", "申请权限", "提交报销"), "approval": ("发邮件", "发封邮件", "创建工单", "提个工单", "查库存", "查员工", "申请权限", "提交报销"), "send_email": ("申请采购", "发起审批", "创建工单", "提个工单", "查库存", "申请权限", "提交报销"), "create_ticket": ("申请采购", "发起审批", "发邮件", "发封邮件", "提交报销"), "query_employee": ("申请采购", "发起审批", "发邮件", "创建工单"), "query_inventory": ("申请采购", "发起审批", "发邮件", "创建工单"), "grant_system_permission": ("申请采购", "发起审批", "发邮件", "创建工单", "查库存", "提交报销"), "submit_reimbursement": ("申请采购", "发起审批", "发邮件", "创建工单", "查库存", "申请权限")}, **DOMAIN_CROSS_SWITCH}
-def _same_tool(a: Optional[str], b: Optional[str]) -> bool:
-    return bool(a) and (a == b or {a, b} == {"create_purchase", "approval"})
-def _id_clar_tool(txt: str) -> Optional[str]:
-    return next((t for t, ms in _CLARIFICATION_MARKERS.items() if txt and any(m in txt for m in ms)), None)
-
-def detect_pending_clarification_context(messages: Sequence[BaseMessage], metadata: Optional[Dict[str, Any]] = None, current_query: Optional[str] = None) -> Optional[Dict[str, Any]]:
-    """Detects active missing-slot clarification loops from metadata or message history."""
-    meta, prior = metadata or {}, list(messages[:-1]) if messages else []
-    active_q = current_query if current_query is not None else (str(getattr(messages[-1], "content", "")).strip() if messages else "")
-    pending_tool, pending_slots, idx = None, {}, -1
-    for i in range(len(prior) - 1, -1, -1):
-        if isinstance(prior[i], AIMessage):
-            idx, pending_tool = i, _id_clar_tool(str(getattr(prior[i], "content", "")))
-            break
-        if isinstance(prior[i], HumanMessage):
-            break
-    if (mt := str(meta.get("pending_slot_tool") or "").strip()) and (pending_tool is None or _same_tool(mt, pending_tool)):
-        pending_tool = mt
-        pending_slots = dict(meta["pending_slots"]) if isinstance(meta.get("pending_slots"), dict) else {}
-    qc = re.sub(r"[\s,，。！？!?.~～]+", "", active_q).lower()
-    if not pending_tool or not qc or qc in _CANCEL_WORDS or active_q.strip().startswith("/") or any(k in qc for k in _CROSS_SWITCH.get(pending_tool, ())):
-        return None
-    if any(k in qc for k in _SWITCH_KWS) and not should_preserve_clarification_for_tool(pending_tool, active_q) and not ((pending_tool in ("create_purchase", "approval") and parse_purchase_amount(active_q) is not None) or (pending_tool == "send_email" and ("@" in active_q or "{{EMAIL_" in active_q))):
-        return None
-    prior_turns: List[str] = []
-    while idx >= 0:
-        msg = prior[idx]
-        if isinstance(msg, AIMessage) and _same_tool(_id_clar_tool(str(getattr(msg, "content", ""))), pending_tool):
-            idx -= 1
-        elif isinstance(msg, HumanMessage) and (txt := str(getattr(msg, "content", "")).strip()):
-            if not prior_turns or prior_turns[-1] != txt:
-                prior_turns.append(txt)
-            idx -= 1
-            if not (idx >= 0 and isinstance(prior[idx], AIMessage) and _same_tool(_id_clar_tool(str(getattr(msg := prior[idx], "content", ""))), pending_tool)):
-                break
-        else:
-            break
-    return {"pending_tool": pending_tool, "pending_slots": pending_slots, "prior_user_turns": prior_turns[::-1]}
+# Clarification context detection & escape symbols delegated to backend.tools.slot_escape
+# (re-exported above: _CLARIFICATION_MARKERS, _CANCEL_WORDS, _SWITCH_KWS, _CROSS_SWITCH, _same_tool, _id_clar_tool, detect_pending_clarification_context)
 
 _FALLBACK_ITEMS = ("MacBook Pro 16", "MacBook Pro 14", "MacBook Pro", "MacBook Air", "MacBook", "ThinkPad X1 Carbon", "ThinkPad", "Dell UltraSharp 显示器", "Dell UltraSharp", "Logitech MX Master 3S", "人体工学椅", "办公椅", "显示器", "笔记本", "无线鼠标", "机械键盘", "备用机")
 _DEPT_TOKENS = tuple(sorted({k for k in (*DEPARTMENT_ALIASES, *USER_DEPARTMENT_ALIASES) if "部" in k}, key=lambda s: (-len(s), s)))

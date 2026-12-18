@@ -16,7 +16,7 @@ Covers:
 from __future__ import annotations
 
 import inspect
-from typing import Any, Dict
+from typing import Any, Dict, List
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -682,3 +682,302 @@ async def test_apply_leave_single_and_multiturn_slot_extraction(isolated_db_and_
     assert r5.slots["leave_type"] == "年假"
     assert r5.slots["days"] == 2.0
     assert r5.slots["start_date"] == "下周一"
+
+
+# ---------------------------------------------------------------------------
+# 8. Issue-0093: Cancel/Pivot, Slot Relevance, Anti-Loop Cap & LLM Arbitrator
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "query, expected_kind, expected_pivot",
+    [
+        ("算了", "pure_cancel", ""),
+        ("不用了", "pure_cancel", ""),
+        ("取消", "pure_cancel", ""),
+        ("先不买了", "pure_cancel", ""),
+        ("不用了，谢谢", "pure_cancel", ""),
+        ("算了，不申请了", "pure_cancel", ""),
+        (
+            "算了 我先问问入职UI设计师会分配吗，会的话我下个月就转职了，就无需申请",
+            "cancel_and_pivot",
+            "我先问问入职UI设计师会分配吗，会的话我下个月就转职了",
+        ),
+        ("算了不买了，帮我查一下公司年假有几天", "cancel_and_pivot", "帮我查一下公司年假有几天"),
+        ("我想请假，先不买数位板了", "cancel_and_pivot", "我想请假"),
+        ("取消采购申请流程是什么？", "none", ""),
+    ],
+)
+def test_classify_cancel_intent_coverage(query: str, expected_kind: str, expected_pivot: str):
+    from backend.tools.slot_escape import classify_cancel_intent
+
+    res = classify_cancel_intent(query)
+    assert res["kind"] == expected_kind
+    assert res["pivot_query"] == expected_pivot
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_phrase", ["算了", "不用了", "取消", "先不买了"])
+async def test_pure_cancel_clears_pending_and_replies_politely(
+    isolated_db_and_offline_llm,
+    cancel_phrase: str,
+):
+    clar_q = "为确保采购申请准确提交并核对审批额度，请补充以下信息：\n\n- **预估单价或总预算**：请明确填写预估单价"
+    msgs = [
+        HumanMessage(content="我想申请采购一台数位板用于工作"),
+        AIMessage(content=clar_q),
+        HumanMessage(content=cancel_phrase),
+    ]
+    r = await router_node(
+        {
+            "messages": msgs,
+            "metadata": {
+                "pending_slot_tool": "create_purchase",
+                "pending_slots": {"item_name": "数位板"},
+                "slot_clarification_attempts": 1,
+            },
+        }
+    )
+    assert r["intent"] == "chat"
+    assert r["metadata"]["routing_reason"] == "slot_clarification_cancelled"
+    assert r["metadata"]["topic_drift_detected"] is True
+    assert r["metadata"]["drift_reason"] == "slot_clarification_cancelled"
+    assert "pending_slot_tool" not in r["metadata"]
+    assert "pending_slots" not in r["metadata"]
+    assert "slot_clarification_attempts" not in r["metadata"]
+
+    gen = await generate_node({"messages": msgs, "intent": "chat", "metadata": r["metadata"], "context": []})
+    reply = str(gen["messages"][-1].content)
+    assert "取消" in reply
+    assert "pending_slot_tool" not in reply
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "pending_tool, clar_q, prior_user, valid_reply, expected_intent, expected_tool",
+    [
+        (
+            "create_purchase",
+            "为确保采购申请准确提交并核对审批额度，请补充以下信息：",
+            "我想申请采购一台数位板用于工作",
+            "单价 800 元",
+            "tool",
+            "create_purchase",
+        ),
+        (
+            "create_purchase",
+            "为确保采购申请准确提交并核对审批额度，请补充以下信息：",
+            "我想申请采购一台数位板用于工作",
+            "大概 1200 块，预算充足",
+            "tool",
+            "create_purchase",
+        ),
+        (
+            "create_purchase",
+            "为确保采购申请准确提交并核对审批额度，请补充以下信息：",
+            "帮我采购两台显示器",
+            "单价三千元",
+            "approval",
+            None,
+        ),
+        (
+            "create_purchase",
+            "为确保采购申请准确提交并核对审批额度，请补充以下信息：",
+            "我想申请采购一台数位板用于工作",
+            "800",
+            "tool",
+            "create_purchase",
+        ),
+        (
+            "apply_leave",
+            "请问您计划请假几天或从哪天开始休假？",
+            "我想请年假",
+            "明天请假一天",
+            "tool",
+            "apply_leave",
+        ),
+        (
+            "send_email",
+            "为确保邮件准确发送，请补充以下信息：",
+            "帮我给张伟发一封邮件",
+            "主题: 巡检提醒，内容: 请核对报告",
+            "tool",
+            "send_email",
+        ),
+    ],
+)
+async def test_valid_slot_fills_do_not_falsely_escape(
+    pending_tool: str,
+    clar_q: str,
+    prior_user: str,
+    valid_reply: str,
+    expected_intent: str,
+    expected_tool: str | None,
+):
+    msgs = [HumanMessage(content=prior_user), AIMessage(content=clar_q), HumanMessage(content=valid_reply)]
+    r = await router_node({"messages": msgs, "metadata": {"pending_slot_tool": pending_tool}})
+    assert r["intent"] == expected_intent
+    assert r["metadata"]["routing_method"] == "slot_clarification_resume"
+    if expected_tool is not None:
+        assert r["metadata"].get("tool_hint") == expected_tool
+
+
+@pytest.mark.asyncio
+async def test_non_thinking_llm_arbitrator_continue_escape_and_fallbacks(monkeypatch):
+    import backend.tools.slot_escape as slot_escape_mod
+
+    class _MockAsyncClient:
+        def __init__(self) -> None:
+            self.closed = False
+
+        async def aclose(self) -> None:
+            self.closed = True
+
+    class _MockArbLLM:
+        def __init__(self, reply: str, raise_err: Exception | None = None) -> None:
+            self.reply = reply
+            self.raise_err = raise_err
+            self.http_async_client = _MockAsyncClient()
+            self.calls: List[Any] = []
+
+        async def ainvoke(self, messages, config=None, **kwargs):
+            self.calls.append(config)
+            if self.raise_err:
+                raise self.raise_err
+            return AIMessage(content=self.reply)
+
+    # 1. ROUTER_LLM_ENABLED=False guard: never invokes get_slot_extractor_llm
+    monkeypatch.setattr(settings, "ROUTER_LLM_ENABLED", False)
+    monkeypatch.setattr(settings, "SLOT_EXTRACTOR_LLM_ENABLED", True)
+    monkeypatch.setattr(
+        slot_escape_mod,
+        "get_slot_extractor_llm",
+        lambda **kwargs: (_ for _ in ()).throw(AssertionError("LLM should not be called when ROUTER_LLM_ENABLED=False")),
+    )
+    res_off = await slot_escape_mod.arbitrate_clarification_vs_escape(
+        pending_tool="create_purchase",
+        pending_slots={"item_name": "数位板"},
+        prior_user_turns=["我想采购数位板"],
+        active_query="最近工作好多",
+        slot_relevance="no_slot_evidence",
+        clar_count=1,
+    )
+    assert res_off["decision"] == "escape"
+    assert res_off["method"] == "local_fallback"
+
+    # 2. Enabled: continue with <think> stripping, callbacks=[], tags, client cleanup
+    monkeypatch.setattr(settings, "ROUTER_LLM_ENABLED", True)
+    monkeypatch.setattr(settings, "SLOT_EXTRACTOR_LLM_ENABLED", True)
+    llm_cont = _MockArbLLM('<think>internal</think>```json\n{"decision":"continue","confidence":0.88,"reason":"still_talking"}\n```')
+    monkeypatch.setattr(slot_escape_mod, "get_slot_extractor_llm", lambda **kwargs: llm_cont)
+    res_cont = await slot_escape_mod.arbitrate_clarification_vs_escape(
+        pending_tool="create_purchase",
+        pending_slots={"item_name": "数位板"},
+        prior_user_turns=["我想采购数位板"],
+        active_query="正在确认报价中",
+        slot_relevance="no_slot_evidence",
+        clar_count=1,
+    )
+    assert res_cont["decision"] == "continue"
+    assert res_cont["method"] == "llm"
+    assert llm_cont.calls[0]["callbacks"] == []
+    assert llm_cont.calls[0]["tags"] == ["internal_slot_extractor", "internal_router"]
+    assert llm_cont.http_async_client.closed is True
+
+    # 3. Enabled: escape decision
+    llm_esc = _MockArbLLM('{"decision":"escape","confidence":0.92,"reason":"topic_change"}')
+    monkeypatch.setattr(slot_escape_mod, "get_slot_extractor_llm", lambda **kwargs: llm_esc)
+    res_esc = await slot_escape_mod.arbitrate_clarification_vs_escape(
+        pending_tool="create_purchase",
+        pending_slots={"item_name": "数位板"},
+        prior_user_turns=["我想采购数位板"],
+        active_query="先聊聊别的项目吧",
+        slot_relevance="no_slot_evidence",
+        clar_count=1,
+    )
+    assert res_esc["decision"] == "escape"
+    assert res_esc["method"] == "llm"
+    assert llm_esc.http_async_client.closed is True
+
+    # 4. Malformed JSON / timeout -> deterministic local_fallback + client closed
+    llm_bad = _MockArbLLM("not-valid-json")
+    monkeypatch.setattr(slot_escape_mod, "get_slot_extractor_llm", lambda **kwargs: llm_bad)
+    res_bad = await slot_escape_mod.arbitrate_clarification_vs_escape(
+        pending_tool="send_email",
+        pending_slots={"to_email": "zhangwei@company.com"},
+        prior_user_turns=["帮我给张伟发邮件"],
+        active_query="请明天上午九点到三楼会议室参加季度复盘会议",
+        slot_relevance="ambiguous_text",
+        clar_count=1,
+    )
+    assert res_bad["decision"] == "continue"
+    assert res_bad["method"] == "local_fallback"
+    assert llm_bad.http_async_client.closed is True
+
+
+@pytest.mark.asyncio
+async def test_anti_loop_hard_cap_with_and_without_metadata(monkeypatch):
+    import backend.tools.slot_escape as slot_escape_mod
+    from backend.tools.registry import registry
+
+    clar_q = "为确保采购申请准确提交并核对审批额度，请补充以下信息：\n\n- **预估单价或总预算**：请明确填写预估单价"
+    # Duplicate consecutive AIMessage should count as 1, then second round makes count == 2
+    msgs_two_clar = [
+        HumanMessage(content="我想申请采购一台数位板"),
+        AIMessage(content=clar_q),
+        AIMessage(content=clar_q),
+        HumanMessage(content="我考虑一下"),
+        AIMessage(content=clar_q),
+        HumanMessage(content="还是再看看吧"),
+    ]
+    assert slot_escape_mod.count_consecutive_clarifications(msgs_two_clar, "create_purchase") == 2
+
+    # Hard cap exits at clar_count >= 2 even when metadata is empty (WS reload) and LLM would say continue
+    monkeypatch.setattr(settings, "ROUTER_LLM_ENABLED", True)
+    monkeypatch.setattr(settings, "SLOT_EXTRACTOR_LLM_ENABLED", True)
+    monkeypatch.setattr(
+        slot_escape_mod,
+        "get_slot_extractor_llm",
+        lambda **kwargs: (_ for _ in ()).throw(AssertionError("Hard loop cap must exit before calling arbitrator LLM")),
+    )
+    r_cap = await router_node({"messages": msgs_two_clar, "metadata": {}})
+    assert r_cap["metadata"]["routing_method"] != "slot_clarification_resume"
+    assert r_cap["metadata"]["topic_drift_detected"] is True
+    assert r_cap["metadata"]["drift_reason"] == "slot_clarification_loop_cap"
+    assert "pending_slot_tool" not in r_cap["metadata"]
+
+    # Also exits via metadata["slot_clarification_attempts"] == 2
+    r_meta_cap = await router_node(
+        {
+            "messages": [HumanMessage(content="我想申请采购一台数位板"), AIMessage(content=clar_q), HumanMessage(content="先想想")],
+            "metadata": {"pending_slot_tool": "create_purchase", "slot_clarification_attempts": 2},
+        }
+    )
+    assert r_meta_cap["metadata"]["drift_reason"] == "slot_clarification_loop_cap"
+    assert "slot_clarification_attempts" not in r_meta_cap["metadata"]
+
+    # Hard structural guard: slot_extractor.py <= 550 lines and 16 tools alphabetically sorted
+    lines = Path(slot_extractor.__file__).read_text(encoding="utf-8").splitlines()
+    assert len(lines) <= 550
+    tool_names = [t["function"]["name"] for t in registry.get_openai_tools()]
+    assert len(tool_names) == 16
+    assert tool_names == sorted(tool_names)
+
+
+@pytest.mark.asyncio
+async def test_pending_create_ticket_does_not_trap_send_email_field_label():
+    """Field labels belonging to another tool (e.g. '收件人:') MUST NOT trap create_ticket."""
+    import backend.tools.slot_escape as slot_escape_mod
+
+    assert slot_escape_mod._has_explicit_field_label_for_tool("create_ticket", "收件人: 张伟，发邮件通知") is False
+    msgs = [
+        HumanMessage(content="帮我建个工单"),
+        AIMessage(content="为确保工单准确派发与处理，请补充以下信息：\n\n- **工单标题与描述**"),
+        HumanMessage(content="收件人: 张伟，发邮件通知"),
+    ]
+    res = await router_node({"messages": msgs, "metadata": {"pending_slot_tool": "create_ticket"}})
+    assert res["intent"] == "tool"
+    assert res["metadata"].get("tool_hint") == "send_email"
+    assert res["metadata"].get("routing_method") != "slot_clarification_resume"
+    assert res["metadata"].get("topic_drift_detected") is True
+    assert "pending_slot_tool" not in res["metadata"]

@@ -23,9 +23,9 @@ from backend.core.llm import get_router_llm
 from backend.core.metrics import record_routing_event
 from backend.core.resilience import async_retry_with_backoff
 from backend.graph.state import AgentState
+from backend.tools.slot_escape import aresolve_clarification_or_escape, inspect_pending_clarification_sync
 from backend.tools.slot_extractor import (
     APPROVAL_THRESHOLD_RMB,
-    detect_pending_clarification_context,
     merge_purchase_amounts_across_turns,
     parse_purchase_amount,
 )
@@ -112,6 +112,9 @@ POLICY_INQUIRY_PHRASES = (
     "住宿标准", "差旅标准", "报销标准", "招待标准", "赔偿标准", "有何规定", "有什么规定", "有哪些规定",
     "标准配置", "配发标准", "配备什么", "分配什么", "配什么", "发什么",
     "领什么", "领哪些", "什么标准", "什么配置", "是什么标准",
+    "会分配吗", "会配发吗", "会配备吗", "配发吗", "分配吗", "配备吗",
+    "给不给配", "配不配", "发不发", "有配吗", "有发吗", "需要配吗", "有配发吗",
+    "算不算", "扣不扣", "报不报", "给报吗", "能报吗", "要审批吗", "需要审批吗", "给假吗", "算旷工吗", "用交押金吗",
     "是否允许", "是否可以", "能否", "可否", "能不能", "可以吗",
     "查询制度", "查制度", "检索制度", "制度标准", "最新标准",
 )
@@ -138,8 +141,14 @@ _POLICY_QUESTION_CUES = (
     "怎么", "如何", "什么", "哪些", "哪几", "多久", "几天", "多少", "几次", "最多几次", "每月最多", "上限几次", "多少次",
     "谁来", "谁能", "由谁", "谁可以", "谁审批", "谁能审批", "由谁审批", "谁可以审批", "需要谁", "要谁",
     "是否", "能否", "可否", "能不能", "可以吗", "能借吗",
+    "会分配吗", "会配发吗", "配发吗", "分配吗", "给不给配", "发不发", "有配吗", "算不算", "扣不扣", "报不报", "能报吗", "要审批吗", "需要审批吗", "给假吗", "算旷工吗",
     "扣款", "扣钱", "押金", "规定", "制度", "规范", "条例", "细则",
     "条款", "标准是", "有什么", "有何", "复杂度", "复杂度要求", "密码要求", "密码规则", "密码策略", "密码长度", "？", "?",
+)
+
+_COLLOQUIAL_POLICY_INQUIRY_RE = re.compile(
+    r"(?:会|能|可以|要|需要|给|有)?(?:分配|配发|配备|报销|审批|给假|批假|押金)(?:吗|呢|么)"
+    r"|(?:给不给|配不配|发不发|算不算|扣不扣|报不报|给不给报|批不批|要不?要审批|能不?能报|有没?有配)"
 )
 
 
@@ -346,6 +355,14 @@ def _is_policy_inquiry(q_lower: str) -> bool:
     # Question form about approval / SLA / leave / reimbursement rules
     if ("审批" in q_lower or "sla" in q_lower or "工单" in q_lower) and any(
         q_w in q_lower for q_w in ("怎么", "如何", "谁来", "谁能", "由谁", "谁可以", "需要谁", "多久", "多少", "什么条件", "什么标准", "是什么")
+    ):
+        return True
+    # Colloquial question/entitlement policy forms (e.g. "会分配吗", "配发吗", "给不给配") guarded against explicit actions
+    if (
+        _COLLOQUIAL_POLICY_INQUIRY_RE.search(q_lower)
+        and not any(s in q_lower for s in _STOCK_QUERY_GUARD_WORDS)
+        and not _has_explicit_action_submission(q_lower)
+        and not any(v in q_lower for v in ("帮我请", "给我办", "帮我办", "帮我补", "帮我报", "帮我发"))
     ):
         return True
     # Colloquial onboarding / role / rank entitlement & equipment allocation policy questions
@@ -1616,6 +1633,7 @@ def _build_route_result(
 ) -> Dict[str, Any]:
     """Constructs standardized AgentState update returned by router_node."""
     updated_meta = dict(metadata)
+    pending_escape_drift = str(updated_meta.pop("_slot_escape_drift_reason", "") or "").strip()
     # Clear per-turn execution flags and stale retrieval/drift telemetry so reused LangGraph threads stay isolated
     for stale_key in (
         "tool_executed",
@@ -1669,6 +1687,10 @@ def _build_route_result(
     if not preserve_pending_slots:
         updated_meta.pop("pending_slot_tool", None)
         updated_meta.pop("pending_slots", None)
+        updated_meta.pop("slot_clarification_attempts", None)
+    if pending_escape_drift and not preserve_pending_slots and not drift_reason:
+        topic_drift_detected = True
+        drift_reason = pending_escape_drift
     updated_meta["routing_method"] = routing_method
     updated_meta["routing_confidence"] = round(confidence, 3)
     updated_meta["routing_reason"] = reason
@@ -1761,14 +1783,26 @@ async def _router_node_core(state: AgentState) -> Dict[str, Any]:
         is_symptom = bool(out_meta.get("symptom_only_fault")) or (
             route_out.get("intent") == "chat" and _is_symptom_only_hardware_fault(eff_q_lower)
         )
-        drifted, d_reason = _detect_turn_topic_drift(
-            eff_query,
-            eff_q_lower,
-            history,
-            str(route_out.get("intent") or "chat"),
-            str(route_out.get("secondary_intent") or ""),
-            out_meta.get("tool_hint"),
-        )
+        preserved_clar_drift = str(out_meta.get("drift_reason") or "").strip()
+        if preserved_clar_drift in (
+            "slot_clarification_escape",
+            "slot_clarification_cancelled",
+            "slot_clarification_loop_cap",
+        ):
+            drifted, d_reason = True, preserved_clar_drift
+        elif routing_method in ("slash_command", "data_source_directive") and inspect_pending_clarification_sync(
+            messages, state.get("metadata")
+        ) is not None:
+            drifted, d_reason = True, "slot_clarification_escape"
+        else:
+            drifted, d_reason = _detect_turn_topic_drift(
+                eff_query,
+                eff_q_lower,
+                history,
+                str(route_out.get("intent") or "chat"),
+                str(route_out.get("secondary_intent") or ""),
+                out_meta.get("tool_hint"),
+            )
         out_meta["symptom_only_fault"] = is_symptom
         out_meta["topic_drift_detected"] = bool(drifted)
         if d_reason:
@@ -2035,12 +2069,53 @@ async def _router_node_dispatch(state: AgentState) -> Dict[str, Any]:
         )
 
     # ------------------------------------------------------------------
-    # Tier 1A-bis: Active Multi-Turn Missing-Slot Clarification Continuation
+    # Tier 1A-bis: Active Multi-Turn Missing-Slot Clarification Continuation / Escape
     # ------------------------------------------------------------------
-    clarification_ctx = detect_pending_clarification_context(messages, metadata, current_query=query)
-    if clarification_ctx is not None:
-        pending_tool = str(clarification_ctx["pending_tool"])
-        prior_turns = list(clarification_ctx.get("prior_user_turns") or [])
+    clar_res = await aresolve_clarification_or_escape(
+        messages=messages,
+        metadata=metadata,
+        current_query=query,
+        detect_tool_fn=_detect_tool_intent,
+        detect_approval_fn=_detect_approval_intent,
+        detect_purchase_fn=_detect_purchase_without_amount,
+        is_policy_fn=_is_policy_inquiry,
+        is_chitchat_fn=_is_pure_chitchat,
+        is_general_chat_fn=_is_general_chat_utility,
+        is_symptom_fn=_is_symptom_only_hardware_fault,
+        parse_amount_fn=parse_purchase_amount,
+    )
+    clar_status = str(clar_res.get("status") or "none")
+    if clar_status == "pure_cancel":
+        return _build_route_result(
+            "chat",
+            metadata,
+            routing_method="deterministic_guard",
+            confidence=0.98,
+            reason="slot_clarification_cancelled",
+            normalized_query=query,
+            preserve_pending_slots=False,
+            topic_drift_detected=True,
+            drift_reason="slot_clarification_cancelled",
+        )
+    if clar_status == "escape":
+        query = str(clar_res.get("effective_query") or query).strip() or query
+        q_lower = query.lower()
+        amount = parse_purchase_amount(query)
+        for stale_clar_key in (
+            "pending_slot_tool",
+            "pending_slots",
+            "slot_clarification_attempts",
+            "slot_clarification_needed",
+            "slot_clarification_question",
+            "missing_slots",
+        ):
+            metadata.pop(stale_clar_key, None)
+        metadata["_slot_escape_drift_reason"] = str(
+            clar_res.get("drift_reason") or "slot_clarification_escape"
+        )
+    elif clar_status == "resume":
+        pending_tool = str(clar_res["pending_tool"])
+        prior_turns = list(clar_res.get("prior_user_turns") or [])
         if pending_tool in ("create_purchase", "approval"):
             merged_amounts = merge_purchase_amounts_across_turns(prior_turns + [query])
             merged_total = merged_amounts.get("total_price")

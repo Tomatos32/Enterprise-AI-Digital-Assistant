@@ -286,6 +286,7 @@ async def generate_node(state: AgentState) -> Dict[str, Any]:
     has_tool_executed = bool(metadata.get("tool_executed"))
     has_approval_executed = bool(metadata.get("approval_executed"))
     needs_slot_clarification = bool(metadata.get("slot_clarification_needed"))
+    is_slot_clarification_cancelled = str(metadata.get("routing_reason") or "").strip() == "slot_clarification_cancelled"
     react_halted = bool(metadata.get("react_halted"))
     agent_draft_answer = _sanitize_internal_text(str(metadata.get("agent_draft_answer") or ""))
     has_agent_outcome = (intent == "agent") or bool(agent_draft_answer) or react_halted or len(turn_tool_msgs) > 1
@@ -361,6 +362,19 @@ async def generate_node(state: AgentState) -> Dict[str, Any]:
             ("[Slot Clarification Needed]", "请原样清晰地向用户追问缺失的业务参数，严禁编造数据或使用表情符号。")
         )
         dynamic_sections.append(("[Clarification Question]:", clarification_text))
+
+    elif is_slot_clarification_cancelled:
+        from backend.core.llm import LocalEnterpriseChatModel
+
+        llm = LocalEnterpriseChatModel(streaming=True)
+        used_local_deterministic = True
+        prompt_mode = "chat"
+        dynamic_sections.append(
+            (
+                "[Slot Clarification Cancelled]",
+                "好的，已为您取消当前申请流程。如果后续有其他需要协助的事项，例如查询公司制度、提交工单或办理业务，请随时告诉我。",
+            )
+        )
 
     # 1. Approval Execution Branch (standalone or compound retrieve -> approval)
     elif has_approval_executed:
