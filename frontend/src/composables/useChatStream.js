@@ -4,12 +4,14 @@ import { useAuthStore } from '../stores/authStore';
 import { useChatStore } from '../stores/chatStore';
 import { useTicketStore } from '../stores/ticketStore';
 import { confirmTicketDrafts } from '../api/tickets';
+import { rewindChatSession } from '../api/chat';
 
 export function useChatStream(clientId = 'vue3_client_stream') {
   const authStore = useAuthStore();
   const chatStore = useChatStore();
   const isConnected = ref(false);
   const isStreaming = ref(false);
+  const isRewinding = ref(false);
   const messages = ref([]);
   const currentThreadId = ref(`thread_ws_${Date.now().toString().slice(-6)}`);
   const activeNodes = ref([]);
@@ -29,6 +31,87 @@ export function useChatStream(clientId = 'vue3_client_stream') {
   let rafIsTimeout = false;
 
   const STOP_NOTICE_TEXT = '> *已响应您的操作，停止当前生成。*';
+  const PERSISTED_MSG_ID_RE = /^(?:db_msg_)?([1-9]\d*)$/;
+
+  const parsePersistedDbMessageId = (rawId) => {
+    const text = String(rawId || '').trim();
+    const match = text.match(PERSISTED_MSG_ID_RE);
+    return match ? `db_msg_${match[1]}` : '';
+  };
+
+  const generateLocalMsgId = (prefix) =>
+    `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+  const backfillStartUserMessageId = (event = {}) => {
+    const normalizedDbId = parsePersistedDbMessageId(event.user_message_id);
+    if (!normalizedDbId) return;
+    const evReqId = String(event.request_id || '').trim();
+    const list = messages.value || [];
+
+    let aiIdx = -1;
+    if (evReqId) {
+      for (let i = list.length - 1; i >= 0; i -= 1) {
+        const candidate = list[i];
+        if (candidate && candidate.sender === 'ai' && candidate.requestId === evReqId) {
+          aiIdx = i;
+          break;
+        }
+      }
+    } else {
+      for (let i = list.length - 1; i >= 0; i -= 1) {
+        const candidate = list[i];
+        if (candidate && candidate.sender === 'ai') {
+          aiIdx = i;
+          break;
+        }
+      }
+    }
+
+    let aiMsg = aiIdx !== -1 ? list[aiIdx] : null;
+    let targetUserMsg = null;
+    if (aiMsg) {
+      const originAfterId = String(aiMsg._originAfterMessageId || '').trim();
+      if (originAfterId) {
+        targetUserMsg =
+          list.find(
+            (m) =>
+              m &&
+              (m.role === 'user' || m.sender === 'user') &&
+              (String(m.id || '') === originAfterId || String(m.dbMessageId || '') === originAfterId)
+          ) || null;
+      }
+      if (!targetUserMsg) {
+        for (let i = aiIdx - 1; i >= 0; i -= 1) {
+          const candidate = list[i];
+          if (candidate && (candidate.role === 'user' || candidate.sender === 'user')) {
+            targetUserMsg = candidate;
+            break;
+          }
+        }
+      }
+    } else if (!evReqId) {
+      for (let i = list.length - 1; i >= 0; i -= 1) {
+        const candidate = list[i];
+        if (candidate && (candidate.role === 'user' || candidate.sender === 'user')) {
+          targetUserMsg = candidate;
+          break;
+        }
+      }
+    }
+
+    if (targetUserMsg) {
+      targetUserMsg.dbMessageId = normalizedDbId;
+      if (aiMsg) {
+        aiMsg._originAfterMessageId = normalizedDbId;
+      }
+      const targetSid = String(
+        event.session_id || chatStore.activeSessionId || currentThreadId.value || ''
+      ).trim();
+      if (targetSid) {
+        chatStore.setUserMessageDbId(targetSid, targetUserMsg.id, normalizedDbId);
+      }
+    }
+  };
 
   const recordAbortedRequestId = (reqId) => {
     const normalized = String(reqId || '').trim();
@@ -513,6 +596,10 @@ export function useChatStream(clientId = 'vue3_client_stream') {
       return;
     }
 
+    if (type === 'start' && event.user_message_id) {
+      backfillStartUserMessageId(event);
+    }
+
     const evReqId = String(event.request_id || '').trim();
     if (evReqId && abortedRequestIds.has(evReqId)) {
       return;
@@ -851,7 +938,8 @@ export function useChatStream(clientId = 'vue3_client_stream') {
     }
 
     const userMsg = {
-      id: `msg_u_${Date.now()}`,
+      id: generateLocalMsgId('msg_u'),
+      dbMessageId: null,
       sender: 'user',
       role: 'user',
       content: text,
@@ -863,7 +951,7 @@ export function useChatStream(clientId = 'vue3_client_stream') {
     activeRequestId = requestId;
 
     const aiMsg = {
-      id: `msg_ai_${Date.now()}`,
+      id: generateLocalMsgId('msg_ai'),
       sender: 'ai',
       role: 'assistant',
       requestId,
@@ -994,6 +1082,133 @@ export function useChatStream(clientId = 'vue3_client_stream') {
       });
     } catch (err) {
       console.error('[ChatStream] Abort Error:', err);
+    }
+  };
+
+  const editAndResendMessage = async ({ messageId, newContent } = {}) => {
+    const cleanContent = String(newContent || '').trim();
+    if (!cleanContent) {
+      return { ok: false, error: '请输入提问内容' };
+    }
+    if (isStreaming.value) {
+      return { ok: false, error: '请先暂停当前回复' };
+    }
+    if (isRewinding.value) {
+      return { ok: false, error: '重新发送中...' };
+    }
+    if (!isConnected.value || !ws || ws.readyState !== WebSocket.OPEN) {
+      return { ok: false, error: '连接已断开，请稍后重试。' };
+    }
+
+    const rawId = String(messageId || '').trim();
+    const list = messages.value || [];
+    const targetIdx = list.findIndex(
+      (m) =>
+        m &&
+        (m.role === 'user' || m.sender === 'user') &&
+        (String(m.id || '') === rawId || String(m.dbMessageId || '') === rawId)
+    );
+    if (targetIdx === -1) {
+      return { ok: false, error: '未找到要编辑的历史消息，请刷新后重试。' };
+    }
+
+    const targetMsg = list[targetIdx];
+    const persistedId = parsePersistedDbMessageId(targetMsg.dbMessageId || targetMsg.id || rawId);
+    if (!persistedId) {
+      return { ok: false, error: '消息正在保存，请稍候' };
+    }
+
+    const sessionId = String(chatStore.activeSessionId || currentThreadId.value || '').trim();
+    const threadId = String(currentThreadId.value || sessionId).trim();
+    if (!sessionId) {
+      return { ok: false, error: '缺少当前会话信息，请刷新后重试。' };
+    }
+
+    isRewinding.value = true;
+    try {
+      const rewindRes = await rewindChatSession(
+        sessionId,
+        {
+          messageId: persistedId,
+          threadId,
+          newContent: cleanContent,
+        },
+        {
+          headers: authStore.getAuthHeaders(),
+          onUnauthorized: () => authStore.handleUnauthorized(),
+        }
+      );
+
+      if (!rewindRes.ok) {
+        return {
+          ok: false,
+          status: rewindRes.status,
+          error: rewindRes.error || '暂时无法重新发送该消息，请稍后重试。',
+        };
+      }
+
+      const activeSidAfterAwait = String(
+        chatStore.activeSessionId || currentThreadId.value || ''
+      ).trim();
+      if (activeSidAfterAwait && activeSidAfterAwait !== sessionId) {
+        chatStore.rewindSessionLocal(sessionId, persistedId, {
+          truncatedMessageIds: [persistedId],
+          newTitle: rewindRes.data?.title || null,
+        });
+        return { ok: false, error: '已切换会话，修改已同步至原会话。' };
+      }
+
+      const freshList = messages.value || [];
+      let freshTargetIdx = freshList.findIndex(
+        (m) =>
+          m &&
+          (m.role === 'user' || m.sender === 'user') &&
+          (m === targetMsg ||
+            String(m.dbMessageId || '') === persistedId ||
+            String(m.id || '') === String(targetMsg.id || '') ||
+            String(m.id || '') === persistedId)
+      );
+      if (freshTargetIdx === -1) {
+        freshTargetIdx = targetIdx;
+      }
+
+      const truncatedMessageIds = [persistedId];
+      for (const item of freshList.slice(freshTargetIdx)) {
+        if (!item) continue;
+        if (item.id) truncatedMessageIds.push(String(item.id));
+        if (item.dbMessageId) truncatedMessageIds.push(String(item.dbMessageId));
+        if (item.requestId) recordAbortedRequestId(item.requestId);
+      }
+
+      // Discard buffered tokens without flushing into truncated messages
+      cancelPendingStreamRaf();
+      pendingTokenBuffer = '';
+      pendingThoughtBuffer = '';
+      pendingTargetMsg = null;
+      pendingTargetSessionId = '';
+      pendingTargetThreadId = '';
+
+      if (activeRequestId) {
+        recordAbortedRequestId(activeRequestId);
+        activeRequestId = '';
+      }
+      isStreaming.value = false;
+      activeNodes.value = [];
+
+      messages.value = freshList.slice(0, freshTargetIdx);
+      chatStore.rewindSessionLocal(sessionId, persistedId, {
+        truncatedMessageIds,
+        newTitle: rewindRes.data?.title || null,
+      });
+
+      if (!isConnected.value || !ws || ws.readyState !== WebSocket.OPEN) {
+        return { ok: false, error: '连接已断开，历史已更新，请重新发送。' };
+      }
+
+      sendMessage(cleanContent, {}, sessionId);
+      return { ok: true, data: rewindRes.data || null, error: '' };
+    } finally {
+      isRewinding.value = false;
     }
   };
 
@@ -1266,11 +1481,13 @@ export function useChatStream(clientId = 'vue3_client_stream') {
   return {
     isConnected,
     isStreaming,
+    isRewinding,
     messages,
     currentThreadId,
     activeNodes,
     sendMessage,
     abortChat,
+    editAndResendMessage,
     submitApprovalAction,
     submitTicketConfirmAction,
     submitMessageFeedback,

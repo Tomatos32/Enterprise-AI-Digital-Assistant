@@ -91,6 +91,17 @@ def _decode_type_pair(raw_type: Optional[str]) -> Tuple[str, str]:
     return val, val
 
 
+def _escape_redis_glob(val: str) -> str:
+    """Escapes Redis glob metacharacters so SCAN MATCH targets a literal prefix."""
+    out: List[str] = []
+    for ch in val:
+        if ch in ("\\", "*", "?", "[", "]"):
+            out.append(f"\\{ch}")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
 class SQLAlchemyCheckpointSaver(BaseCheckpointSaver[str]):
     """Durable LangGraph Checkpointer persisting checkpoints, blobs, and pending writes via SQLAlchemy.
 
@@ -549,21 +560,64 @@ class SQLAlchemyCheckpointSaver(BaseCheckpointSaver[str]):
                 session.rollback()
                 raise
 
-    def delete_thread(self, thread_id: str) -> None:
+    def _delete_thread_and_collect(self, thread_id: str) -> Tuple[Set[str], Set[str], Dict[str, int]]:
         tid = str(thread_id)
+        namespaces: Set[str] = {""}
+        item_keys: Set[str] = set()
         with self._lock:
-            self._mark_scope_dirty_locked(tid, "")
+            for scope_tid, scope_ns in list(self._scope_gen.keys()):
+                if scope_tid == tid:
+                    namespaces.add(scope_ns)
+            for scope_tid, scope_ns in list(self._dirty_cache_scopes):
+                if scope_tid == tid:
+                    namespaces.add(scope_ns)
+            for ns in namespaces:
+                self._mark_scope_dirty_locked(tid, ns)
+
         with self._session_ctx() as session:
             try:
-                ns_rows = (
-                    session.query(LangGraphCheckpoint.checkpoint_ns)
+                ckpt_rows = (
+                    session.query(
+                        LangGraphCheckpoint.checkpoint_ns,
+                        LangGraphCheckpoint.checkpoint_id,
+                    )
                     .filter(LangGraphCheckpoint.thread_id == tid)
                     .distinct()
                     .all()
                 )
+                blob_ns_rows = (
+                    session.query(LangGraphCheckpointBlob.checkpoint_ns)
+                    .filter(LangGraphCheckpointBlob.thread_id == tid)
+                    .distinct()
+                    .all()
+                )
+                write_rows = (
+                    session.query(
+                        LangGraphCheckpointWrite.checkpoint_ns,
+                        LangGraphCheckpointWrite.checkpoint_id,
+                    )
+                    .filter(LangGraphCheckpointWrite.thread_id == tid)
+                    .distinct()
+                    .all()
+                )
+                for ns_val, ckpt_id in ckpt_rows:
+                    ns = str(ns_val or "")
+                    namespaces.add(ns)
+                    if ckpt_id:
+                        item_keys.add(self._redis_item_key(tid, ns, str(ckpt_id)))
+                for (ns_val,) in blob_ns_rows:
+                    namespaces.add(str(ns_val or ""))
+                for ns_val, ckpt_id in write_rows:
+                    ns = str(ns_val or "")
+                    namespaces.add(ns)
+                    if ckpt_id:
+                        item_keys.add(self._redis_item_key(tid, ns, str(ckpt_id)))
+
                 with self._lock:
-                    for (ns_val,) in ns_rows:
-                        self._mark_scope_dirty_locked(tid, str(ns_val or ""))
+                    for ns in namespaces:
+                        self._mark_scope_dirty_locked(tid, ns)
+                    expected_gens = {ns: self._scope_gen.get((tid, ns), 0) for ns in namespaces}
+
                 session.query(LangGraphCheckpointWrite).filter(
                     LangGraphCheckpointWrite.thread_id == tid
                 ).delete(synchronize_session=False)
@@ -574,9 +628,13 @@ class SQLAlchemyCheckpointSaver(BaseCheckpointSaver[str]):
                     LangGraphCheckpoint.thread_id == tid
                 ).delete(synchronize_session=False)
                 session.commit()
+                return namespaces, item_keys, expected_gens
             except Exception:
                 session.rollback()
                 raise
+
+    def delete_thread(self, thread_id: str) -> None:
+        self._delete_thread_and_collect(thread_id)
 
     def _serialize_tuple_for_redis(self, tup: CheckpointTuple) -> str:
         ckpt = dict(tup.checkpoint)
@@ -728,17 +786,88 @@ class SQLAlchemyCheckpointSaver(BaseCheckpointSaver[str]):
                 mark_redis_unavailable(str(exc))
             logger.debug("[Checkpointer] Redis L1 invalidation skipped: %s", exc)
 
-    async def _delete_redis_thread(self, thread_id: str, *, expected_gen: Optional[int] = None) -> None:
+    async def _delete_redis_thread(
+        self,
+        thread_id: str,
+        *,
+        expected_gen: Optional[int] = None,
+        expected_gens: Optional[Dict[str, int]] = None,
+        known_namespaces: Optional[Set[str]] = None,
+        known_item_keys: Optional[Set[str]] = None,
+    ) -> None:
+        tid = str(thread_id)
+        namespaces: Set[str] = set(known_namespaces) if known_namespaces else set()
+        namespaces.add("")
+        if expected_gens:
+            namespaces.update(expected_gens.keys())
+
         if not self._is_redis_l1_enabled():
             return
         try:
             r = await self._get_redis()
             if r is None:
                 return
-            await r.delete(self._redis_latest_key(thread_id, ""))
+            prefix = f"lg:ckpt:v1:{tid}:"
+            pattern = f"lg:ckpt:v1:{_escape_redis_glob(tid)}:*"
+            keys_to_delete: List[str] = []
+            seen_keys: Set[str] = set()
+
+            def _add_key(k: Any) -> None:
+                if isinstance(k, (bytes, bytearray)):
+                    try:
+                        k_str = k.decode("utf-8")
+                    except UnicodeDecodeError:
+                        return
+                else:
+                    k_str = str(k)
+                if k_str.startswith(prefix) and k_str not in seen_keys:
+                    seen_keys.add(k_str)
+                    keys_to_delete.append(k_str)
+
+            for ns in namespaces:
+                _add_key(self._redis_latest_key(tid, ns))
+            for item_key in known_item_keys or ():
+                _add_key(item_key)
+
+            if hasattr(r, "scan_iter") and callable(r.scan_iter):
+                async for k in r.scan_iter(match=pattern, count=200):
+                    _add_key(k)
+            elif hasattr(r, "scan") and callable(r.scan):
+                cursor: Any = 0
+                seen_cursors: Set[str] = set()
+                while True:
+                    scan_res = await r.scan(cursor=cursor, match=pattern, count=200)
+                    if not isinstance(scan_res, (tuple, list)) or len(scan_res) < 2:
+                        break
+                    next_cursor, batch = scan_res[0], scan_res[1]
+                    for k in batch or ():
+                        _add_key(k)
+                    if isinstance(next_cursor, (bytes, bytearray)):
+                        cursor_str = next_cursor.decode("utf-8", errors="ignore")
+                    else:
+                        cursor_str = str(next_cursor)
+                    if cursor_str in ("0", "") or cursor_str in seen_cursors:
+                        break
+                    seen_cursors.add(cursor_str)
+                    cursor = next_cursor
+
+            batch_size = 200
+            for i in range(0, len(keys_to_delete), batch_size):
+                chunk = keys_to_delete[i : i + batch_size]
+                if chunk:
+                    await r.delete(*chunk)
+
             with self._lock:
-                if expected_gen is None or self._scope_gen.get((thread_id, ""), 0) == expected_gen:
-                    self._dirty_cache_scopes.discard((thread_id, ""))
+                for ns in namespaces:
+                    scope = (tid, ns)
+                    if expected_gens is not None and ns in expected_gens:
+                        if self._scope_gen.get(scope, 0) == expected_gens[ns]:
+                            self._dirty_cache_scopes.discard(scope)
+                    elif expected_gen is not None and ns == "":
+                        if self._scope_gen.get(scope, 0) == expected_gen:
+                            self._dirty_cache_scopes.discard(scope)
+                    elif expected_gens is None and expected_gen is None:
+                        self._dirty_cache_scopes.discard(scope)
         except Exception as exc:
             if self._using_shared_redis():
                 from backend.core.redis import mark_redis_unavailable
@@ -879,13 +1008,30 @@ class SQLAlchemyCheckpointSaver(BaseCheckpointSaver[str]):
 
     async def adelete_thread(self, thread_id: str) -> None:
         tid = str(thread_id)
-        await asyncio.to_thread(self.delete_thread, tid)
-        with self._lock:
-            expected_gen = self._scope_gen.get((tid, ""), 0)
+        namespaces, item_keys, expected_gens = await asyncio.to_thread(
+            self._delete_thread_and_collect,
+            tid,
+        )
+        if not self._is_redis_l1_enabled():
+            return
+        if self._using_shared_redis():
+            from backend.core.redis import is_redis_circuit_open
+
+            if is_redis_circuit_open():
+                return
+        coro = self._delete_redis_thread(
+            tid,
+            expected_gens=expected_gens,
+            known_namespaces=namespaces,
+            known_item_keys=item_keys,
+        )
         if self._async_redis_writes:
-            self._schedule_redis_task(self._delete_redis_thread(tid, expected_gen=expected_gen))
+            try:
+                await asyncio.wait_for(coro, timeout=1.0)
+            except asyncio.TimeoutError:
+                logger.debug("[Checkpointer] Redis L1 thread delete timed out for %s; scope remains dirty", tid)
         else:
-            await self._delete_redis_thread(tid, expected_gen=expected_gen)
+            await coro
 
 
 def get_checkpointer() -> BaseCheckpointSaver[Any]:

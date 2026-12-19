@@ -25,7 +25,7 @@
     <!-- Message Body -->
     <div
       class="flex flex-col gap-1.5 max-w-[88%] sm:max-w-2xl min-w-0"
-      :class="isUser ? 'items-end' : 'items-start'"
+      :class="[isUser ? 'items-end' : 'items-start', isEditing ? 'w-full' : '']"
     >
       <div class="flex items-center gap-2 text-[11px] text-text-muted px-0.5 select-none">
         <span class="font-medium text-text-secondary">
@@ -53,16 +53,81 @@
         class="rounded-xl text-xs sm:text-sm leading-relaxed break-words"
         :class="[
           isUser
-            ? (preferencesStore.chatDensity === 'compact'
-                ? 'bg-action-primary text-action-primary-fg rounded-tr-sm px-3 py-2'
-                : 'bg-action-primary text-action-primary-fg rounded-tr-sm px-4 py-2.5')
+            ? isEditing
+              ? 'w-full bg-bg-surface border border-border-strong text-text-main rounded-tr-sm p-3'
+              : (preferencesStore.chatDensity === 'compact'
+                  ? 'bg-action-primary text-action-primary-fg rounded-tr-sm px-3 py-2'
+                  : 'bg-action-primary text-action-primary-fg rounded-tr-sm px-4 py-2.5')
             : (preferencesStore.chatDensity === 'compact'
                 ? 'bg-bg-surface border border-border-subtle text-text-main rounded-tl-sm p-3'
                 : 'bg-bg-surface border border-border-subtle text-text-main rounded-tl-sm p-4')
         ]"
       >
-        <div v-if="isUser" class="whitespace-pre-wrap font-sans">
+        <div v-if="isUser && !isEditing" class="whitespace-pre-wrap font-sans">
           {{ message.content }}
+        </div>
+
+        <div v-else-if="isUser && isEditing" class="space-y-2.5 font-sans">
+          <div class="flex items-center justify-between gap-2 text-[11px] text-text-secondary select-none">
+            <span class="font-medium text-text-main">编辑问题</span>
+            <div class="flex items-center gap-2">
+              <span class="tabular-nums text-text-muted">{{ draftEditText.length }}/4000</span>
+              <button
+                type="button"
+                @click="cancelEditing"
+                :disabled="isSubmittingEdit || isRewinding"
+                class="p-0.5 rounded hover:bg-bg-hover text-text-muted hover:text-text-main cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                title="取消"
+                aria-label="取消"
+              >
+                <X class="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+
+          <textarea
+            ref="editTextareaRef"
+            v-model="draftEditText"
+            rows="2"
+            maxlength="4000"
+            :disabled="isSubmittingEdit || isRewinding"
+            aria-label="编辑问题"
+            placeholder="请输入提问内容"
+            @input="handleEditInput"
+            @keydown="handleEditKeydown"
+            @compositionstart="isComposing = true"
+            @compositionend="isComposing = false"
+            class="w-full rounded-md bg-bg-input border border-border-subtle focus:border-border-focus px-2.5 py-2 text-xs sm:text-sm text-text-main placeholder:text-text-muted resize-none leading-relaxed focus:outline-none disabled:opacity-60"
+          ></textarea>
+
+          <p v-if="editError" class="text-[11px] text-status-danger" role="alert">
+            {{ editError }}
+          </p>
+
+          <div class="flex items-center justify-between flex-wrap gap-2">
+            <span class="text-[11px] text-text-muted select-none">
+              Ctrl/Cmd + Enter 发送 · Esc 取消
+            </span>
+            <div class="flex items-center gap-1.5 ml-auto">
+              <button
+                type="button"
+                @click="cancelEditing"
+                :disabled="isSubmittingEdit || isRewinding"
+                class="btn-pressable px-2.5 py-1 min-h-[28px] rounded-md text-[11px] bg-bg-card border border-border-subtle text-text-secondary hover:text-text-main hover:bg-bg-hover cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                @click="submitEdit"
+                :disabled="isSubmittingEdit || isRewinding || isStreaming || !draftEditText.trim()"
+                class="btn-pressable px-3 py-1 min-h-[28px] rounded-md text-[11px] font-medium bg-action-primary text-action-primary-fg hover:bg-action-primary-hover inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                <Loader2 v-if="isSubmittingEdit || isRewinding" class="w-3 h-3 animate-spin" />
+                <span>{{ isSubmittingEdit || isRewinding ? '重新发送中...' : '保存并重新发送' }}</span>
+              </button>
+            </div>
+          </div>
         </div>
 
         <div v-else class="space-y-3 font-sans">
@@ -103,6 +168,24 @@
             />
           </div>
         </div>
+      </div>
+
+      <!-- User Message Micro Action Bar -->
+      <div
+        v-if="isUser && !isEditing"
+        class="transition-opacity duration-150 flex items-center gap-1 px-0.5 text-[11px] text-text-muted select-none opacity-90 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100"
+      >
+        <button
+          type="button"
+          @click="startEditing"
+          :disabled="!canEditUserMessage"
+          :title="editButtonTitle"
+          :aria-label="editButtonTitle"
+          class="btn-pressable px-2 py-1 min-h-[28px] rounded-md hover:bg-bg-hover hover:text-text-main inline-flex items-center gap-1 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-text-muted"
+        >
+          <Pencil class="w-3.5 h-3.5" />
+          <span class="text-[11px]">编辑</span>
+        </button>
       </div>
 
       <!-- Micro Action Bar -->
@@ -235,6 +318,9 @@ import {
   Check,
   ThumbsUp,
   ThumbsDown,
+  Pencil,
+  Loader2,
+  X,
 } from 'lucide-vue-next';
 import ThoughtBadge from './ThoughtBadge.vue';
 import ApprovalCard from '../ApprovalCard.vue';
@@ -247,21 +333,53 @@ const props = defineProps({
     type: Object,
     required: true,
   },
+  isStreaming: {
+    type: Boolean,
+    default: false,
+  },
+  isRewinding: {
+    type: Boolean,
+    default: false,
+  },
 });
 
-const emit = defineEmits(['approvalAction', 'ticketConfirmAction', 'feedback']);
+const emit = defineEmits(['approvalAction', 'ticketConfirmAction', 'feedback', 'editResend']);
 
 const preferencesStore = usePreferencesStore();
 const copied = ref(false);
 const showCorrectionBox = ref(false);
 const correctionText = ref('');
 const correctionInputRef = ref(null);
+const isEditing = ref(false);
+const draftEditText = ref('');
+const editError = ref('');
+const isSubmittingEdit = ref(false);
+const isComposing = ref(false);
+const editTextareaRef = ref(null);
+
+const PERSISTED_MSG_ID_RE = /^(?:db_msg_)?[1-9]\d*$/;
 
 const hasFeedback = computed(
   () => props.message.feedbackScore === 1 || props.message.feedbackScore === -1
 );
 
 const isUser = computed(() => props.message.role === 'user');
+
+const hasPersistedUserId = computed(() => {
+  const candidate = String(props.message.dbMessageId || props.message.id || '').trim();
+  return PERSISTED_MSG_ID_RE.test(candidate);
+});
+
+const canEditUserMessage = computed(
+  () => isUser.value && hasPersistedUserId.value && !props.isStreaming && !props.isRewinding
+);
+
+const editButtonTitle = computed(() => {
+  if (props.isRewinding) return '重新发送中...';
+  if (props.isStreaming) return '请先暂停当前回复';
+  if (!hasPersistedUserId.value) return '消息正在保存，请稍候';
+  return '编辑问题';
+});
 
 const isActivelyTyping = computed(
   () =>
@@ -449,4 +567,83 @@ watch(
     }
   }
 );
+
+const resizeEditTextarea = () => {
+  const el = editTextareaRef.value;
+  if (!el) return;
+  el.style.height = 'auto';
+  el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
+};
+
+const handleEditInput = () => {
+  resizeEditTextarea();
+  if (editError.value === '请输入提问内容' && draftEditText.value.trim()) {
+    editError.value = '';
+  }
+};
+
+const startEditing = async () => {
+  if (!canEditUserMessage.value || isSubmittingEdit.value) return;
+  draftEditText.value = String(props.message.content || '');
+  editError.value = '';
+  isEditing.value = true;
+  await nextTick();
+  resizeEditTextarea();
+  editTextareaRef.value?.focus();
+  const len = editTextareaRef.value?.value?.length ?? 0;
+  editTextareaRef.value?.setSelectionRange?.(len, len);
+};
+
+const cancelEditing = () => {
+  if (isSubmittingEdit.value || props.isRewinding) return;
+  isEditing.value = false;
+  draftEditText.value = '';
+  editError.value = '';
+};
+
+const handleEditKeydown = (e) => {
+  if (e.isComposing || isComposing.value) return;
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    cancelEditing();
+    return;
+  }
+  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+    e.preventDefault();
+    submitEdit();
+  }
+};
+
+const submitEdit = () => {
+  if (isSubmittingEdit.value || props.isRewinding) return;
+  if (props.isStreaming) {
+    editError.value = '请先暂停当前回复';
+    return;
+  }
+  if (!hasPersistedUserId.value) {
+    editError.value = '消息正在保存，请稍候';
+    return;
+  }
+  const trimmed = draftEditText.value.trim();
+  if (!trimmed) {
+    editError.value = '请输入提问内容';
+    return;
+  }
+  editError.value = '';
+  isSubmittingEdit.value = true;
+  let settled = false;
+  const done = (result = {}) => {
+    if (settled) return;
+    settled = true;
+    isSubmittingEdit.value = false;
+    if (result && result.ok) {
+      isEditing.value = false;
+      draftEditText.value = '';
+      editError.value = '';
+    } else {
+      editError.value = (result && result.error) || '暂时无法重新发送该消息，请稍后重试。';
+    }
+  };
+  emit('editResend', props.message, trimmed, done);
+};
 </script>

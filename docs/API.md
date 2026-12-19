@@ -190,7 +190,7 @@
 
 #### 2.2.3 获取会话详情消息历史
 - **接口路径**：`GET /chat/sessions/{session_id}/messages`
-- **功能描述**：获取当前会话历史消息（含 `thought`、`duration_seconds`、`thought_steps`、`sources`），跨用户访问返回 `403`。
+- **功能描述**：按 `(ChatMessage.created_at.asc(), ChatMessage.id.asc())` 复合排序获取当前会话历史消息（含 `thought`、`duration_seconds`、`thought_steps`、`sources`），防止同秒写入乱序；跨用户访问返回 `403`。
 
 #### 2.2.4 重命名与删除会话
 - **接口路径**：`PUT /chat/sessions/{session_id}/title`、`DELETE /chat/sessions/{session_id}`
@@ -222,6 +222,46 @@
   ```
   - 仅当请求携带非空 `request_id` 时响应体附加 `request_id` 字段，原有字段 `status`、`thread_id`、`task_cancelled`、`checkpointer_snapshot_saved`、`message` 保持向后兼容。
 
+#### 2.2.6 回滚会话至指定用户消息并清理检查点 (`Issue-0095`)
+- **接口路径**：`POST /chat/sessions/{session_id}/rewind`（完整路径：`POST /api/v1/chat/sessions/{session_id}/rewind`，OpenAPI 全量接口数随本次同步更新为 `47` paths）
+- **鉴权与归属/IDOR 保护**：携带 Bearer Token 时强制校验 `ChatSession.user_id == current_user.username`（越权返回 HTTP `403`）；当请求显式传入 `thread_id != session_id` 时，额外校对目标线程对应的 `ChatSession` 归属及检查点 `user_id`/`session_id`，阻断跨用户或跨会话 IDOR 回滚（返回 HTTP `403`）。无头测试（未携带 Token）保持向后兼容。
+- **功能描述**：按四阶段并发隔离流程（Phase 1 同步 DB 校验 -> Phase 2 异步检查点归属校验与任务中止 -> Phase 3 同步 DB 截断与提交 -> Phase 4 异步清理检查点，任何 DB 事务/锁均不跨越 `await` 边界）安全回滚会话至指定用户消息以便编辑重发：
+  1. 校验会话存在（未软删除）及目标消息归属当前会话且 `role == "user"`；支持正整数或 `"db_msg_<id>"` 解析，拒绝布尔值 `true`/`false`、`<= 0`、前导零或前端临时 ID（如 `msg_u_*`）。
+  2. 先通过 `task_manager.aabort_task(..., timeout=0.5)` 中止活跃流式任务，防止旧协程继续写库污染状态。
+  3. 在数据库事务中按 `ChatMessage.id >= target_msg.id` 截断目标消息及其后续全部对话记录；**严格保留**已落库的工单（`Ticket`）、审批（`Approval`）、采购（`Purchase`）与反馈（`FeedbackRecord`）等审计表记录，不做级联删除。若截断覆盖首条用户消息或剩余消息为空，同步使用 `new_content.strip()[:30]`（空串回退 `"新对话"`）刷新会话标题。
+  4. 调用 `await checkpointer.adelete_thread(thread_id)` 清理持久化表（`lg_checkpoints`、`lg_checkpoint_blobs`、`lg_checkpoint_writes`）及全部命名空间下的 Redis 键（glob 转义 + 前缀校验 + DB 键兜底），并全命名空间递增 `_scope_gen`，确保重发轮次按剩余 DB 历史无污染冷启。
+- **请求 Body (`ChatRewindRequest` JSON)**:
+  ```json
+  {
+    "message_id": "db_msg_42",
+    "thread_id": "sess_a1b2c3d4",
+    "new_content": "修改后的问题文本"
+  }
+  ```
+  - `message_id`（`int | str`，必填）：目标用户消息 ID，匹配 `^(?:db_msg_)?[1-9][0-9]*$`（布尔值及非法格式返回 HTTP `400`）。
+  - `thread_id`（`str | null`，可选，`max_length=128`）：默认等于 `session_id`。
+  - `new_content`（`str | null`，可选，`max_length=4000`）：仅当首条用户消息被截断时用于刷新会话标题。
+- **响应 Data (`ChatRewindResponse`, HTTP `200`)**:
+  ```json
+  {
+    "status": "SUCCESS",
+    "session_id": "sess_a1b2c3d4",
+    "thread_id": "sess_a1b2c3d4",
+    "rewound_from_message_id": "db_msg_42",
+    "deleted_count": 3,
+    "remaining_count": 2,
+    "title": "修改后的问题文本",
+    "task_cancelled": false,
+    "checkpoint_cleared": true
+  }
+  ```
+- **状态码契约**：
+  - `200`：回滚成功。
+  - `400`：非法 `message_id` 格式（如 `msg_u_1`、`0`、`-1`、布尔值），或目标消息 `role` 非 `"user"`。
+  - `403`：跨用户会话访问，或 `thread_id != session_id` 触发 IDOR 归属校验拦截。
+  - `404`：会话不存在/已软删除，或目标消息不存在/不属于该会话。
+  - `422`：请求体 JSON Schema 类型或长度校验失败。
+
 ---
 
 ### 2.3 实时流式通信 (WebSocket)
@@ -240,6 +280,7 @@
   "thread_id": "sess_a1b2c3d4",
   "session_id": "sess_a1b2c3d4",
   "request_id": "req_1765971200000_a1b2c3",
+  "edit_from_message_id": "db_msg_42",
   "metadata": {
     "data_source": "ERP 采购与供应链",
     "data_source_id": "erp_sap",
@@ -247,6 +288,10 @@
   }
 }
 ```
+> **可选 WS 编辑回滚字段 `edit_from_message_id` (`Issue-0095`)**：
+> - 非恢复（non-resume）客户端消息可携带可选字段 `"edit_from_message_id": "db_msg_<id>"`（或整型 ID）请求原地编辑重发。
+> - 服务端严格在 `validate_input(user_message)` 输入安全护栏校验**之后**才执行共享 `rewind_chat_session(..., skip_request_id=request_id)` 回滚逻辑（不合法/越权提示词绝不截断历史）；失败时下发 `{"type": "error", "status": 400|403|404, ...}` 并立即返回；成功后清理 `_mock_pending_interrupts` 并按剩余 DB 历史与新问题冷启流式生成。
+> - 前端标准路径优先调用 `POST /api/v1/chat/sessions/{session_id}/rewind`（失败时保留原对话与编辑器内容），成功后发送不含 `edit_from_message_id` 的干净 WS 对话帧以避免双重回滚。
 > **Per-Turn `request_id` 透传与原生 WebSocket 中止帧 (`Issue-0092`)**：
 > - **请求追踪标识 `request_id`**：客户端发起对话轮次时可携带 `request_id`（格式如 `req_<timestamp>_<rand>`）；若旧版客户端省略，服务端自动生成 `f"req_{trace_id[:12]}"` 并写入 `metadata["request_id"]`，随后在 `process_ws_chat_stream` 发出的全部下游帧（`start`、`ticket_draft_expired`、`node_start`、`thought_step`、`sources`、`thought`、`token`、`tool_log`、`interrupt`、`ticket_draft_confirm`、`complete`、`cancelled`、`error` 与 `ticket_created`）中原样回传 `"request_id"`，供客户端过滤已中止或过期请求的历史迟到帧。
 > - **原生客户端中止控制帧 (`abort` / `cancel`)**：在心跳 `ping` 之后、空消息过滤之前优先处理，支持客户端零 HTTP 等待即时中止：
@@ -263,7 +308,18 @@
 > - `metadata.data_source_id`：支持 `kb_all`（全量企业规章制度库 -> `retrieve`）、`db_mysql`（MySQL 业务台账 -> `tool`）、`erp_sap`（ERP 采购与供应链 -> 按制度咨询/审批/库存动态分流），向后兼容仅传 `metadata.data_source` 名称。
 > - `metadata.slash_command`：支持 `/kb`（制度检索）、`/audit`（无提交意图时为角色感知只读待审查询，仅 `manager`/`admin` 可阅全局队列，普通员工与未认证调用严格 fail-closed 拦截；含采购提交意图时路由至 `approval`）、`/help`（功能与快捷指令指引）、`/ticket`（快速建单）。
 > - **内部路由、改写、语义抽槽与上下文摘要事件隔离及流式标签/脱敏净化 (`Issue-0060` ~ `Issue-0062`, `Issue-0074`, `Issue-0081`, `Issue-0083`, `Issue-0089`)**：LangGraph 混合认知路由器 (`router`)、多轮上下文 Query 改写器 (`retrieve`)、双层语义槽位提取器 (`tool` / `approval` / `ticket_confirm`)、ReAct 规划器 (`agent`) 与超窗历史异步摘要器 (`context_window.asummarize_overflow_frames`) 的轻量非思考 LLM 调用均已与客户端事件流完全隔离（`callbacks=[]` + `langgraph_node in ("router", "retrieve", "tool", "approval")` / `langgraph_node in ("agent", "ticket_confirm")` / `"internal_router"` / `"internal_rewriter"` / `"internal_slot_extractor"` / `"internal_ticket_draft"` / `"internal_hyde"` / `"internal_agent"` / `"internal_summarizer"` 过滤），绝不向用户流推送内部 JSON，亦不污染 TTFT 首字延迟指标。流式输出侧经 `StreamingAnswerTagFilter` 串联按需前瞻模式 `StreamingSanitizer(window_size=32)` 实时剥离跨 chunk 的 `[RAG/Tool/Chat Answer]:`、`2. [RAG Answer]:`、`[人机协同审批结果]`、`【依据制度】` 行并完成 6 类 PII/密钥跨边界脱敏（未命中敏感前缀时 0 字符滞留即时透传，并在 `on_chain_end("generate")` 即刻 `flush()` 剩余缓冲）。前端不再注入演示用硬编码 `purchase_args`；缺失必填业务参数时后端执行零落库、零 `interrupt()` 自然语言澄清追问，并在下一轮消息中跨轮合并补齐槽位及动态重判 5,000 元审批门槛。
-> - **早握手、持久化 Thread 续聊与 WS HITL Resume (`Issue-0073` / `Issue-0083` / `Issue-0089`)**：服务端在输入校验与会话归属校验通过后立即下发 `{"type": "start", ...}` 事件；普通对话帧通过快速 `_has_existing_thread_checkpoint(thread_id)`（仅在存在历史记录时查询 `lg_checkpoints` 索引前缀）探测续聊状态，消除进入 `astream_events` 前重复的 `_get_graph_state()` 调用，若同一 `thread_id` 已有历史检查点仅注入增量消息 `[HumanMessage(content=user_message)]`。若处于大额采购审批挂起态 (`approval`) 或工单草稿确认挂起态 (`ticket_confirm`)，客户端可发送恢复帧：
+> - **早握手、持久化 Thread 续聊、实时消息 ID 回传与 WS HITL Resume (`Issue-0073` / `Issue-0083` / `Issue-0089` / `Issue-0095`)**：服务端在输入校验与会话归属校验通过后立即下发 `{"type": "start", ...}` 事件；自 `Issue-0095` 起，非恢复轮次只要用户消息完成数据库落库，服务端即在 `start` 帧内附加 `"user_message_id": "db_msg_<id>"` 供前端即时绑定真实数据库 ID（支持发完即暂停后原地编辑重发）：
+>   ```json
+>   {
+>     "type": "start",
+>     "thread_id": "sess_a1b2c3d4",
+>     "session_id": "sess_a1b2c3d4",
+>     "request_id": "req_1765971200000_a1b2c3",
+>     "status": "PROCESSING",
+>     "user_message_id": "db_msg_42"
+>   }
+>   ```
+>   普通对话帧通过快速 `_has_existing_thread_checkpoint(thread_id)`（仅在存在历史记录时查询 `lg_checkpoints` 索引前缀）探测续聊状态，消除进入 `astream_events` 前重复的 `_get_graph_state()` 调用，若同一 `thread_id` 已有历史检查点仅注入增量消息 `[HumanMessage(content=user_message)]`。若处于大额采购审批挂起态 (`approval`) 或工单草稿确认挂起态 (`ticket_confirm`)，客户端可发送恢复帧：
 >   ```json
 >   {
 >     "type": "resume",

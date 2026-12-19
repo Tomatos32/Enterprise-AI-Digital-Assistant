@@ -427,3 +427,216 @@ async def test_checkpointer_circuit_breaker_bypass_and_async_redis_offload(
         reset_redis_circuit_breaker()
         await aclose_checkpointer_tasks(timeout_sec=0.5)
         eng.dispose()
+
+
+@pytest.mark.asyncio
+async def test_adelete_thread_multi_ns_scan_glob_escape_and_offline_degradation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies multi-ns Redis cleanup (scan_iter, scan, DB-key fallback), glob escape, _scope_gen bump & offline safety."""
+    import asyncio
+    import fnmatch
+
+    from langchain_core.runnables import RunnableConfig
+    from langgraph.checkpoint.base import Checkpoint, CheckpointTuple
+
+    from backend.core.redis import reset_redis_circuit_breaker
+    from backend.graph.checkpointer import _escape_redis_glob, aclose_checkpointer_tasks
+
+    def _redis_glob_match(key: str, pattern: str) -> bool:
+        # Translate Redis backslash-escaped glob syntax into a literal-aware regex
+        import re
+
+        regex_parts: List[str] = ["^"]
+        idx = 0
+        while idx < len(pattern):
+            ch = pattern[idx]
+            if ch == "\\" and idx + 1 < len(pattern):
+                regex_parts.append(re.escape(pattern[idx + 1]))
+                idx += 2
+            elif ch == "*":
+                regex_parts.append(".*")
+                idx += 1
+            elif ch == "?":
+                regex_parts.append(".")
+                idx += 1
+            else:
+                regex_parts.append(re.escape(ch))
+                idx += 1
+        regex_parts.append(r"\Z")
+        return re.match("".join(regex_parts), key) is not None
+
+    assert _escape_redis_glob("thread*?[a]\\b") == r"thread\*\?\[a\]\\b"
+    assert not fnmatch.fnmatchcase("lg:ckpt:v1:thread_other:_root:latest", "lg:ckpt:v1:thread_x:*")
+
+    db_file = tmp_path / "multi_ns_delete.db"
+    eng = create_engine(f"sqlite:///{db_file.as_posix()}", connect_args={"check_same_thread": False})
+    LocalSess = sessionmaker(autocommit=False, autoflush=False, bind=eng)
+    Base.metadata.create_all(bind=eng)
+    monkeypatch.setattr(db_session_module, "SessionLocal", LocalSess)
+
+    try:
+        # 1. scan_iter multi-namespace + glob metacharacter isolation + all 3 DB tables cleared
+        class _ScanIterRedis(_InMemoryAsyncRedis):
+            async def scan_iter(self, match: str = "*", count: int = 200):
+                for k in list(self.store.keys()):
+                    if _redis_glob_match(k, match):
+                        yield k
+
+        redis_iter = _ScanIterRedis()
+        saver_iter = SQLAlchemyCheckpointSaver(
+            redis_cache_enabled=True,
+            redis_client_override=redis_iter,
+            async_redis_writes=True,
+        )
+        tid = "thread*"
+        other_tid = "thread_other"
+        for ns, cid in (("", "ckpt_root"), ("sub:1", "ckpt_s1"), ("sub:2", "ckpt_s2")):
+            cfg: RunnableConfig = {"configurable": {"thread_id": tid, "checkpoint_ns": ns}}
+            ver = saver_iter.get_next_version(None, None)
+            ckpt: Checkpoint = {
+                "v": 1,
+                "id": cid,
+                "ts": "2026-12-19T00:00:01Z",
+                "channel_values": {"intent": f"ns_{ns}"},
+                "channel_versions": {"intent": ver},
+                "versions_seen": {},
+                "updated_channels": None,
+            }
+            saved_cfg = await saver_iter.aput(cfg, ckpt, {"source": "loop", "step": 1}, {"intent": ver})
+            saver_iter.put_writes(saved_cfg, [("intent", f"w_{ns}")], task_id="task_1")
+            redis_iter.store[saver_iter._redis_latest_key(tid, ns)] = cid
+            redis_iter.store[saver_iter._redis_item_key(tid, ns, cid)] = '{"cached": true}'
+
+        # Seed unrelated neighbor thread that a raw unescaped glob "thread*:*" would wipe
+        neighbor_latest = saver_iter._redis_latest_key(other_tid, "")
+        neighbor_item = saver_iter._redis_item_key(other_tid, "", "ckpt_keep")
+        redis_iter.store[neighbor_latest] = "ckpt_keep"
+        redis_iter.store[neighbor_item] = '{"keep": true}'
+        # Also seed a Redis-only stale namespace key
+        redis_iter.store[saver_iter._redis_latest_key(tid, "sub:stale")] = "ckpt_old"
+
+        gens_before = {ns: saver_iter._scope_gen.get((tid, ns), 0) for ns in ("", "sub:1", "sub:2")}
+        await saver_iter.adelete_thread(tid)
+
+        assert all(not k.startswith(f"lg:ckpt:v1:{tid}:") for k in redis_iter.store.keys())
+        assert redis_iter.store[neighbor_latest] == "ckpt_keep"
+        assert redis_iter.store[neighbor_item] == '{"keep": true}'
+        for ns in ("", "sub:1", "sub:2"):
+            assert saver_iter._scope_gen.get((tid, ns), 0) > gens_before[ns]
+
+        # Ensure stale background cache write with old generation is ignored
+        ver_dummy = saver_iter.get_next_version(None, None)
+        cfg_s1: RunnableConfig = {"configurable": {"thread_id": tid, "checkpoint_ns": "sub:1"}}
+
+        stale_tup = CheckpointTuple(
+            config=cfg_s1,
+            checkpoint={
+                "v": 1,
+                "id": "ckpt_s1",
+                "ts": "2026-12-19T00:00:01Z",
+                "channel_values": {},
+                "channel_versions": {"intent": ver_dummy},
+                "versions_seen": {},
+                "updated_channels": None,
+            },
+            metadata={"source": "loop", "step": 1},
+            pending_writes=[],
+        )
+        await saver_iter._cache_tuple_in_redis(tid, "sub:1", stale_tup, expected_gen=gens_before["sub:1"])
+        assert saver_iter._redis_latest_key(tid, "sub:1") not in redis_iter.store
+
+        with LocalSess() as db:
+            assert db.query(LangGraphCheckpoint).filter(LangGraphCheckpoint.thread_id == tid).count() == 0
+            assert db.query(LangGraphCheckpointBlob).filter(LangGraphCheckpointBlob.thread_id == tid).count() == 0
+            assert db.query(LangGraphCheckpointWrite).filter(LangGraphCheckpointWrite.thread_id == tid).count() == 0
+
+        # 2. scan cursor loop fallback (no scan_iter)
+        class _ScanCursorRedis(_InMemoryAsyncRedis):
+            def __init__(self) -> None:
+                super().__init__()
+                self.scan_calls = 0
+
+            async def scan(self, cursor: int = 0, match: str = "*", count: int = 200):
+                self.scan_calls += 1
+                matched = sorted(k for k in self.store.keys() if _redis_glob_match(k, match))
+                if cursor == 0 and len(matched) > 1:
+                    return (1, matched[:1])
+                return (0, matched[1:] if cursor == 1 else matched)
+
+        redis_scan = _ScanCursorRedis()
+        saver_scan = SQLAlchemyCheckpointSaver(
+            redis_cache_enabled=True,
+            redis_client_override=redis_scan,
+            async_redis_writes=False,
+        )
+        scan_tid = "thread_scan_cursor"
+        redis_scan.store[saver_scan._redis_latest_key(scan_tid, "")] = "c1"
+        redis_scan.store[saver_scan._redis_latest_key(scan_tid, "sub:a")] = "c2"
+        redis_scan.store[saver_scan._redis_item_key(scan_tid, "sub:a", "c2")] = "{}"
+        await saver_scan.adelete_thread(scan_tid)
+        assert redis_scan.scan_calls >= 2
+        assert not any(k.startswith(f"lg:ckpt:v1:{scan_tid}:") for k in redis_scan.store.keys())
+
+        # 3. Minimal Redis fake (no scan / no scan_iter) uses DB-collected (ns, ckpt_id) keys
+        redis_minimal = _InMemoryAsyncRedis()
+        saver_minimal = SQLAlchemyCheckpointSaver(
+            redis_cache_enabled=True,
+            redis_client_override=redis_minimal,
+            async_redis_writes=False,
+        )
+        min_tid = "thread_minimal_db_keys"
+        for ns, cid in (("", "mc_root"), ("sub:db", "mc_sub")):
+            ver = saver_minimal.get_next_version(None, None)
+            await saver_minimal.aput(
+                {"configurable": {"thread_id": min_tid, "checkpoint_ns": ns}},
+                {
+                    "v": 1,
+                    "id": cid,
+                    "ts": "2026-12-19T00:00:02Z",
+                    "channel_values": {"intent": "chat"},
+                    "channel_versions": {"intent": ver},
+                    "versions_seen": {},
+                    "updated_channels": None,
+                },
+                {"source": "loop", "step": 1},
+                {"intent": ver},
+            )
+            redis_minimal.store[saver_minimal._redis_latest_key(min_tid, ns)] = cid
+            redis_minimal.store[saver_minimal._redis_item_key(min_tid, ns, cid)] = '{"ok": true}'
+
+        await saver_minimal.adelete_thread(min_tid)
+        assert not any(k.startswith(f"lg:ckpt:v1:{min_tid}:") for k in redis_minimal.store.keys())
+
+        # 4. Offline Redis degradation never raises and keeps scopes dirty
+        offline_redis = _InMemoryAsyncRedis(fail_mode=True)
+        saver_offline = SQLAlchemyCheckpointSaver(
+            redis_cache_enabled=True,
+            redis_client_override=offline_redis,
+            async_redis_writes=False,
+        )
+        off_tid = "thread_offline_del"
+        ver_off = saver_offline.get_next_version(None, None)
+        saver_offline.put(
+            {"configurable": {"thread_id": off_tid, "checkpoint_ns": "sub:off"}},
+            {
+                "v": 1,
+                "id": "off_1",
+                "ts": "2026-12-19T00:00:03Z",
+                "channel_values": {"intent": "chat"},
+                "channel_versions": {"intent": ver_off},
+                "versions_seen": {},
+                "updated_channels": None,
+            },
+            {"source": "loop", "step": 1},
+            {"intent": ver_off},
+        )
+        await saver_offline.adelete_thread(off_tid)
+        assert (off_tid, "") in saver_offline._dirty_cache_scopes
+        assert (off_tid, "sub:off") in saver_offline._dirty_cache_scopes
+        await asyncio.sleep(0)
+    finally:
+        reset_redis_circuit_breaker()
+        await aclose_checkpointer_tasks(timeout_sec=0.5)
+        eng.dispose()

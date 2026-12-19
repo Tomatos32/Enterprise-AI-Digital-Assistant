@@ -51,9 +51,12 @@
           v-for="(msg, idx) in messages"
           :key="msg.id"
           :message="msg"
+          :is-streaming="isStreaming"
+          :is-rewinding="isRewinding"
           @approvalAction="submitApprovalAction"
           @ticketConfirmAction="submitTicketConfirmAction"
           @feedback="(targetMsg, payload) => handleMessageFeedback(targetMsg, payload, idx)"
+          @editResend="handleEditResend"
         />
       </div>
     </main>
@@ -114,10 +117,12 @@ const preferencesStore = usePreferencesStore();
 const {
   isConnected,
   isStreaming,
+  isRewinding,
   messages,
   currentThreadId,
   sendMessage,
   abortChat,
+  editAndResendMessage,
   submitApprovalAction,
   submitTicketConfirmAction,
   submitMessageFeedback,
@@ -287,5 +292,25 @@ const handleMessageFeedback = async (targetMsg, payload = {}, msgIndex = -1) => 
     sessionId,
     prompt,
   });
+};
+
+const handleEditResend = async (targetMsg, newContent, done) => {
+  try {
+    const res = await editAndResendMessage({
+      messageId: targetMsg?.dbMessageId || targetMsg?.id,
+      newContent,
+    });
+    if (res?.ok) {
+      isAtBottom.value = true;
+      autoScrollToBottom();
+    }
+    if (typeof done === 'function') {
+      done(res);
+    }
+  } catch {
+    if (typeof done === 'function') {
+      done({ ok: false, error: '暂时无法重新发送该消息，请稍后重试。' });
+    }
+  }
 };
 </script>

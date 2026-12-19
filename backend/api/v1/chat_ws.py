@@ -9,7 +9,7 @@ import re
 import time
 from typing import Any, Dict, List, Optional, Tuple
 import uuid
-from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, HTTPException, Query, WebSocket, WebSocketDisconnect
 from starlette.websockets import WebSocketState
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.memory import MemorySaver
@@ -17,7 +17,7 @@ from langgraph.errors import GraphInterrupt
 from langgraph.types import Command
 
 from backend.core.context_window import strip_internal_answer_tags, strip_tool_receipt_noise
-from backend.core.exceptions import AuthenticationError
+from backend.core.exceptions import AuthenticationError, PermissionDeniedError
 from backend.core.guardrails import StreamingSanitizer, sanitize_text, validate_input
 from backend.core.metrics import record_ttft, set_active_ws_connections
 from backend.core.rbac import UserPayload, resolve_user_from_token
@@ -30,7 +30,7 @@ from backend.core.telemetry import (
     set_trace_context,
     update_turn_trace_message_id,
 )
-from backend.api.v1.chat import cleanup_aborted_thread_checkpoint
+from backend.api.v1.chat import cleanup_aborted_thread_checkpoint, rewind_chat_session
 from backend.api.v1.workflow import dispatch_webhook_async
 from backend.db.session import SessionLocal, session_scope
 from backend.graph.nodes.generate_node import (
@@ -245,17 +245,18 @@ def _extract_direct_write_tickets(
     return found
 
 
-def _ensure_session_and_record_user_message(
+def _ensure_session_and_record_user_message_with_id(
     session_id: str,
     user_id: str,
     user_message: str,
     enforce_owner: bool = False,
-) -> List[BaseMessage]:
+) -> Tuple[List[BaseMessage], Optional[int]]:
     """Ensures ChatSession exists in DB, writes user ChatMessage,
 
-    and loads prior conversation history as LangChain BaseMessage objects.
+    and returns prior conversation history along with the persisted user message ID.
     """
     history_messages: List[BaseMessage] = []
+    user_msg_id: Optional[int] = None
     try:
         with session_scope(SessionLocal) as db:
             session = (
@@ -279,7 +280,7 @@ def _ensure_session_and_record_user_message(
             prior_records = (
                 db.query(ChatMessage)
                 .filter(ChatMessage.session_id == session_id)
-                .order_by(ChatMessage.created_at.desc())
+                .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc())
                 .limit(20)
                 .all()
             )
@@ -300,6 +301,9 @@ def _ensure_session_and_record_user_message(
             db.add(user_msg_record)
             session.updated_at = datetime.utcnow()
             db.commit()
+            db.refresh(user_msg_record)
+            if user_msg_record.id is not None:
+                user_msg_id = int(user_msg_record.id)
 
     except PermissionError:
         raise
@@ -308,6 +312,22 @@ def _ensure_session_and_record_user_message(
 
     # Append current message to state
     history_messages.append(HumanMessage(content=user_message))
+    return history_messages, user_msg_id
+
+
+def _ensure_session_and_record_user_message(
+    session_id: str,
+    user_id: str,
+    user_message: str,
+    enforce_owner: bool = False,
+) -> List[BaseMessage]:
+    """Backward-compatible wrapper returning only the conversation history list."""
+    history_messages, _ = _ensure_session_and_record_user_message_with_id(
+        session_id=session_id,
+        user_id=user_id,
+        user_message=user_message,
+        enforce_owner=enforce_owner,
+    )
     return history_messages
 
 
@@ -1048,6 +1068,7 @@ async def process_ws_chat_stream(
         )
         graph_input: Any
         full_conversation_messages: List[BaseMessage] = []
+        user_db_id: Optional[int] = None
         if is_resume_request:
             if authenticated_user is not None and authenticated_user.role.value != "admin":
                 snap_check = await _get_graph_state(config)
@@ -1071,10 +1092,53 @@ async def process_ws_chat_stream(
                 resume_payload = {"action": str(data.get("action") or "approve")}
             graph_input = Command(resume=resume_payload)
         else:
+            # Optional WS-only edit/rewind path: runs after validate_input so invalid prompts never truncate history
+            edit_from_message_id = data.get("edit_from_message_id")
+            if edit_from_message_id is not None and str(edit_from_message_id).strip() != "":
+                try:
+                    await rewind_chat_session(
+                        None,
+                        session_id=session_id,
+                        message_id=edit_from_message_id,
+                        current_user=authenticated_user,
+                        thread_id=thread_id,
+                        new_content=user_message,
+                        graph_obj=graph,
+                        skip_request_id=request_id,
+                        session_factory=SessionLocal,
+                    )
+                    _mock_pending_interrupts.pop(thread_id, None)
+                except PermissionDeniedError as perm_err:
+                    await safe_send_json(
+                        websocket,
+                        {
+                            "type": "error",
+                            "status": 403,
+                            "thread_id": thread_id,
+                            "session_id": session_id,
+                            "request_id": request_id,
+                            "message": str(perm_err),
+                        },
+                    )
+                    return
+                except HTTPException as http_err:
+                    await safe_send_json(
+                        websocket,
+                        {
+                            "type": "error",
+                            "status": http_err.status_code,
+                            "thread_id": thread_id,
+                            "session_id": session_id,
+                            "request_id": request_id,
+                            "message": str(http_err.detail),
+                        },
+                    )
+                    return
+
             # 1. Database Persistence: Ensure session & enforce ownership before emitting start
             try:
-                full_conversation_messages = await asyncio.to_thread(
-                    _ensure_session_and_record_user_message,
+                full_conversation_messages, user_db_id = await asyncio.to_thread(
+                    _ensure_session_and_record_user_message_with_id,
                     session_id=session_id,
                     user_id=user_id,
                     user_message=user_message,
@@ -1105,16 +1169,16 @@ async def process_ws_chat_stream(
         entered_nodes: set[str] = set()
 
         # Send Initial Handshake Response immediately after validation + ownership check
-        await safe_send_json(
-            websocket,
-            {
-                "type": "start",
-                "thread_id": thread_id,
-                "session_id": session_id,
-                "request_id": request_id,
-                "status": "PROCESSING",
-            },
-        )
+        start_payload: Dict[str, Any] = {
+            "type": "start",
+            "thread_id": thread_id,
+            "session_id": session_id,
+            "request_id": request_id,
+            "status": "PROCESSING",
+        }
+        if user_db_id is not None:
+            start_payload["user_message_id"] = f"db_msg_{user_db_id}"
+        await safe_send_json(websocket, start_payload)
 
         try:
             if not is_resume_request:

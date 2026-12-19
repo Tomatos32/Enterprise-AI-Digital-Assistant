@@ -236,7 +236,10 @@ export const useChatStore = defineStore('chat', () => {
     const afterId = String(entry.afterMessageId || '').trim();
     if (afterId) {
       const byIdIdx = list.findIndex(
-        (m) => m && (m.role === 'user' || m.sender === 'user') && String(m.id || '') === afterId
+        (m) =>
+          m &&
+          (m.role === 'user' || m.sender === 'user') &&
+          (String(m.id || '') === afterId || String(m.dbMessageId || '') === afterId)
       );
       if (byIdIdx !== -1) return byIdIdx;
     }
@@ -612,6 +615,7 @@ export const useChatStore = defineStore('chat', () => {
 
             return {
               id: `db_msg_${m.id}`,
+              dbMessageId: `db_msg_${m.id}`,
               sender: m.role === 'user' ? 'user' : 'ai',
               role: m.role,
               content: m.content,
@@ -786,6 +790,137 @@ export const useChatStore = defineStore('chat', () => {
     saveToStorage();
   };
 
+  const parseDbMessageNumericId = (rawId) => {
+    const text = String(rawId || '').trim();
+    const match = text.match(/^(?:db_msg_)?([1-9]\d*)$/);
+    return match ? Number(match[1]) : null;
+  };
+
+  const setUserMessageDbId = (sessionId, localMsgId, dbMessageId) => {
+    const sid = String(sessionId || '').trim();
+    const localId = String(localMsgId || '').trim();
+    const numId = parseDbMessageNumericId(dbMessageId);
+    if (!sid || !localId || numId === null) return false;
+    const normalizedDbId = `db_msg_${numId}`;
+    const targetSession = sessions.value.find((s) => s.id === sid);
+    if (!targetSession || !Array.isArray(targetSession.messages)) return false;
+    const targetMsg = targetSession.messages.find(
+      (m) =>
+        m &&
+        (m.role === 'user' || m.sender === 'user') &&
+        (String(m.id || '') === localId || String(m.dbMessageId || '') === normalizedDbId)
+    );
+    if (!targetMsg) return false;
+    targetMsg.dbMessageId = normalizedDbId;
+    saveToStorage();
+    return true;
+  };
+
+  const rewindSessionLocal = (
+    sessionId,
+    targetMessageId,
+    { truncatedMessageIds = [], newTitle = null } = {}
+  ) => {
+    const sid = String(sessionId || '').trim();
+    if (!sid) return;
+    const targetRaw = String(targetMessageId || '').trim();
+    const targetNumericId = parseDbMessageNumericId(targetRaw);
+    const removedIdSet = new Set();
+    const recordRemovedId = (raw) => {
+      const text = String(raw || '').trim();
+      if (!text) return;
+      removedIdSet.add(text);
+      const num = parseDbMessageNumericId(text);
+      if (num !== null) {
+        removedIdSet.add(`db_msg_${num}`);
+        removedIdSet.add(String(num));
+      }
+    };
+
+    recordRemovedId(targetRaw);
+    if (Array.isArray(truncatedMessageIds)) {
+      for (const id of truncatedMessageIds) recordRemovedId(id);
+    }
+
+    const targetSession = sessions.value.find((s) => s.id === sid);
+    if (targetSession && Array.isArray(targetSession.messages)) {
+      const targetIdx = targetSession.messages.findIndex((m) => {
+        if (!m) return false;
+        const mid = String(m.id || '').trim();
+        const mdb = String(m.dbMessageId || '').trim();
+        if (targetRaw && (mid === targetRaw || mdb === targetRaw)) return true;
+        if (targetNumericId !== null) {
+          if (parseDbMessageNumericId(mid) === targetNumericId) return true;
+          if (parseDbMessageNumericId(mdb) === targetNumericId) return true;
+        }
+        return false;
+      });
+
+      if (targetIdx !== -1) {
+        for (const m of targetSession.messages.slice(targetIdx)) {
+          if (!m) continue;
+          recordRemovedId(m.id);
+          recordRemovedId(m.dbMessageId);
+        }
+        targetSession.messages = targetSession.messages.slice(0, targetIdx);
+      } else if (targetNumericId !== null) {
+        const kept = [];
+        for (const m of targetSession.messages) {
+          if (!m) continue;
+          const mNum = parseDbMessageNumericId(m.dbMessageId || m.id);
+          if (mNum !== null && mNum >= targetNumericId) {
+            recordRemovedId(m.id);
+            recordRemovedId(m.dbMessageId);
+            continue;
+          }
+          kept.push(m);
+        }
+        targetSession.messages = kept;
+      }
+    }
+
+    const bucket = sessionTicketDrafts.value[sid];
+    if (bucket && Array.isArray(bucket.entries) && bucket.entries.length > 0) {
+      const remainingEntries = bucket.entries.filter((entry) => {
+        if (!entry || !entry.draftData) return false;
+        const draftStatus = String(entry.draftData.status || 'PENDING').toUpperCase();
+        if (draftStatus === 'PENDING') return false;
+
+        const linkedIds = [entry.afterMessageId, entry.messageId, entry.dbMessageId]
+          .map((id) => String(id || '').trim())
+          .filter(Boolean);
+        for (const linkedId of linkedIds) {
+          if (removedIdSet.has(linkedId)) return false;
+          if (targetNumericId !== null) {
+            const linkedNum = parseDbMessageNumericId(linkedId);
+            if (linkedNum !== null && linkedNum >= targetNumericId) return false;
+          }
+        }
+        return true;
+      });
+
+      const nextDrafts = { ...sessionTicketDrafts.value };
+      if (remainingEntries.length === 0) {
+        delete nextDrafts[sid];
+      } else {
+        nextDrafts[sid] = {
+          ...bucket,
+          entries: remainingEntries,
+        };
+      }
+      sessionTicketDrafts.value = nextDrafts;
+    }
+
+    if (targetSession) {
+      if (typeof newTitle === 'string' && newTitle.trim()) {
+        targetSession.title = newTitle.trim();
+      }
+      targetSession.updatedAt = Date.now();
+    }
+
+    saveToStorage();
+  };
+
   initSessions();
 
   return {
@@ -805,6 +940,8 @@ export const useChatStore = defineStore('chat', () => {
     deleteSession,
     renameSession,
     addMessageToActiveSession,
+    setUserMessageDbId,
+    rewindSessionLocal,
     upsertSessionTicketDraft,
     getSessionTicketDraft,
     getSessionTicketDrafts,

@@ -2268,6 +2268,76 @@
         }
       }
     },
+    "/api/v1/chat/sessions/{session_id}/rewind": {
+      "post": {
+        "tags": [
+          "Chat Control & Abort",
+          "Chat Sessions"
+        ],
+        "summary": "Rewind Chat Session Endpoint",
+        "description": "Rewinds a chat session to a prior user message, aborting active tasks and clearing checkpoints.",
+        "operationId": "rewind_chat_session_endpoint_api_v1_chat_sessions__session_id__rewind_post",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatRewindRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatRewindResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/chat/sessions/{session_id}/title": {
       "put": {
         "tags": [
@@ -3410,6 +3480,106 @@
           "created_at"
         ],
         "title": "ChatMessageResponse"
+      },
+      "ChatRewindRequest": {
+        "properties": {
+          "message_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Message Id",
+            "description": "目标用户消息 ID（支持整型或 db_msg_<id>）"
+          },
+          "thread_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Thread Id",
+            "description": "可选会话线程 ID，默认等于 session_id"
+          },
+          "new_content": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 4000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "New Content",
+            "description": "可选编辑后的新问题文本，用于更新首问标题"
+          }
+        },
+        "type": "object",
+        "required": [
+          "message_id"
+        ],
+        "title": "ChatRewindRequest"
+      },
+      "ChatRewindResponse": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "default": "SUCCESS"
+          },
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "thread_id": {
+            "type": "string",
+            "title": "Thread Id"
+          },
+          "rewound_from_message_id": {
+            "type": "string",
+            "title": "Rewound From Message Id"
+          },
+          "deleted_count": {
+            "type": "integer",
+            "title": "Deleted Count"
+          },
+          "remaining_count": {
+            "type": "integer",
+            "title": "Remaining Count"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "task_cancelled": {
+            "type": "boolean",
+            "title": "Task Cancelled"
+          },
+          "checkpoint_cleared": {
+            "type": "boolean",
+            "title": "Checkpoint Cleared"
+          }
+        },
+        "type": "object",
+        "required": [
+          "session_id",
+          "thread_id",
+          "rewound_from_message_id",
+          "deleted_count",
+          "remaining_count",
+          "title",
+          "task_cancelled",
+          "checkpoint_cleared"
+        ],
+        "title": "ChatRewindResponse"
       },
       "ChatSessionResponse": {
         "properties": {
