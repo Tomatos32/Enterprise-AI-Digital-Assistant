@@ -221,6 +221,7 @@ watch(
   () => authStore.currentUsername,
   async (newUser, oldUser) => {
     if (newUser === oldUser) return;
+    preferencesStore.handleIdentityChange(newUser);
     await Promise.all([
       approvalStore.handleIdentityChange(),
       ticketStore.handleIdentityChange(),

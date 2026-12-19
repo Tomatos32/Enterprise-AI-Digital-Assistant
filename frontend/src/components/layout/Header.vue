@@ -26,7 +26,7 @@
       <span class="truncate font-medium">{{ activeSessionTitle || '企业数字员工' }}</span>
     </div>
 
-    <!-- Right Quick Actions: Theme Toggle, New Chat & Role Switcher -->
+    <!-- Right Quick Actions: Theme Toggle & New Chat -->
     <div class="flex items-center gap-2">
       <button
         type="button"
@@ -47,8 +47,6 @@
         <Plus class="w-3.5 h-3.5" />
         <span>新对话</span>
       </button>
-
-      <RoleSwitcherPopover />
     </div>
   </header>
 </template>
@@ -64,7 +62,6 @@ import {
 } from 'lucide-vue-next';
 import { useChatStore } from '../../stores/chatStore';
 import { usePreferencesStore } from '../../stores/preferencesStore';
-import RoleSwitcherPopover from './RoleSwitcherPopover.vue';
 
 defineProps({
   activeSessionTitle: {

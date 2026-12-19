@@ -264,6 +264,18 @@
               </div>
             </div>
 
+            <button
+              type="button"
+              @click="openDisplayPreferences"
+              class="btn-pressable h-8 w-full px-2.5 rounded-lg bg-bg-card border border-border-card text-xs text-text-secondary hover:text-text-main hover:bg-bg-hover flex items-center justify-between cursor-pointer"
+            >
+              <span class="flex items-center gap-2 min-w-0">
+                <SlidersHorizontal class="w-3.5 h-3.5 shrink-0" />
+                <span class="truncate">显示偏好</span>
+              </span>
+              <span class="text-[11px] text-text-muted shrink-0">主题与密度</span>
+            </button>
+
             <div class="max-h-[190px] overflow-y-auto pr-0.5 space-y-2 overscroll-contain">
               <div
                 v-for="group in authStore.groupedDemoIdentities"
@@ -394,6 +406,11 @@ const handleLogout = () => {
   closeDrawer();
   authStore.logout(true);
   router.push('/login');
+};
+
+const openDisplayPreferences = () => {
+  closeDrawer();
+  preferencesStore.openPreferencesModal();
 };
 
 const handleOpenSettings = () => {

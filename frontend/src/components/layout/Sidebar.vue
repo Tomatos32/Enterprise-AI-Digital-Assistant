@@ -362,21 +362,35 @@
             </div>
           </div>
 
-          <div class="pt-1 border-t border-border-subtle flex items-center gap-1">
+          <div class="pt-1 border-t border-border-subtle space-y-1">
             <button
               type="button"
-              @click="goToLogin"
-              class="btn-pressable flex-1 py-1.5 rounded-lg text-[11px] text-text-secondary hover:text-text-main hover:bg-bg-hover cursor-pointer"
+              @click="openDisplayPreferences"
+              class="btn-pressable w-full px-2 py-1.5 rounded-lg text-xs text-text-secondary hover:text-text-main hover:bg-bg-hover flex items-center justify-between cursor-pointer"
             >
-              账号登录
+              <span class="flex items-center gap-2 min-w-0">
+                <SlidersHorizontal class="w-3.5 h-3.5 shrink-0" />
+                <span class="truncate">显示偏好</span>
+              </span>
+              <span class="text-[11px] text-text-muted shrink-0">主题与密度</span>
             </button>
-            <button
-              type="button"
-              @click="handleLogout"
-              class="btn-pressable flex-1 py-1.5 rounded-lg text-[11px] text-status-danger hover:bg-bg-hover cursor-pointer"
-            >
-              退出登录
-            </button>
+
+            <div class="flex items-center gap-1 pt-0.5">
+              <button
+                type="button"
+                @click="goToLogin"
+                class="btn-pressable flex-1 py-1.5 rounded-lg text-[11px] text-text-secondary hover:text-text-main hover:bg-bg-hover cursor-pointer"
+              >
+                账号登录
+              </button>
+              <button
+                type="button"
+                @click="handleLogout"
+                class="btn-pressable flex-1 py-1.5 rounded-lg text-[11px] text-status-danger hover:bg-bg-hover cursor-pointer"
+              >
+                退出登录
+              </button>
+            </div>
           </div>
         </div>
       </transition>
@@ -542,6 +556,11 @@ const handleLogout = () => {
   showQuickSwitch.value = false;
   authStore.logout(true);
   router.push('/login');
+};
+
+const openDisplayPreferences = () => {
+  showQuickSwitch.value = false;
+  preferencesStore.openPreferencesModal();
 };
 
 const handleOpenSettings = () => {
