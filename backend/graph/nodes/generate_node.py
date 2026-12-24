@@ -187,6 +187,65 @@ _STATELESS_FAULT_EXCLUDES = (
 )
 
 
+_INVENTORY_GUARD_KEYWORDS = (
+    "库存", "余量", "现货", "备货", "配发", "配置", "型号", "电脑", "笔记本",
+    "台式机", "显示器", "屏幕", "设备", "硬件", "备用机", "办公用品", "采购",
+    "借用", "领用", "资产", "工位", "网络", "wifi", "wi-fi", "vpn", "报修",
+    "键盘", "鼠标", "扩展坞", "打印机", "耳机", "macbook", "thinkpad",
+    "iphone", "ipad", "mac studio", "pro display",
+)
+_INVENTORY_GUARD_CONTEXT_KEYWORDS = (
+    "标准配置", "标准配发", "配发", "库存", "余量", "现货", "备货", "型号",
+    "电脑", "笔记本", "台式机", "显示器", "屏幕", "设备", "硬件", "备用机",
+    "办公用品", "借用", "领用", "报修", "键盘", "鼠标", "扩展坞", "打印机",
+    "耳机", "macbook", "thinkpad", "iphone", "ipad", "mac studio", "pro display",
+)
+
+
+def _needs_inventory_guard(
+    last_query: str,
+    context: List[Dict[str, Any]],
+    metadata: Dict[str, Any],
+    action_context_text: str = "",
+    is_symptom_fault: bool = False,
+    intent: str = "",
+) -> bool:
+    """Returns True only when the active turn involves hardware, devices, inventory, faults, or approvals."""
+    if is_symptom_fault or str(intent or "").strip().lower() == "approval":
+        return True
+
+    extracted_args = metadata.get("extracted_purchase_args")
+    extracted_item = (
+        str(extracted_args.get("item_name") or "") if isinstance(extracted_args, dict) else ""
+    )
+    direct_haystack = " ".join(
+        [
+            str(last_query or ""),
+            str(action_context_text or ""),
+            str(metadata.get("tool_hint") or ""),
+            extracted_item,
+        ]
+    ).lower()
+    if direct_haystack.strip() and any(kw in direct_haystack for kw in _INVENTORY_GUARD_KEYWORDS):
+        return True
+
+    if context:
+        ctx_parts: List[str] = []
+        for doc in context:
+            if not isinstance(doc, dict):
+                continue
+            ctx_parts.append(str(doc.get("content") or ""))
+            doc_meta = doc.get("metadata")
+            if isinstance(doc_meta, dict):
+                ctx_parts.append(str(doc_meta.get("source_file") or doc_meta.get("filename") or ""))
+                ctx_parts.append(str(doc_meta.get("section_path") or doc_meta.get("section_header") or ""))
+        ctx_haystack = " ".join(ctx_parts).lower()
+        if ctx_haystack.strip() and any(kw in ctx_haystack for kw in _INVENTORY_GUARD_CONTEXT_KEYWORDS):
+            return True
+
+    return False
+
+
 def _looks_like_symptom_only_fault(query: str) -> bool:
     q_l = (query or "").strip().lower()
     if not q_l:
@@ -319,14 +378,6 @@ async def generate_node(state: AgentState) -> Dict[str, Any]:
     profile_section = format_requester_profile_section(metadata, include_tenant=True)
     if profile_section is not None:
         dynamic_sections.append(profile_section)
-    if not inventory_queried:
-        dynamic_sections.append(
-            (
-                "[实时库存状态]",
-                "本轮未执行 query_inventory 实时库存查询。严禁编造或推断具体库存台数、现货余量或仓库型号；"
-                "制度文档中的标准配发型号仅代表岗位配置标准，不等同于实时库存。",
-            )
-        )
 
     # 0. Explicit Deterministic System Slash Commands (/help, /audit read-only status)
     if slash_command == "help":
@@ -467,9 +518,30 @@ async def generate_node(state: AgentState) -> Dict[str, Any]:
         dynamic_sections.append(("【参考制度依据】：", context_text))
 
     # 4. Conversational Chat Branch (including symptom-only hardware/network fault guidance)
-    if used_local_deterministic:
-        dynamic_sections = [sec for sec in dynamic_sections if sec[0] != "[实时库存状态]"]
-    else:
+    effective_guard_context = context if (has_rag_grounding or prompt_mode == "rag") else []
+    effective_guard_intent = "approval" if has_approval_executed else intent
+    if (
+        (not used_local_deterministic)
+        and (not inventory_queried)
+        and _needs_inventory_guard(
+            last_query=last_query,
+            context=effective_guard_context,
+            metadata=metadata,
+            action_context_text=action_context_text,
+            is_symptom_fault=is_symptom_fault,
+            intent=effective_guard_intent,
+        )
+    ):
+        insert_idx = 1 if profile_section is not None else 0
+        dynamic_sections.insert(
+            insert_idx,
+            (
+                "[实时库存状态]",
+                "本轮未执行 query_inventory 实时库存查询。严禁编造或推断具体库存台数、现货余量或仓库型号；"
+                "制度文档中的标准配发型号仅代表岗位配置标准，不等同于实时库存。",
+            ),
+        )
+    if not used_local_deterministic:
         current_date = datetime.now(timezone.utc).astimezone().strftime("%Y-%m-%d")
         dynamic_sections.insert(0, ("[当前日期]", current_date))
 

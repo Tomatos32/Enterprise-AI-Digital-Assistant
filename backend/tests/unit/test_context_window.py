@@ -698,3 +698,233 @@ def test_strip_internal_answer_tags_and_tool_receipt_distillation() -> None:
     assert "TICK-20261211-1001" not in app_text
     assert "[人机协同审批结果]" not in app_text
 
+
+def test_issue_0097_prompt_conciseness_and_disclaimer_scoping() -> None:
+    """Verifies Issue-0097 static prompt conciseness, formatting, negation-aware doc phrasing, and disclaimer scoping."""
+    import re
+
+    emoji_re = re.compile(
+        "["
+        "\U0001f300-\U0001faff"
+        "\U00002600-\U000027bf"
+        "\U0001f1e6-\U0001f1ff"
+        "\U0000fe0f"
+        "]"
+    )
+    all_prompts = {
+        "rag": STATIC_GENERATE_RAG_SYSTEM_PROMPT,
+        "tool": STATIC_GENERATE_TOOL_SYSTEM_PROMPT,
+        "approval": STATIC_GENERATE_APPROVAL_SYSTEM_PROMPT,
+        "chat": STATIC_GENERATE_CHAT_SYSTEM_PROMPT,
+        "general": STATIC_GENERATE_SYSTEM_PROMPT,
+    }
+    assert len(set(all_prompts.values())) == 5
+
+    for name, prompt_text in all_prompts.items():
+        assert prompt_text.strip(), f"{name} prompt must not be empty"
+        assert not emoji_re.search(prompt_text), f"{name} prompt must not contain system emojis"
+        for leaked_tag in ("[RAG Answer]", "[Tool Answer]", "[Chat Answer]", "【依据制度】", "执行结果汇报", "系统操作记录"):
+            assert leaked_tag not in prompt_text, f"{name} leaked {leaked_tag}"
+        assert "结论先行" in prompt_text, f"{name} missing conclusion-first rule"
+        assert "Markdown 表格" in prompt_text and "- " in prompt_text, f"{name} missing table/bullet formatting rule"
+        assert "加粗" in prompt_text and "斜体" in prompt_text, f"{name} missing bold/italic restraint rule"
+        assert "真实固定身份" in prompt_text, f"{name} missing immutable identity rule"
+        assert "实时库存" in prompt_text, f"{name} missing live inventory rule"
+        assert "严禁附加" in prompt_text and "免责声明" in prompt_text, f"{name} missing disclaimer scoping rule"
+
+        # Negation-aware check: every occurrence of "您提供的文档" must live inside a prohibition clause
+        assert "您提供的文档" in prompt_text, f"{name} should explicitly prohibit '您提供的文档'"
+        for line in prompt_text.splitlines():
+            if "您提供的文档" in line:
+                assert any(neg in line for neg in ("严禁", "禁止", "切勿", "不要")), (
+                    f"{name} mentions '您提供的文档' outside a prohibition: {line}"
+                )
+
+    for forbidden in ("张三", "李主管", "04_FINANCE_TRAVEL.md", "02_PROCUREMENT.md", "[Tool Answer]", "工单", "工具"):
+        assert forbidden not in STATIC_GENERATE_RAG_SYSTEM_PROMPT
+    assert "暂无相关规定" in STATIC_GENERATE_RAG_SYSTEM_PROMPT
+    assert "实时库存" in STATIC_GENERATE_RAG_SYSTEM_PROMPT
+    assert "真实固定身份" in STATIC_GENERATE_RAG_SYSTEM_PROMPT
+
+    for name in ("tool", "approval", "general"):
+        assert "工单中心" in all_prompts[name], f"{name} prompt lost 工单中心 guidance"
+
+
+@pytest.mark.asyncio
+async def test_issue_0097_generate_node_scopes_inventory_guard_section(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies [实时库存状态] is omitted on HR/finance/chat turns and retained on IT/fault/approval turns."""
+    update_runtime_config({"system_prompt_instruction": "", "llm_provider": "auto"}, updated_by="issue_0097_test")
+
+    captured: List[List[BaseMessage]] = []
+
+    class _SpyLLM:
+        async def ainvoke(self, messages: Any) -> AIMessage:
+            captured.append(list(messages))
+            return AIMessage(content="好的，已为您说明相关标准。")
+
+    monkeypatch.setattr(generate_node_module, "get_chat_llm", lambda: _SpyLLM())
+
+    def _dyn_text(msgs: List[BaseMessage]) -> str:
+        return "\n".join(str(m.content) for m in msgs if not isinstance(m, SystemMessage))
+
+    # 1. HR paid annual leave query -> omits [实时库存状态] and 标准配发型号 from [动态上下文]
+    await generate_node_module.generate_node(
+        {
+            "messages": [HumanMessage(content="带薪年假有几天？")],
+            "user_id": "emp_hr",
+            "session_id": "sess_hr",
+            "intent": "retrieve",
+            "context": [
+                {
+                    "content": "员工累计工作已满1年不满10年的，年休假5天；已满10年不满20年的，年休假10天。",
+                    "metadata": {"source_file": "01_HR_POLICY.md", "rerank_score": 0.92},
+                }
+            ],
+            "metadata": {"display_name": "林小晴", "department": "行政部", "user_role": "employee"},
+        }
+    )
+    hr_prompt = _dyn_text(captured[-1])
+    assert "[实时库存状态]" not in hr_prompt
+    assert "标准配发型号" not in hr_prompt
+
+    # 2. Travel reimbursement query -> omits [实时库存状态] and 标准配发型号 from [动态上下文]
+    await generate_node_module.generate_node(
+        {
+            "messages": [HumanMessage(content="出差住宿报销标准是多少？")],
+            "user_id": "emp_fin",
+            "session_id": "sess_fin",
+            "intent": "retrieve",
+            "context": [
+                {
+                    "content": "一线城市出差住宿上限 600 元/晚，二线城市 450 元/晚。",
+                    "metadata": {"source_file": "04_FINANCE_TRAVEL.md", "rerank_score": 0.91},
+                }
+            ],
+            "metadata": {"display_name": "林小晴", "department": "财务部", "user_role": "employee"},
+        }
+    )
+    fin_prompt = _dyn_text(captured[-1])
+    assert "[实时库存状态]" not in fin_prompt
+    assert "标准配发型号" not in fin_prompt
+
+    # 3. General chat turn even with stale IT context lingering in state -> omits [实时库存状态]
+    await generate_node_module.generate_node(
+        {
+            "messages": [HumanMessage(content="你好，请简单介绍你能帮我做什么")],
+            "user_id": "emp_chat",
+            "session_id": "sess_chat",
+            "intent": "chat",
+            "context": [
+                {
+                    "content": "UI工程师标准配发 Mac Studio 与 Pro Display XDR。",
+                    "metadata": {"source_file": "03_IT_SOP.md", "rerank_score": 0.90},
+                }
+            ],
+            "metadata": {"display_name": "林小晴", "department": "产品设计部", "user_role": "employee"},
+        }
+    )
+    chat_prompt = _dyn_text(captured[-1])
+    assert "[实时库存状态]" not in chat_prompt
+
+    # 4. IT onboarding device config query -> retains [实时库存状态] in [动态上下文]
+    await generate_node_module.generate_node(
+        {
+            "messages": [HumanMessage(content="我如果入职了研发工程师会配发什么笔记本？")],
+            "user_id": "emp_it",
+            "session_id": "sess_it",
+            "intent": "retrieve",
+            "context": [
+                {
+                    "content": "研发工程师标准配发 MacBook Pro 14 英寸。",
+                    "metadata": {"source_file": "03_IT_SOP.md", "rerank_score": 0.93},
+                }
+            ],
+            "metadata": {"display_name": "林小晴", "department": "产品设计部", "user_role": "employee"},
+        }
+    )
+    it_prompt = _dyn_text(captured[-1])
+    assert "[实时库存状态]" in it_prompt
+
+    # 5. Symptom-only fault turn -> retains [实时库存状态] in [动态上下文]
+    await generate_node_module.generate_node(
+        {
+            "messages": [HumanMessage(content="刚好我今天的显示器坏了")],
+            "user_id": "emp_fault",
+            "session_id": "sess_fault",
+            "intent": "chat",
+            "context": [],
+            "metadata": {"display_name": "林小晴", "department": "产品设计部", "user_role": "employee"},
+        }
+    )
+    fault_prompt = _dyn_text(captured[-1])
+    assert "[实时库存状态]" in fault_prompt
+
+    # 6. Compound retrieve -> tool with query_inventory executed -> omits [实时库存状态]
+    await generate_node_module.generate_node(
+        {
+            "messages": [
+                HumanMessage(content="先查备用机借用标准，再查MacBook库存"),
+                ToolMessage(content='{"status":"SUCCESS","data":[]}', tool_call_id="inv_97", name="query_inventory"),
+            ],
+            "user_id": "emp_inv",
+            "session_id": "sess_inv",
+            "intent": "retrieve",
+            "secondary_intent": "tool",
+            "context": [
+                {
+                    "content": "备用机标准配发型号为 ThinkPad X1。",
+                    "metadata": {"source_file": "03_IT_SOP.md", "rerank_score": 0.90},
+                }
+            ],
+            "metadata": {"_retrieval_pass_1_done": True, "tool_executed": True, "tool_hint": "query_inventory"},
+        }
+    )
+    inv_prompt = _dyn_text(captured[-1])
+    assert "[实时库存状态]" not in inv_prompt
+
+    # 7. Pure helper edge cases
+    assert generate_node_module._needs_inventory_guard("申请批准", [], {}, intent="approval") is True
+    assert generate_node_module._needs_inventory_guard(
+        "年假怎么申请",
+        [{"content": "员工通过办公网络提交年假申请。", "metadata": {"source_file": "01_HR_POLICY.md"}}],
+        {},
+        intent="retrieve",
+    ) is False
+    assert generate_node_module._needs_inventory_guard(
+        "入职发什么",
+        [{"content": "标准配发型号为 MacBook Pro。", "metadata": {"source_file": "03_IT_SOP.md"}}],
+        {},
+        intent="retrieve",
+    ) is True
+
+    # 8. Issue-0069 hard refusal still bypasses get_chat_llm() and omits [实时库存状态]
+    llm_called = False
+
+    def _forbidden_llm() -> Any:
+        nonlocal llm_called
+        llm_called = True
+        raise AssertionError("get_chat_llm() must NOT be called on low-confidence hard refusal")
+
+    monkeypatch.setattr(generate_node_module, "get_chat_llm", _forbidden_llm)
+    refusal_res = await generate_node_module.generate_node(
+        {
+            "messages": [HumanMessage(content="公司火星班车几点发车？")],
+            "user_id": "emp_ref",
+            "session_id": "sess_ref",
+            "intent": "retrieve",
+            "context": [
+                {
+                    "content": "无关内容",
+                    "metadata": {"source_file": "01_HR_POLICY.md", "rerank_score": 0.02},
+                }
+            ],
+            "metadata": {"display_name": "林小晴", "department": "行政部", "user_role": "employee"},
+        }
+    )
+    assert llm_called is False
+    assert refusal_res.get("metadata", {}).get("answer_kind") == "refusal"
+    assert "暂未在知识库中检索到" in str(refusal_res["messages"][0].content)
+
+

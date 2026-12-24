@@ -134,7 +134,7 @@
           <div
             v-if="renderedHtml"
             v-html="renderedHtml"
-            class="markdown-body leading-relaxed space-y-2 text-text-main"
+            class="markdown-body text-text-main"
             :class="{ 'typing-cursor': isActivelyTyping }"
           ></div>
 
