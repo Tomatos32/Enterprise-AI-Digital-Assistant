@@ -38,8 +38,10 @@ from backend.graph.nodes.router_node import (
     _extract_recent_history,
     router_node,
 )
+from backend.graph.routing.semantic_router import reset_semantic_router_cache
 from backend.graph.workflow import graph
 from backend.models.approval import Approval
+from backend.rag import embeddings as embeddings_mod
 from backend.tools.slot_extractor import (
     extract_purchase_quantity_and_prices,
     extract_slots_for_tool,
@@ -75,11 +77,18 @@ class _FakeRouterLLM:
 def isolated_cognitive_matrix_env(monkeypatch: pytest.MonkeyPatch):
     """Forces deterministic offline execution and isolates cognitive telemetry per test."""
     monkeypatch.setattr(settings, "ROUTER_LLM_ENABLED", False)
+    monkeypatch.setattr(settings, "SEMANTIC_ROUTER_ENABLED", False)
+    monkeypatch.setattr(settings, "SEMANTIC_ROUTER_SHADOW", True)
+    monkeypatch.setattr(settings, "ROUTER_CLARIFY_ENABLED", False)
     monkeypatch.setattr(settings, "SLOT_EXTRACTOR_LLM_ENABLED", False)
     monkeypatch.setattr(settings, "LLM_PROVIDER", "local_fallback")
     clear_cognitive_telemetry()
+    reset_semantic_router_cache()
+    embeddings_mod.reset_embedding_engine()
     yield
     clear_cognitive_telemetry()
+    reset_semantic_router_cache()
+    embeddings_mod.reset_embedding_engine()
 
 
 @pytest.fixture
@@ -693,3 +702,99 @@ async def test_colloquial_policy_inquiries_without_question_marks_route_to_retri
     res = await router_node({"messages": [HumanMessage(content=colloquial_policy)]})
     assert res["intent"] == "retrieve", (colloquial_policy, res)
     assert res["metadata"].get("tool_hint") is None, (colloquial_policy, res)
+
+
+# ---------------------------------------------------------------------------
+# 9. Issue-0100: Shadow & Active Semantic Router Matrix Zero-Regression
+# ---------------------------------------------------------------------------
+
+_SEMANTIC_MATRIX_CASES: List[tuple[str, str, str | None]] = [
+    # Policy questions containing high-risk action/tool keywords -> MUST stay 'retrieve'
+    ("超过5000元的采购审批需要谁签字？", "retrieve", None),
+    ("大额采购超过五千块要走什么审批流程？", "retrieve", None),
+    ("IT故障工单P0和P1的SLA响应标准是多久？", "retrieve", None),
+    ("公司邮件发送规范和保密要求是什么？", "retrieve", None),
+    ("员工离职电脑归还和库存盘点制度是什么？", "retrieve", None),
+    ("出差住宿报销标准和发票规定是什么？", "retrieve", None),
+    ("备用机临时借用期限和超期扣款规定是什么？", "retrieve", None),
+    ("如果我成为UX工程师，公司会给我配备什么设备", "retrieve", None),
+    # Operational executions -> MUST route to 'tool' or 'approval'
+    ("帮我查一下研发部李娜的邮箱和电话", "tool", "query_employee"),
+    ("查一下仓库里 MacBook Pro 还有多少库存", "tool", "query_inventory"),
+    ("我电脑一直蓝屏无法开机，帮我创建IT报修工单", "tool", "create_ticket"),
+    ("我的网络很卡，帮我报备", "tool", "create_ticket"),
+    ("请发邮件给张伟提醒今晚发布窗口", "tool", "send_email"),
+    ("帮我申请采购 2 台显示器，单价 1800 元", "tool", "create_purchase"),
+    ("帮我申请采购 3 台显示器，单价 2000 元", "approval", None),
+    ("请年假", "tool", "apply_leave"),
+    ("昨天早上忘打卡，申请补打卡", "tool", "apply_attendance_correction"),
+    ("申请未休年假折薪，今年有4天未休", "tool", "apply_hr_workflow"),
+    ("借测试机5天", "tool", "request_it_asset"),
+    ("申请商务招待，北京客户3人我方2人，预算1500元", "tool", "apply_finance_special_request"),
+    ("非标合同审查", "tool", "submit_procurement_service"),
+    ("外部AI脱敏评估", "tool", "submit_security_compliance"),
+    ("客户退款3000元", "tool", "apply_customer_refund"),
+    ("申请ZTNA权限", "tool", "grant_system_permission"),
+    # Symptom-only faults & general chat utility -> MUST route to 'chat'
+    ("刚好我今天的显示器坏了", "chat", None),
+    ("我的电脑蓝屏了", "chat", None),
+    ("请帮我把这段会议纪要翻译成英文", "chat", None),
+    # Slash / @directives & colloquial policy inquiries
+    ("/kb 差旅报销标准", "retrieve", None),
+    ("@hr_policy 年假规定", "retrieve", None),
+    ("年假有几天？", "retrieve", None),
+    ("病假怎么扣工资？", "retrieve", None),
+    ("商务招待标准是什么？", "retrieve", None),
+    ("入职UI设计师会分配吗", "retrieve", None),
+    ("采购超过5000要审批吗", "retrieve", None),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("semantic_mode", ["shadow", "active"])
+async def test_intent_routing_matrix_zero_regression_under_semantic_modes(
+    monkeypatch: pytest.MonkeyPatch,
+    semantic_mode: str,
+) -> None:
+    """Existing golden routing matrix cases MUST show zero regressions in shadow and active modes."""
+    monkeypatch.setattr(settings, "EMBEDDING_PROVIDER", "local_semantic")
+    monkeypatch.setattr(settings, "EMBEDDING_DIMENSION", 1024)
+    embeddings_mod.reset_embedding_engine()
+    reset_semantic_router_cache()
+
+    off_results: List[Dict[str, Any]] = []
+    monkeypatch.setattr(settings, "SEMANTIC_ROUTER_ENABLED", False)
+    monkeypatch.setattr(settings, "SEMANTIC_ROUTER_SHADOW", True)
+    for query, expected_intent, expected_tool_hint in _SEMANTIC_MATRIX_CASES:
+        res = await router_node({"messages": [HumanMessage(content=query)]})
+        assert res["intent"] == expected_intent, ("off", query, res)
+        if expected_tool_hint is not None:
+            assert res["metadata"].get("tool_hint") == expected_tool_hint, ("off", query, res)
+        off_results.append(res)
+
+    monkeypatch.setattr(settings, "SEMANTIC_ROUTER_ENABLED", True)
+    monkeypatch.setattr(settings, "SEMANTIC_ROUTER_SHADOW", semantic_mode == "shadow")
+    for (query, expected_intent, expected_tool_hint), off_res in zip(
+        _SEMANTIC_MATRIX_CASES, off_results
+    ):
+        res = await router_node({"messages": [HumanMessage(content=query)]})
+        assert res["intent"] == expected_intent, (semantic_mode, query, res)
+        if expected_tool_hint is not None:
+            assert res["metadata"].get("tool_hint") == expected_tool_hint, (semantic_mode, query, res)
+        if semantic_mode == "shadow":
+            assert res["intent"] == off_res["intent"], (semantic_mode, query)
+            assert res["metadata"].get("tool_hint") == off_res["metadata"].get("tool_hint"), (
+                semantic_mode,
+                query,
+            )
+            assert res["metadata"].get("routing_tier") == off_res["metadata"].get("routing_tier"), (
+                semantic_mode,
+                query,
+            )
+            assert res["metadata"].get("routing_method") == off_res["metadata"].get(
+                "routing_method"
+            ), (semantic_mode, query)
+            assert res["metadata"].get("routing_confidence") == off_res["metadata"].get(
+                "routing_confidence"
+            ), (semantic_mode, query)
+

@@ -99,7 +99,12 @@ graph TD
 
 #### 1. 意图路由器 (`router_node` + `route_intent`)
 - **输入**：用户最新提问、多轮对话历史及数据源/指令元数据。
-- **动作**：每轮开始先清零 `agent_steps`、`token_budget_used`、`tool_call_hashes`、`tool_retry_count`、`retrieval_retry_count`（同时跨轮显式保留 `conversation_summary`）；通过三层混合认知路由判断意图：高频单意图直达 `retrieve` / `tool` / `approval` / `generate` 快速通道，复合多工具诉求或显式 `react_mode` 路由至 `agent`。
+- **动作**：每轮开始先清零 `agent_steps`、`token_budget_used`、`tool_call_hashes`、`tool_retry_count`、`retrieval_retry_count`（同时跨轮显式保留 `conversation_summary`），并无条件清理上一轮 `semantic_top3`、`semantic_shadow`、`semantic_decision`、`clarify_route`、`clarify_candidates` 等内部路由键；通过五档混合认知漏斗判断意图：
+  1. `Tier 0`：显式状态覆盖（`override_intent` / `react_mode` / `tool_calls` / 空输入守卫）。
+  2. `Tier 1A` & `Tier 1A-bis`：`/slash` 指令、`@data_source` 数据源指令与 `aresolve_clarification_or_escape`（取消/切话题逃生/槽位澄清续填）。
+  3. `Tier 1B`：确定性规则守卫（闲聊、复合意图、多工具、显式工具、大额审批、硬件症状纯聊、借用、纯制度问询）。
+  4. `Tier 1.5`（`SEMANTIC_ROUTER_ENABLED=True`，位于 Tier 1B 之后、Tier 2 之前）：调用 `aroute_semantic()` 基于进程内 `EmbeddingIndex` 对 20 个细粒度标签计算 `top-3` 均值与 `margin`，结合 `thresholds.json` 当前引擎指纹校准阈值判定 `hit` / `ambiguous` / `miss`。`SEMANTIC_ROUTER_SHADOW=True` 时仅记录 `semantic_shadow` 不改变决策或 LLM 输入；Active 模式下，`hit` 经政策/症状及 5,000 元采购金额双向守卫后直达 `tier_1_5_semantic`（附分桶校准 `confidence`），`ambiguous` 仅将 `top-3` 中文候选注入 Tier 2 动态 `HumanMessage`，`miss` 或嵌入/指纹异常则 fail-open 进入 Tier 2。
+  5. `Tier 2` & `Tier 3`：`_classify_with_llm_outcome` 保持 `_ROUTER_SYSTEM_PROMPT` 静态前缀零改动；当 `ROUTER_CLARIFY_ENABLED=True` 且 LLM 返回 `low_confidence`（`< 0.5`）或 `parse_error`、且上一轮未触发澄清（连续上限 `1` 次）时，置 `intent="chat"`、`routing_method="llm_clarify_route"`、`metadata["clarify_route"]=True` 并附最多 2 个中文候选；否则进入 `Tier 3` 确定性规则兜底。高频单意图直达 `retrieve` / `tool` / `approval` / `generate` 快速通道，复合多工具诉求或显式 `react_mode` 路由至 `agent`。
 
 #### 2. 检索节点 (`retrieve_node` + `route_after_retrieve`)
 - **Pass 1**：`retrieve_node.py` 调用 `QueryRewriter.arewrite(..., skip_llm_on_clear_short=True)`。对于单轮、无指代/条件句、长度 `4..18` 字符且高置信命中单一内置制度域（`score >= 2.0`）的清晰短查询，安全旁路改写 LLM 以降低 TTFT；其余复杂查询及多轮指代仍执行混合改写，并经 `HyDEGenerator.agenerate()`（详见 [docs/HYDE_DESIGN.md](file:///g:/LLM_Learning/product/docs/HYDE_DESIGN.md)）生成瞬态假设文档（非思考路径 + `tags=["internal_hyde"]` 流隔离 + 6 域离线兜底）。随后 `HybridRetriever.aretrieve()` 通过 `asyncio.gather` **三路并行召回** `Dense (AsyncQdrantClient) || BM25 (asyncio.to_thread) || HyDE`，经 RRF 融合、`Reranker.arerank()` 重排与 `coalesce_parent_chunks()` 回填。仅将真实知识库 Top-K 文本块写入 `context`，`hyde_document` 严禁进入生成上下文。
@@ -118,6 +123,7 @@ graph TD
 
 #### 5. 生成与上下文工程节点 (`generate_node` + `context_window.py`)
 - **Prefix Cache 与原子窗口**：通过 `build_generate_prompt_messages()` 严格将 `STATIC_GENERATE_SYSTEM_PROMPT` 置于 `messages[0]`，将检索制度依据（`Issue-0069` 低置信度先走工程层硬拒答）、工具输出（`trim_tool_output` 限长）、用户信息、当前日期、`conversation_summary` 及审批/草稿后置入 `[动态上下文]`，并以 `tiktoken` `AtomicTurnFrame` 保证多轮工具调用帧整体保留或淘汰（零孤立 `ToolMessage`）。
+- **确定性路由澄清分支 (`clarify_route`)**：当 `router_node` 触发 `metadata["clarify_route"]=True`（连续最多 `1` 轮）时，`generate_node` 走独立确定性分支，经 `LocalEnterpriseChatModel(streaming=True)` 与 `[Agent Draft Synthesis]:` 钩子输出 `build_clarify_route_reply(clarify_candidates)`（最多 2 个纯中文自然语言选项，严禁暴露英文意图/工具标签或系统 Emoji），保持 `STATIC_GENERATE_*_SYSTEM_PROMPT` 静态前缀零改动。
 - **非阻塞历史摘要与流隔离**：超出预算的历史帧即时采用缓存摘要或 `build_deterministic_summary()`，并通过 `schedule_background_summary()` 在后台调用 `get_summarizer_llm()`（`thinking=False`、`streaming=False`、`callbacks=[]`、`tags=["internal_summarizer"]`、严格超时及 `local_fallback`）异步精炼并写入 `AgentState.conversation_summary`；`chat_ws.py` 的 `on_chat_model_stream` 严格过滤 `"internal_summarizer"` 标签事件。
 - **缓存与指标闭环**：`ResilientChatModel` 统一集成 `SemanticPromptCache`（基于 `backend/core/redis.py`，按模型、上下文哈希与 RBAC 域隔离，存在 `bound_tools` 时自动旁路），并经 `extract_token_usage()` 提取 `cached_tokens` 上报至 `record_llm_cached_tokens()`。
 

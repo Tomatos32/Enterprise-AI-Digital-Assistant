@@ -350,10 +350,11 @@ def _extract_attendance_slots(
     rsn_m = re.search(r"(?:原因|事由|理由|因为)\s*(?:为|是|:|：)?\s*([^，,。；;\n]{2,120})", combined)
     reason = rsn_m.group(1).strip() if rsn_m else None
     if not reason:
+        last_turn = turns[-1].strip() if turns else ""
         cleaned = re.sub(
             r"^(?:请问|请|帮我|麻烦|我要|我想|需要|申请|办理|提交|登记|补打卡|补卡|考勤补卡|考勤修正)+",
             "",
-            turns[-1].strip(),
+            last_turn,
         ).strip(" ，,。：:！？!?")
         if is_followup and len(cleaned) >= 2:
             reason = cleaned

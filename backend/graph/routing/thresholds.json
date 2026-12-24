@@ -1,0 +1,304 @@
+{
+  "schema_version": "1.0.0",
+  "exemplars_sha256": "d602b97c7a0d914d0698259f17976165d24e7cac74a223b949ebec04950d101a",
+  "active_profile": "siliconflow:BAAI/bge-m3:1024",
+  "updated_at": "2026-12-24T06:51:28.607655+00:00",
+  "profiles": {
+    "local_semantic:local-semantic-ngram-v1:1024": {
+      "embedding_engine": "local_semantic",
+      "embedding_model": "local-semantic-ngram-v1",
+      "embedding_dim": 1024,
+      "engine_fingerprint": "local_semantic:local-semantic-ngram-v1:1024",
+      "exemplars_sha256": "d602b97c7a0d914d0698259f17976165d24e7cac74a223b949ebec04950d101a",
+      "tau_hi": 0.2,
+      "tau_lo": 0.1,
+      "delta": 0.085,
+      "calibration_metrics": {
+        "split": "dev",
+        "leave_one_out": true,
+        "per_label_k": 3,
+        "total_dev_queries": 221,
+        "hit_count": 95,
+        "coverage": 0.429864,
+        "hit_precision": 0.989474,
+        "ambiguous_count": 114,
+        "ambiguous_top3_recall": 0.921739,
+        "miss_count": 12,
+        "overall_top1_accuracy": 0.742081,
+        "overall_top3_recall": 0.950226,
+        "min_precision_target": 0.98,
+        "min_hits": 5,
+        "safe_zero_hit_fallback": false,
+        "constant_confidence_baseline": 0.9,
+        "ece_constant": 0.157919,
+        "ece_calibrated": 0.0,
+        "hit_ece_constant": 0.089474,
+        "hit_ece_calibrated": 0.0
+      },
+      "confidence_buckets": [
+        {
+          "min_score": 0.0,
+          "max_score": 0.1,
+          "count": 12,
+          "correct": 5,
+          "precision": 0.416667,
+          "calibrated_confidence": 0.416667
+        },
+        {
+          "min_score": 0.1,
+          "max_score": 0.2,
+          "count": 69,
+          "correct": 41,
+          "precision": 0.594203,
+          "calibrated_confidence": 0.594203
+        },
+        {
+          "min_score": 0.2,
+          "max_score": 0.3,
+          "count": 72,
+          "correct": 51,
+          "precision": 0.708333,
+          "calibrated_confidence": 0.708333
+        },
+        {
+          "min_score": 0.3,
+          "max_score": 0.4,
+          "count": 38,
+          "correct": 37,
+          "precision": 0.973684,
+          "calibrated_confidence": 0.973684
+        },
+        {
+          "min_score": 0.4,
+          "max_score": 0.5,
+          "count": 29,
+          "correct": 29,
+          "precision": 1.0,
+          "calibrated_confidence": 1.0
+        },
+        {
+          "min_score": 0.5,
+          "max_score": 0.6,
+          "count": 0,
+          "correct": 0,
+          "precision": 0.0,
+          "calibrated_confidence": 0.742081
+        },
+        {
+          "min_score": 0.6,
+          "max_score": 0.7,
+          "count": 1,
+          "correct": 1,
+          "precision": 1.0,
+          "calibrated_confidence": 1.0
+        },
+        {
+          "min_score": 0.7,
+          "max_score": 0.8,
+          "count": 0,
+          "correct": 0,
+          "precision": 0.0,
+          "calibrated_confidence": 0.742081
+        },
+        {
+          "min_score": 0.8,
+          "max_score": 0.9,
+          "count": 0,
+          "correct": 0,
+          "precision": 0.0,
+          "calibrated_confidence": 0.742081
+        },
+        {
+          "min_score": 0.9,
+          "max_score": 1.0,
+          "count": 0,
+          "correct": 0,
+          "precision": 0.0,
+          "calibrated_confidence": 0.742081
+        }
+      ],
+      "hit_confidence_buckets": [
+        {
+          "min_score": 0.0,
+          "max_score": 0.2646,
+          "count": 19,
+          "correct": 19,
+          "precision": 1.0,
+          "calibrated_confidence": 1.0
+        },
+        {
+          "min_score": 0.2646,
+          "max_score": 0.3314,
+          "count": 20,
+          "correct": 19,
+          "precision": 0.95,
+          "calibrated_confidence": 0.95
+        },
+        {
+          "min_score": 0.3314,
+          "max_score": 0.3791,
+          "count": 19,
+          "correct": 19,
+          "precision": 1.0,
+          "calibrated_confidence": 1.0
+        },
+        {
+          "min_score": 0.3791,
+          "max_score": 0.4176,
+          "count": 19,
+          "correct": 19,
+          "precision": 1.0,
+          "calibrated_confidence": 1.0
+        },
+        {
+          "min_score": 0.4176,
+          "max_score": 1.0,
+          "count": 18,
+          "correct": 18,
+          "precision": 1.0,
+          "calibrated_confidence": 1.0
+        }
+      ]
+    },
+    "siliconflow:BAAI/bge-m3:1024": {
+      "embedding_engine": "siliconflow",
+      "embedding_model": "BAAI/bge-m3",
+      "embedding_dim": 1024,
+      "engine_fingerprint": "siliconflow:BAAI/bge-m3:1024",
+      "exemplars_sha256": "d602b97c7a0d914d0698259f17976165d24e7cac74a223b949ebec04950d101a",
+      "tau_hi": 0.75,
+      "tau_lo": 0.1,
+      "delta": 0.095,
+      "calibration_metrics": {
+        "split": "dev",
+        "leave_one_out": true,
+        "per_label_k": 3,
+        "total_dev_queries": 221,
+        "hit_count": 59,
+        "coverage": 0.266968,
+        "hit_precision": 0.983051,
+        "ambiguous_count": 162,
+        "ambiguous_top3_recall": 1.0,
+        "miss_count": 0,
+        "overall_top1_accuracy": 0.864253,
+        "overall_top3_recall": 0.986425,
+        "min_precision_target": 0.98,
+        "min_hits": 5,
+        "safe_zero_hit_fallback": false,
+        "constant_confidence_baseline": 0.9,
+        "ece_constant": 0.035747,
+        "ece_calibrated": 0.0,
+        "hit_ece_constant": 0.083051,
+        "hit_ece_calibrated": 0.0
+      },
+      "confidence_buckets": [
+        {
+          "min_score": 0.0,
+          "max_score": 0.1,
+          "count": 0,
+          "correct": 0,
+          "precision": 0.0,
+          "calibrated_confidence": 0.864253
+        },
+        {
+          "min_score": 0.1,
+          "max_score": 0.2,
+          "count": 0,
+          "correct": 0,
+          "precision": 0.0,
+          "calibrated_confidence": 0.864253
+        },
+        {
+          "min_score": 0.2,
+          "max_score": 0.3,
+          "count": 0,
+          "correct": 0,
+          "precision": 0.0,
+          "calibrated_confidence": 0.864253
+        },
+        {
+          "min_score": 0.3,
+          "max_score": 0.4,
+          "count": 0,
+          "correct": 0,
+          "precision": 0.0,
+          "calibrated_confidence": 0.864253
+        },
+        {
+          "min_score": 0.4,
+          "max_score": 0.5,
+          "count": 2,
+          "correct": 2,
+          "precision": 1.0,
+          "calibrated_confidence": 1.0
+        },
+        {
+          "min_score": 0.5,
+          "max_score": 0.6,
+          "count": 7,
+          "correct": 7,
+          "precision": 1.0,
+          "calibrated_confidence": 1.0
+        },
+        {
+          "min_score": 0.6,
+          "max_score": 0.7,
+          "count": 43,
+          "correct": 35,
+          "precision": 0.813953,
+          "calibrated_confidence": 0.813953
+        },
+        {
+          "min_score": 0.7,
+          "max_score": 0.8,
+          "count": 113,
+          "correct": 98,
+          "precision": 0.867257,
+          "calibrated_confidence": 0.867257
+        },
+        {
+          "min_score": 0.8,
+          "max_score": 0.9,
+          "count": 54,
+          "correct": 47,
+          "precision": 0.87037,
+          "calibrated_confidence": 0.87037
+        },
+        {
+          "min_score": 0.9,
+          "max_score": 1.0,
+          "count": 2,
+          "correct": 2,
+          "precision": 1.0,
+          "calibrated_confidence": 1.0
+        }
+      ],
+      "hit_confidence_buckets": [
+        {
+          "min_score": 0.0,
+          "max_score": 0.806,
+          "count": 20,
+          "correct": 20,
+          "precision": 1.0,
+          "calibrated_confidence": 1.0
+        },
+        {
+          "min_score": 0.806,
+          "max_score": 0.8315,
+          "count": 20,
+          "correct": 20,
+          "precision": 1.0,
+          "calibrated_confidence": 1.0
+        },
+        {
+          "min_score": 0.8315,
+          "max_score": 1.0,
+          "count": 19,
+          "correct": 18,
+          "precision": 0.947368,
+          "calibrated_confidence": 0.947368
+        }
+      ]
+    }
+  }
+}

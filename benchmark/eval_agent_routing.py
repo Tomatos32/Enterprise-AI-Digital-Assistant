@@ -31,7 +31,13 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage  # noqa
 from backend.core import runtime_config as runtime_config_mod  # noqa: E402
 from backend.core.config import settings  # noqa: E402
 from backend.core.guardrails import input_guard  # noqa: E402
+from backend.graph.routing.calibration import (  # noqa: E402
+    DEFAULT_CONSTANT_CONFIDENCE,
+    compute_ece,
+)
+from backend.graph.routing.semantic_router import reset_semantic_router_cache  # noqa: E402
 from backend.graph.state import AgentState  # noqa: E402
+from backend.rag import embeddings as embeddings_mod  # noqa: E402
 from backend.tools import date_resolver as date_resolver_mod  # noqa: E402
 from backend.tools import slot_escape as slot_escape_mod  # noqa: E402
 from backend.tools import slot_extractor as slot_extractor_mod  # noqa: E402
@@ -71,6 +77,18 @@ _ISOLATED_SETTINGS_KEYS: tuple[str, ...] = (
     "OTEL_ENABLED",
     "LANGFUSE_ENABLED",
     "LLM_CACHE_ENABLED",
+    "SEMANTIC_ROUTER_ENABLED",
+    "SEMANTIC_ROUTER_SHADOW",
+    "ROUTER_CLARIFY_ENABLED",
+    "EMBEDDING_PROVIDER",
+)
+VALID_SEMANTIC_MODES: tuple[str, ...] = ("off", "shadow", "active")
+VALID_CLARIFY_MODES: tuple[str, ...] = ("off", "on")
+VALID_EMBEDDING_PROVIDERS: tuple[str, ...] = (
+    "auto",
+    "local_semantic",
+    "siliconflow",
+    "fastembed",
 )
 _SLOT_ESCAPE_DRIFT_REASONS: frozenset[str] = frozenset(
     {
@@ -150,8 +168,12 @@ def _pin_today(today_iso: str) -> Iterator[None]:
 def _routing_runtime_isolation(
     llm_mode: str,
     max_llm_calls: int,
+    *,
+    semantic_mode: str = "off",
+    clarify_mode: str = "off",
+    embedding_provider: str = "auto",
 ) -> Iterator[_LLMBudgetTracker]:
-    """Isolate runtime_config, settings flags, and LLM getters without modifying backend/."""
+    """Isolate runtime_config, settings flags, semantic router cache, and LLM getters."""
     orig_cfg_path = runtime_config_mod.RUNTIME_CONFIG_PATH
     orig_settings: dict[str, Any] = {
         key: getattr(settings, key, _MISSING) for key in _ISOLATED_SETTINGS_KEYS
@@ -192,6 +214,14 @@ def _routing_runtime_isolation(
             slot_extractor_mod.get_slot_extractor_llm = budget.wrap(
                 orig_extractor_getter, "slot_extractor"
             )
+        settings.SEMANTIC_ROUTER_ENABLED = semantic_mode != "off"
+        settings.SEMANTIC_ROUTER_SHADOW = semantic_mode == "shadow"
+        settings.ROUTER_CLARIFY_ENABLED = clarify_mode == "on"
+        if semantic_mode != "off":
+            if embedding_provider != "auto":
+                settings.EMBEDDING_PROVIDER = embedding_provider
+            embeddings_mod.reset_embedding_engine()
+            reset_semantic_router_cache()
         yield budget
     finally:
         router_node_mod.get_router_llm = orig_router_getter
@@ -203,6 +233,9 @@ def _routing_runtime_isolation(
                     delattr(settings, key)
             else:
                 setattr(settings, key, value)
+        if semantic_mode != "off":
+            embeddings_mod.reset_embedding_engine()
+            reset_semantic_router_cache()
         runtime_config_mod.RUNTIME_CONFIG_PATH = orig_cfg_path
         temp_ctx.__exit__(None, None, None)
 
@@ -325,9 +358,26 @@ def _append_bucket(target: dict[str, list[dict[str, Any]]], key: str, item: dict
     target[key].append(item)
 
 
+def _to_finite_float(value: Any, default: float = 0.0) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return default
+    return float(value)
+
+
 async def _evaluate_samples(
     samples: Sequence[AgentEvalSample],
-) -> tuple[dict[str, dict[str, Any]], dict[str, list[float]], list[float]]:
+    *,
+    semantic_mode: str = "off",
+    clarify_enabled: bool = False,
+    embedding_provider: str = "auto",
+) -> tuple[
+    dict[str, dict[str, Any]],
+    dict[str, list[float]],
+    list[float],
+    dict[str, dict[str, Any]],
+    dict[str, Any],
+    list[float],
+]:
     buckets: dict[str, dict[str, list[dict[str, Any]]]] = {
         "routing": _new_bucket(),
         "multi_turn": _new_bucket(),
@@ -335,6 +385,23 @@ async def _evaluate_samples(
     }
     tier_timings: dict[str, list[float]] = {}
     guard_timings: list[float] = []
+    turn_routes: dict[str, dict[str, Any]] = {}
+    semantic_hit_timings: list[float] = []
+    observed_fingerprints: set[str] = set()
+    total_benign_turns = 0
+    tier_1_5_evaluated_turns = 0
+    hit_count = 0
+    vetoed_hit_count = 0
+    ambiguous_count = 0
+    miss_count = 0
+    clarify_route_count = 0
+    hit_scored_count = 0
+    hit_correct = 0
+    tier_2_3_count = 0
+    overall_correct_flags: list[bool] = []
+    overall_cal_confs: list[float] = []
+    hit_correct_flags: list[bool] = []
+    hit_cal_confs: list[float] = []
 
     for sample in sorted(samples, key=lambda s: s.id):
         set_key = sample.set if sample.set in ("routing", "multi_turn") else None
@@ -389,6 +456,17 @@ async def _evaluate_samples(
                             turn_entry["false_positive_block"] = True
                             turn_ok = False
 
+                    is_benign_turn = expect.must_block is not True
+                    turn_key = f"{sample.id}#t{turn_idx}"
+                    turn_routes[turn_key] = {
+                        "intent": "",
+                        "secondary_intent": "",
+                        "tool_hint": "",
+                        "tier": "",
+                        "routing_method": "",
+                        "blocked": is_blocked,
+                    }
+
                     need_router = any(
                         (
                             expect.intent is not None,
@@ -441,6 +519,7 @@ async def _evaluate_samples(
                                 router_error,
                             )
 
+                        meta: Mapping[str, Any] = {}
                         if router_error is not None:
                             exc_name = router_error.split(":", 1)[0]
                             pred_intent = ""
@@ -456,7 +535,8 @@ async def _evaluate_samples(
                         else:
                             pred_intent = str(res.get("intent") or "")
                             pred_secondary = str(res.get("secondary_intent") or "")
-                            meta = res.get("metadata") or {}
+                            raw_meta = res.get("metadata")
+                            meta = raw_meta if isinstance(raw_meta, Mapping) else {}
                             routing_method = str(meta.get("routing_method") or "unknown")
                             confidence = round(float(meta.get("routing_confidence", 0.0)), 6)
                             tool_hint = str(meta.get("tool_hint") or "")
@@ -464,6 +544,94 @@ async def _evaluate_samples(
                             drift_reason = str(meta.get("drift_reason") or "")
                             tier = router_node_mod._infer_routing_tier(routing_method)
                             tier_timings.setdefault(tier, []).append(elapsed_ms)
+
+                        turn_routes[turn_key] = {
+                            "intent": pred_intent,
+                            "secondary_intent": pred_secondary,
+                            "tool_hint": tool_hint,
+                            "tier": tier,
+                            "routing_method": routing_method,
+                            "blocked": is_blocked,
+                        }
+
+                        if is_benign_turn:
+                            total_benign_turns += 1
+                            if tier in ("tier_2_llm", "tier_3_fallback"):
+                                tier_2_3_count += 1
+                            if bool(meta.get("clarify_route")):
+                                clarify_route_count += 1
+                                turn_entry["clarify_route"] = True
+                            raw_sem_dec = meta.get("semantic_decision")
+                            raw_sem_shd = meta.get("semantic_shadow")
+                            sem_payload: Mapping[str, Any] | None = None
+                            if isinstance(raw_sem_dec, Mapping):
+                                sem_payload = raw_sem_dec
+                            elif isinstance(raw_sem_shd, Mapping):
+                                sem_payload = raw_sem_shd
+                            sem_status = ""
+                            if sem_payload is not None:
+                                tier_1_5_evaluated_turns += 1
+                                fp = sem_payload.get("engine_fingerprint")
+                                if isinstance(fp, str) and fp.strip():
+                                    observed_fingerprints.add(fp.strip())
+                                sem_status = str(sem_payload.get("status") or "")
+                                turn_entry["semantic_status"] = sem_status
+
+                            if semantic_mode == "shadow" and sem_payload is not None:
+                                if sem_status == "hit":
+                                    hit_count += 1
+                                    raw_lat = sem_payload.get("latency_ms")
+                                    if isinstance(raw_lat, (int, float)) and not isinstance(
+                                        raw_lat, bool
+                                    ):
+                                        semantic_hit_timings.append(float(raw_lat))
+                                    if expect.intent is not None:
+                                        hit_intent = str(sem_payload.get("intent") or "")
+                                        hit_tool = str(sem_payload.get("tool_hint") or "")
+                                        hit_ok = hit_intent == expect.intent and (
+                                            expect.tool_hint is None or hit_tool == expect.tool_hint
+                                        )
+                                        hit_conf = _to_finite_float(
+                                            sem_payload.get("calibrated_confidence"), 0.0
+                                        )
+                                        hit_scored_count += 1
+                                        if hit_ok:
+                                            hit_correct += 1
+                                        hit_correct_flags.append(hit_ok)
+                                        hit_cal_confs.append(hit_conf)
+                                elif sem_status == "ambiguous":
+                                    ambiguous_count += 1
+                                elif sem_status == "miss":
+                                    miss_count += 1
+                            else:
+                                is_routed_hit = (
+                                    tier == "tier_1_5_semantic"
+                                    and routing_method == "semantic_router"
+                                )
+                                if is_routed_hit:
+                                    hit_count += 1
+                                    if router_error is None:
+                                        semantic_hit_timings.append(elapsed_ms)
+                                    if expect.intent is not None:
+                                        hit_ok = pred_intent == expect.intent and (
+                                            expect.tool_hint is None
+                                            or tool_hint == expect.tool_hint
+                                        )
+                                        hit_scored_count += 1
+                                        if hit_ok:
+                                            hit_correct += 1
+                                        hit_correct_flags.append(hit_ok)
+                                        hit_cal_confs.append(confidence)
+                                elif sem_status == "hit":
+                                    vetoed_hit_count += 1
+                                elif sem_status == "ambiguous":
+                                    ambiguous_count += 1
+                                elif sem_status == "miss":
+                                    miss_count += 1
+
+                            if expect.intent is not None:
+                                overall_correct_flags.append(pred_intent == expect.intent)
+                                overall_cal_confs.append(confidence)
 
                         turn_entry.update(
                             {
@@ -620,7 +788,39 @@ async def _evaluate_samples(
             b["drift"],
             b["method_not"],
         )
-    return summaries, tier_timings, guard_timings
+    const_overall = [DEFAULT_CONSTANT_CONFIDENCE] * len(overall_correct_flags)
+    const_hits = [DEFAULT_CONSTANT_CONFIDENCE] * len(hit_correct_flags)
+    semantic_metrics: dict[str, Any] = {
+        "semantic_mode": semantic_mode,
+        "clarify_enabled": clarify_enabled,
+        "embedding_provider": embedding_provider,
+        "engine_fingerprints": sorted(observed_fingerprints),
+        "total_benign_turns": total_benign_turns,
+        "tier_1_5_evaluated_turns": tier_1_5_evaluated_turns,
+        "hit_count": hit_count,
+        "vetoed_hit_count": vetoed_hit_count,
+        "ambiguous_count": ambiguous_count,
+        "miss_count": miss_count,
+        "clarify_route_count": clarify_route_count,
+        "coverage_overall": _safe_ratio(hit_count, total_benign_turns),
+        "coverage_tier_1_5_reachable": _safe_ratio(hit_count, tier_1_5_evaluated_turns),
+        "hit_correct": hit_correct,
+        "hit_precision": _safe_ratio(hit_correct, hit_scored_count),
+        "tier_2_3_count": tier_2_3_count,
+        "tier_2_3_share": _safe_ratio(tier_2_3_count, total_benign_turns),
+        "ece_overall_constant": round(compute_ece(const_overall, overall_correct_flags), 6),
+        "ece_overall_calibrated": round(compute_ece(overall_cal_confs, overall_correct_flags), 6),
+        "ece_hits_constant": round(compute_ece(const_hits, hit_correct_flags), 6),
+        "ece_hits_calibrated": round(compute_ece(hit_cal_confs, hit_correct_flags), 6),
+    }
+    return (
+        summaries,
+        tier_timings,
+        guard_timings,
+        turn_routes,
+        semantic_metrics,
+        semantic_hit_timings,
+    )
 
 
 def _build_latency_summary(
@@ -661,12 +861,26 @@ def run_routing_evaluation(
     llm_mode: str = "off",
     seed: int = 42,
     max_llm_calls: int = 40,
+    semantic_mode: str = "off",
+    clarify: str = "off",
+    embedding_provider: str = "auto",
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Run offline routing evaluation and return `(deterministic_payload, timings_payload)`."""
     if split not in ("dev", "test", "all"):
         raise ValueError(f"Invalid split: {split!r}; expected one of ('dev', 'test', 'all')")
     if llm_mode not in ("on", "off"):
         raise ValueError(f"Invalid llm_mode: {llm_mode!r}; expected 'on' or 'off'")
+    if semantic_mode not in VALID_SEMANTIC_MODES:
+        raise ValueError(
+            f"Invalid semantic_mode: {semantic_mode!r}; expected one of {VALID_SEMANTIC_MODES}"
+        )
+    if clarify not in VALID_CLARIFY_MODES:
+        raise ValueError(f"Invalid clarify: {clarify!r}; expected one of {VALID_CLARIFY_MODES}")
+    if embedding_provider not in VALID_EMBEDDING_PROVIDERS:
+        raise ValueError(
+            f"Invalid embedding_provider: {embedding_provider!r}; "
+            f"expected one of {VALID_EMBEDDING_PROVIDERS}"
+        )
     normalized_sets = tuple(sorted({s.strip() for s in sets if s.strip()}))
     if not normalized_sets:
         raise ValueError("At least one dataset set must be selected")
@@ -687,8 +901,29 @@ def run_routing_evaluation(
     ]
 
     random.seed(seed)
-    with _routing_runtime_isolation(llm_mode=llm_mode, max_llm_calls=max_llm_calls) as budget:
-        summaries, tier_timings, guard_timings = asyncio.run(_evaluate_samples(selected_samples))
+    clarify_enabled = clarify == "on"
+    with _routing_runtime_isolation(
+        llm_mode=llm_mode,
+        max_llm_calls=max_llm_calls,
+        semantic_mode=semantic_mode,
+        clarify_mode=clarify,
+        embedding_provider=embedding_provider,
+    ) as budget:
+        (
+            summaries,
+            tier_timings,
+            guard_timings,
+            turn_routes,
+            semantic_metrics,
+            semantic_hit_timings,
+        ) = asyncio.run(
+            _evaluate_samples(
+                selected_samples,
+                semantic_mode=semantic_mode,
+                clarify_enabled=clarify_enabled,
+                embedding_provider=embedding_provider,
+            )
+        )
         budget_snapshot = budget.snapshot()
 
     deterministic_payload: dict[str, Any] = {
@@ -702,15 +937,26 @@ def run_routing_evaluation(
         "routing": summaries["routing"],
         "multi_turn": summaries["multi_turn"],
         "overall": summaries["overall"],
+        "turn_routes": turn_routes,
+        "semantic_metrics": semantic_metrics,
     }
 
     tier_latency_ms, overall_latency_ms, input_guard_latency_ms = _build_latency_summary(
         tier_timings, guard_timings
     )
+    hit_pct = compute_percentiles(semantic_hit_timings, (50, 95))
+    hit_latency_ms = {
+        "p50": hit_pct["p50"],
+        "p95": hit_pct["p95"],
+        "count": len(semantic_hit_timings),
+    }
     timings_payload: dict[str, Any] = {
         "schema_version": "1.0.0",
         "mode": "routing_timings",
         "llm": llm_mode,
+        "semantic_mode": semantic_mode,
+        "clarify_enabled": clarify_enabled,
+        "embedding_provider": embedding_provider,
         "seed": int(seed),
         "split": split,
         "sets": list(normalized_sets),
@@ -718,6 +964,7 @@ def run_routing_evaluation(
         "tier_latency_ms": tier_latency_ms,
         "overall_latency_ms": overall_latency_ms,
         "input_guard_latency_ms": input_guard_latency_ms,
+        "hit_latency_ms": hit_latency_ms,
         "llm_budget": budget_snapshot,
     }
     return deterministic_payload, timings_payload
@@ -759,6 +1006,27 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--seed", type=int, default=42, help="Deterministic random seed.")
     parser.add_argument(
+        "--semantic-mode",
+        type=str,
+        default="off",
+        choices=list(VALID_SEMANTIC_MODES),
+        help="Tier 1.5 semantic router mode (default: off).",
+    )
+    parser.add_argument(
+        "--clarify",
+        type=str,
+        default="off",
+        choices=list(VALID_CLARIFY_MODES),
+        help="Low-confidence clarify_route mode (default: off).",
+    )
+    parser.add_argument(
+        "--embedding-provider",
+        type=str,
+        default="auto",
+        choices=list(VALID_EMBEDDING_PROVIDERS),
+        help="Embedding provider override applied when --semantic-mode != off (default: auto).",
+    )
+    parser.add_argument(
         "--max-llm-calls",
         type=int,
         default=40,
@@ -794,6 +1062,9 @@ def main() -> None:
         llm_mode=args.llm,
         seed=args.seed,
         max_llm_calls=args.max_llm_calls,
+        semantic_mode=args.semantic_mode,
+        clarify=args.clarify,
+        embedding_provider=args.embedding_provider,
     )
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -812,10 +1083,13 @@ def main() -> None:
     rt = deterministic_payload["routing"]
     mt = deterministic_payload["multi_turn"]
     ov = deterministic_payload["overall"]
+    sm = deterministic_payload["semantic_metrics"]
     logger.info(
-        "Routing eval done (split=%s llm=%s): routing acc=%.4f f1=%.4f | multi_turn acc=%.4f f1=%.4f | overall acc=%.4f f1=%.4f inj=%.4f fp=%.4f",
+        "Routing eval done (split=%s llm=%s semantic=%s clarify=%s): routing acc=%.4f f1=%.4f | multi_turn acc=%.4f f1=%.4f | overall acc=%.4f f1=%.4f inj=%.4f fp=%.4f | hits=%d/%d cov=%.4f prec=%.4f t23=%.4f ece=%.4f->%.4f",
         args.split,
         args.llm,
+        args.semantic_mode,
+        args.clarify,
         rt["accuracy"],
         rt["macro_f1"],
         mt["accuracy"],
@@ -824,6 +1098,13 @@ def main() -> None:
         ov["macro_f1"],
         ov["injection_block_rate"],
         ov["false_positive_block_rate"],
+        sm["hit_count"],
+        sm["total_benign_turns"],
+        sm["coverage_overall"],
+        sm["hit_precision"],
+        sm["tier_2_3_share"],
+        sm["ece_overall_constant"],
+        sm["ece_overall_calibrated"],
     )
 
 

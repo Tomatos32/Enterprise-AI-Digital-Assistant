@@ -439,6 +439,7 @@ _INTENT_LABELS: List[Tuple[str, str]] = [
 _TIER_LABELS: List[Tuple[str, str]] = [
     ("tier_0_override", "显式覆盖与结构化调用"),
     ("tier_1_directive", "确定性指令/数据源"),
+    ("tier_1_5_semantic", "语义向量路由"),
     ("tier_1_guard", "确定性规则护栏"),
     ("tier_2_llm", "轻量认知分类器"),
     ("tier_3_fallback", "多轮规则降级兜底"),

@@ -7,7 +7,7 @@ import json
 import logging
 import re
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 import uuid
 from fastapi import APIRouter, HTTPException, Query, WebSocket, WebSocketDisconnect
 from starlette.websockets import WebSocketState
@@ -47,6 +47,22 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="", tags=["WebSocket Chat"])
 _mock_pending_interrupts: Dict[str, Dict[str, Any]] = {}
+_INTERNAL_WS_METADATA_KEYS = frozenset(
+    {
+        "semantic_top3",
+        "semantic_shadow",
+        "semantic_decision",
+        "clarify_route",
+        "clarify_candidates",
+    }
+)
+
+
+def strip_internal_ws_metadata(raw_meta: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
+    """Removes internal routing and clarification metadata keys from WS-facing dicts."""
+    if not raw_meta or not isinstance(raw_meta, Mapping):
+        return {}
+    return {k: v for k, v in raw_meta.items() if k not in _INTERNAL_WS_METADATA_KEYS}
 
 
 class ConnectionManager:
@@ -1025,7 +1041,7 @@ async def process_ws_chat_stream(
     request_id = str(data.get("request_id") or "").strip() or f"req_{trace_id[:12]}"
     set_trace_context(trace_id=trace_id)
 
-    metadata = (data.get("metadata") or {}).copy()
+    metadata = strip_internal_ws_metadata(data.get("metadata") or {})
     metadata["thread_id"] = thread_id
     metadata["session_id"] = session_id
     metadata["trace_id"] = trace_id
@@ -1252,7 +1268,7 @@ async def process_ws_chat_stream(
                     output = event.get("data", {}).get("output", {})
                     context = output.get("context", []) if isinstance(output, dict) else []
                     effective_min_score = resolve_effective_min_score(get_runtime_config())
-                    output_meta = output.get("metadata", {}) if isinstance(output, dict) else {}
+                    output_meta = strip_internal_ws_metadata(output.get("metadata")) if isinstance(output, dict) else {}
                     if context and not _is_low_confidence_context(context, min_score=effective_min_score):
                         if isinstance(output_meta, dict) and output_meta.get("retrieval_retried"):
                             retry_title = "补充查阅"
@@ -1631,7 +1647,8 @@ async def process_ws_chat_stream(
 
             raw_final_meta = final_values.get("metadata") if isinstance(final_values, dict) else {}
             final_meta: Dict[str, Any] = raw_final_meta if isinstance(raw_final_meta, dict) else {}
-            answer_kind = final_meta.get("answer_kind")
+            public_final_meta = strip_internal_ws_metadata(final_meta)
+            answer_kind = public_final_meta.get("answer_kind")
             complete_payload: Dict[str, Any] = {
                 "type": "complete",
                 "thread_id": thread_id,

@@ -74,6 +74,10 @@ class Settings(BaseSettings):
     # Cognitive Intent Router, Contextual Query Rewriter & Semantic Slot Extractor Config
     ROUTER_LLM_ENABLED: bool = True
     ROUTER_LLM_TIMEOUT: float = 5.0
+    SEMANTIC_ROUTER_ENABLED: bool = False
+    SEMANTIC_ROUTER_SHADOW: bool = True
+    ROUTER_CLARIFY_ENABLED: bool = False
+    ROUTER_CLARIFY_CONFIDENCE_THRESHOLD: float = 0.5
     QUERY_REWRITER_LLM_ENABLED: bool = True
     QUERY_REWRITER_LLM_TIMEOUT: float = 5.0
     SLOT_EXTRACTOR_LLM_ENABLED: bool = True

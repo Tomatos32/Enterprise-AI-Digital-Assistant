@@ -41,6 +41,9 @@ WHITELIST_KEYS = (
     "system_prompt_instruction",
     "router_llm_enabled",
     "router_llm_timeout",
+    "semantic_router_enabled",
+    "semantic_router_shadow",
+    "router_clarify_enabled",
     "query_rewriter_llm_enabled",
     "query_rewriter_llm_timeout",
     "slot_extractor_llm_enabled",
@@ -94,6 +97,9 @@ _BASELINE: Dict[str, Any] = {
     "system_prompt_instruction": "",
     "router_llm_enabled": bool(getattr(settings, "ROUTER_LLM_ENABLED", True)),
     "router_llm_timeout": float(getattr(settings, "ROUTER_LLM_TIMEOUT", 5.0)),
+    "semantic_router_enabled": bool(getattr(settings, "SEMANTIC_ROUTER_ENABLED", False)),
+    "semantic_router_shadow": bool(getattr(settings, "SEMANTIC_ROUTER_SHADOW", True)),
+    "router_clarify_enabled": bool(getattr(settings, "ROUTER_CLARIFY_ENABLED", False)),
     "query_rewriter_llm_enabled": bool(getattr(settings, "QUERY_REWRITER_LLM_ENABLED", True)),
     "query_rewriter_llm_timeout": float(getattr(settings, "QUERY_REWRITER_LLM_TIMEOUT", 5.0)),
     "slot_extractor_llm_enabled": bool(getattr(settings, "SLOT_EXTRACTOR_LLM_ENABLED", True)),
@@ -128,6 +134,9 @@ class RuntimeConfigValues(BaseModel):
     system_prompt_instruction: str = Field(default="", max_length=2000)
     router_llm_enabled: bool = True
     router_llm_timeout: float = Field(default=5.0, ge=0.2, le=15.0, allow_inf_nan=False)
+    semantic_router_enabled: bool = False
+    semantic_router_shadow: bool = True
+    router_clarify_enabled: bool = False
     query_rewriter_llm_enabled: bool = True
     query_rewriter_llm_timeout: float = Field(default=5.0, ge=0.2, le=15.0, allow_inf_nan=False)
     slot_extractor_llm_enabled: bool = True
@@ -201,6 +210,9 @@ def _sync_to_settings(cfg: RuntimeConfigValues) -> None:
     settings.RERANK_LOCAL_DEVICE = cfg.rerank_local_device
     settings.ROUTER_LLM_ENABLED = cfg.router_llm_enabled
     settings.ROUTER_LLM_TIMEOUT = cfg.router_llm_timeout
+    settings.SEMANTIC_ROUTER_ENABLED = cfg.semantic_router_enabled
+    settings.SEMANTIC_ROUTER_SHADOW = cfg.semantic_router_shadow
+    settings.ROUTER_CLARIFY_ENABLED = cfg.router_clarify_enabled
     settings.QUERY_REWRITER_LLM_ENABLED = cfg.query_rewriter_llm_enabled
     settings.QUERY_REWRITER_LLM_TIMEOUT = cfg.query_rewriter_llm_timeout
     settings.SLOT_EXTRACTOR_LLM_ENABLED = cfg.slot_extractor_llm_enabled
@@ -326,6 +338,9 @@ def get_runtime_config() -> RuntimeConfigValues:
             system_prompt_instruction=_META.system_prompt_instruction,
             router_llm_enabled=bool(getattr(settings, "ROUTER_LLM_ENABLED", True)),
             router_llm_timeout=_clamp_timeout(getattr(settings, "ROUTER_LLM_TIMEOUT", 5.0)),
+            semantic_router_enabled=bool(getattr(settings, "SEMANTIC_ROUTER_ENABLED", False)),
+            semantic_router_shadow=bool(getattr(settings, "SEMANTIC_ROUTER_SHADOW", True)),
+            router_clarify_enabled=bool(getattr(settings, "ROUTER_CLARIFY_ENABLED", False)),
             query_rewriter_llm_enabled=bool(getattr(settings, "QUERY_REWRITER_LLM_ENABLED", True)),
             query_rewriter_llm_timeout=_clamp_timeout(getattr(settings, "QUERY_REWRITER_LLM_TIMEOUT", 5.0)),
             slot_extractor_llm_enabled=bool(getattr(settings, "SLOT_EXTRACTOR_LLM_ENABLED", True)),

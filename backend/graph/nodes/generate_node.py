@@ -346,6 +346,7 @@ async def generate_node(state: AgentState) -> Dict[str, Any]:
     has_approval_executed = bool(metadata.get("approval_executed"))
     needs_slot_clarification = bool(metadata.get("slot_clarification_needed"))
     is_slot_clarification_cancelled = str(metadata.get("routing_reason") or "").strip() == "slot_clarification_cancelled"
+    is_clarify_route = bool(metadata.get("clarify_route"))
     react_halted = bool(metadata.get("react_halted"))
     agent_draft_answer = _sanitize_internal_text(str(metadata.get("agent_draft_answer") or ""))
     has_agent_outcome = (intent == "agent") or bool(agent_draft_answer) or react_halted or len(turn_tool_msgs) > 1
@@ -369,6 +370,7 @@ async def generate_node(state: AgentState) -> Dict[str, Any]:
         intent == "chat"
         and not slash_command
         and not needs_slot_clarification
+        and not is_clarify_route
         and not has_tool_executed
         and not has_approval_executed
         and _looks_like_symptom_only_fault(last_query)
@@ -425,6 +427,20 @@ async def generate_node(state: AgentState) -> Dict[str, Any]:
                 "[Slot Clarification Cancelled]",
                 "好的，已为您取消当前申请流程。如果后续有其他需要协助的事项，例如查询公司制度、提交工单或办理业务，请随时告诉我。",
             )
+        )
+
+    elif is_clarify_route:
+        from backend.core.llm import LocalEnterpriseChatModel
+        from backend.graph.routing.semantic_router import build_clarify_route_reply
+
+        llm = LocalEnterpriseChatModel(streaming=True)
+        used_local_deterministic = True
+        prompt_mode = "chat"
+        answer_kind = "chat"
+        raw_candidates = metadata.get("clarify_candidates")
+        clarify_candidates = raw_candidates if isinstance(raw_candidates, (list, tuple)) else None
+        dynamic_sections.append(
+            ("[Agent Draft Synthesis]:", build_clarify_route_reply(clarify_candidates))
         )
 
     # 1. Approval Execution Branch (standalone or compound retrieve -> approval)

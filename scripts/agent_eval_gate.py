@@ -39,6 +39,14 @@ DEFAULT_MAX_DROP = 0.005
 DEFAULT_MAX_INCREASE_FP = 0.005
 DEFAULT_MAX_INCREASE_REDUNDANT = 0.05
 DEFAULT_MIN_SIMULATOR_AGREEMENT = 0.80
+SHADOW_COMPARE_FIELDS: tuple[str, ...] = (
+    "intent",
+    "secondary_intent",
+    "tool_hint",
+    "tier",
+    "routing_method",
+    "blocked",
+)
 
 
 def _to_float(value: Any) -> Optional[float]:
@@ -206,6 +214,220 @@ def _check_dataset_hash(
         )
 
 
+def _compare_shadow_turn_routes(
+    reference: Mapping[str, Any],
+    current: Mapping[str, Any],
+    *,
+    checks: list[dict[str, Any]],
+    failures: list[str],
+) -> None:
+    """Enforce zero per-turn routing diff between --shadow-compare and --results."""
+    ref_routes = reference.get("turn_routes")
+    cur_routes = current.get("turn_routes")
+    if not isinstance(ref_routes, Mapping) or not isinstance(cur_routes, Mapping):
+        missing = []
+        if not isinstance(ref_routes, Mapping):
+            missing.append("shadow-compare")
+        if not isinstance(cur_routes, Mapping):
+            missing.append("results")
+        msg = f"shadow_zero_diff failed: turn_routes missing in {', '.join(missing)}"
+        failures.append(msg)
+        checks.append(
+            {
+                "metric": "shadow_zero_diff",
+                "direction": "equal",
+                "baseline": 0,
+                "current": None,
+                "tolerance": 0,
+                "delta": None,
+                "passed": False,
+                "note": "missing_turn_routes",
+            }
+        )
+        return
+
+    all_keys = sorted(set(ref_routes.keys()) | set(cur_routes.keys()))
+    mismatches: list[dict[str, Any]] = []
+    preview_tokens: list[str] = []
+
+    for key in all_keys:
+        if key not in ref_routes:
+            mismatches.append({"turn": str(key), "reason": "extra_in_shadow"})
+            if len(preview_tokens) < 5:
+                preview_tokens.append(f"{key}(extra)")
+            continue
+        if key not in cur_routes:
+            mismatches.append({"turn": str(key), "reason": "missing_in_shadow"})
+            if len(preview_tokens) < 5:
+                preview_tokens.append(f"{key}(missing)")
+            continue
+        ref_entry = ref_routes[key]
+        cur_entry = cur_routes[key]
+        if not isinstance(ref_entry, Mapping) or not isinstance(cur_entry, Mapping):
+            mismatches.append({"turn": str(key), "reason": "invalid_entry_type"})
+            if len(preview_tokens) < 5:
+                preview_tokens.append(f"{key}(invalid)")
+            continue
+        field_diffs: dict[str, dict[str, Any]] = {}
+        diff_parts: list[str] = []
+        for field in SHADOW_COMPARE_FIELDS:
+            ref_val = ref_entry.get(field)
+            cur_val = cur_entry.get(field)
+            if field == "blocked":
+                differs = bool(ref_val) != bool(cur_val)
+            else:
+                differs = ref_val != cur_val
+            if differs:
+                field_diffs[field] = {"off": ref_val, "shadow": cur_val}
+                diff_parts.append(f"{field}: {ref_val}->{cur_val}")
+        if field_diffs:
+            mismatches.append({"turn": str(key), "field_diffs": field_diffs})
+            if len(preview_tokens) < 5:
+                preview_tokens.append(f"{key}({', '.join(diff_parts)})")
+
+    diff_count = len(mismatches)
+    passed = diff_count == 0
+    checks.append(
+        {
+            "metric": "shadow_zero_diff",
+            "direction": "equal",
+            "baseline": 0,
+            "current": diff_count,
+            "tolerance": 0,
+            "delta": diff_count,
+            "passed": passed,
+            "total_turns_compared": len(all_keys),
+            "mismatches_preview": mismatches[:5],
+        }
+    )
+    if not passed:
+        failures.append(
+            f"shadow_zero_diff failed: {diff_count} turn mismatch(es) "
+            f"[{'; '.join(preview_tokens)}]"
+        )
+
+
+def _summarize_semantic_metrics(
+    current_routing: Optional[Mapping[str, Any]],
+    semantic_baseline: Optional[Mapping[str, Any]],
+    *,
+    min_semantic_hit_precision: Optional[float],
+    checks: list[dict[str, Any]],
+    failures: list[str],
+) -> Optional[dict[str, Any]]:
+    """Summarize semantic_metrics when present and enforce optional hit precision floor."""
+    raw_sem = (
+        current_routing.get("semantic_metrics")
+        if isinstance(current_routing, Mapping)
+        else None
+    )
+    if not isinstance(raw_sem, Mapping):
+        if min_semantic_hit_precision is not None:
+            failures.append(
+                "semantic.hit_precision check requested but semantic_metrics missing in results."
+            )
+            checks.append(
+                {
+                    "metric": "semantic.hit_precision",
+                    "direction": "higher",
+                    "baseline": round(min_semantic_hit_precision, 6),
+                    "current": None,
+                    "tolerance": 0.0,
+                    "delta": None,
+                    "passed": False,
+                    "note": "missing_semantic_metrics",
+                }
+            )
+        return None
+
+    summary: dict[str, Any] = {
+        "semantic_mode": raw_sem.get("semantic_mode"),
+        "clarify_enabled": raw_sem.get("clarify_enabled"),
+        "embedding_provider": raw_sem.get("embedding_provider"),
+        "total_benign_turns": raw_sem.get("total_benign_turns"),
+        "tier_1_5_evaluated_turns": raw_sem.get("tier_1_5_evaluated_turns"),
+        "hit_count": raw_sem.get("hit_count"),
+        "ambiguous_count": raw_sem.get("ambiguous_count"),
+        "miss_count": raw_sem.get("miss_count"),
+        "clarify_route_count": raw_sem.get("clarify_route_count"),
+        "coverage_overall": _to_float(raw_sem.get("coverage_overall")),
+        "coverage_tier_1_5_reachable": _to_float(raw_sem.get("coverage_tier_1_5_reachable")),
+        "hit_precision": _to_float(raw_sem.get("hit_precision")),
+        "tier_2_3_share": _to_float(raw_sem.get("tier_2_3_share")),
+        "ece_overall_constant": _to_float(raw_sem.get("ece_overall_constant")),
+        "ece_overall_calibrated": _to_float(raw_sem.get("ece_overall_calibrated")),
+        "ece_hits_constant": _to_float(raw_sem.get("ece_hits_constant")),
+        "ece_hits_calibrated": _to_float(raw_sem.get("ece_hits_calibrated")),
+    }
+    if isinstance(semantic_baseline, Mapping):
+        base_sem = semantic_baseline.get("semantic_metrics")
+        if isinstance(base_sem, Mapping):
+            base_t23 = _to_float(base_sem.get("tier_2_3_share"))
+            cur_t23 = summary["tier_2_3_share"]
+            summary["baseline_tier_2_3_share"] = base_t23
+            if base_t23 is not None and cur_t23 is not None:
+                summary["tier_2_3_share_delta"] = round(cur_t23 - base_t23, 6)
+            base_ece = _to_float(base_sem.get("ece_overall_constant"))
+            cur_ece = summary["ece_overall_calibrated"]
+            summary["baseline_ece_overall_constant"] = base_ece
+            if base_ece is not None and cur_ece is not None:
+                summary["ece_overall_delta_vs_baseline"] = round(cur_ece - base_ece, 6)
+
+    if min_semantic_hit_precision is not None:
+        raw_hits = raw_sem.get("hit_count")
+        hit_count = int(raw_hits) if isinstance(raw_hits, int) and not isinstance(raw_hits, bool) else 0
+        hit_prec = summary["hit_precision"]
+        if hit_count == 0:
+            checks.append(
+                {
+                    "metric": "semantic.hit_precision",
+                    "direction": "higher",
+                    "baseline": round(min_semantic_hit_precision, 6),
+                    "current": None,
+                    "tolerance": 0.0,
+                    "delta": None,
+                    "passed": True,
+                    "note": "zero_hits_safe_fallback",
+                }
+            )
+        elif hit_prec is None:
+            failures.append("semantic.hit_precision missing while hit_count > 0.")
+            checks.append(
+                {
+                    "metric": "semantic.hit_precision",
+                    "direction": "higher",
+                    "baseline": round(min_semantic_hit_precision, 6),
+                    "current": None,
+                    "tolerance": 0.0,
+                    "delta": None,
+                    "passed": False,
+                    "note": "missing_value",
+                }
+            )
+        else:
+            passed = hit_prec + 1e-12 >= min_semantic_hit_precision
+            delta = hit_prec - min_semantic_hit_precision
+            checks.append(
+                {
+                    "metric": "semantic.hit_precision",
+                    "direction": "higher",
+                    "baseline": round(min_semantic_hit_precision, 6),
+                    "current": round(hit_prec, 6),
+                    "tolerance": 0.0,
+                    "threshold": round(min_semantic_hit_precision, 6),
+                    "delta": round(delta, 6),
+                    "passed": passed,
+                }
+            )
+            if not passed:
+                failures.append(
+                    f"semantic.hit_precision below floor: current={hit_prec:.6f} "
+                    f"< min={min_semantic_hit_precision:.6f} (hit_count={hit_count})"
+                )
+
+    return summary
+
+
 def evaluate_gate(
     baseline: Mapping[str, Any],
     current_routing: Optional[Mapping[str, Any]] = None,
@@ -213,6 +435,9 @@ def evaluate_gate(
     current_calibration: Optional[Mapping[str, Any]] = None,
     *,
     allow_dataset_change: bool = False,
+    shadow_compare: Optional[Mapping[str, Any]] = None,
+    semantic_baseline: Optional[Mapping[str, Any]] = None,
+    min_semantic_hit_precision: Optional[float] = None,
 ) -> dict[str, Any]:
     """Compare baseline metrics against current routing, trajectory, and calibration payloads."""
     eff_trajectory: Optional[Mapping[str, Any]] = current_trajectory
@@ -347,15 +572,37 @@ def evaluate_gate(
                 f"(baseline={base_val:.6f}, max_increase={max_increase:.6f})"
             )
 
+    if shadow_compare is not None:
+        if current_routing is None:
+            failures.append("shadow_zero_diff requires --results payload.")
+        else:
+            _compare_shadow_turn_routes(
+                shadow_compare,
+                current_routing,
+                checks=checks,
+                failures=failures,
+            )
+
+    semantic_summary = _summarize_semantic_metrics(
+        current_routing,
+        semantic_baseline,
+        min_semantic_hit_precision=min_semantic_hit_precision,
+        checks=checks,
+        failures=failures,
+    )
+
     if not checks:
         failures.append("No comparable metrics found in supplied result payloads.")
 
-    return {
+    report: dict[str, Any] = {
         "passed": len(failures) == 0,
         "checks": checks,
         "failures": failures,
         "warnings": warnings,
     }
+    if semantic_summary is not None:
+        report["semantic_summary"] = semantic_summary
+    return report
 
 
 def _load_json(path: Path, label: str) -> dict[str, Any]:
@@ -388,6 +635,29 @@ def _format_summary_table(report: Mapping[str, Any]) -> str:
             lines.append(f"{metric:<38} {b_str:>10} {c_str:>10} {'-':>10} {status:>6}")
 
     lines.append("-" * 78)
+    sem = report.get("semantic_summary")
+    if isinstance(sem, Mapping):
+        cov = sem.get("coverage_overall")
+        prec = sem.get("hit_precision")
+        t23 = sem.get("tier_2_3_share")
+        ece_c = sem.get("ece_overall_constant")
+        ece_cal = sem.get("ece_overall_calibrated")
+        cov_s = f"{cov:.4f}" if isinstance(cov, (int, float)) else "n/a"
+        prec_s = f"{prec:.4f}" if isinstance(prec, (int, float)) else "n/a"
+        t23_s = f"{t23:.4f}" if isinstance(t23, (int, float)) else "n/a"
+        ece_c_s = f"{ece_c:.4f}" if isinstance(ece_c, (int, float)) else "n/a"
+        ece_cal_s = f"{ece_cal:.4f}" if isinstance(ece_cal, (int, float)) else "n/a"
+        lines.append(
+            f"Semantic ({sem.get('semantic_mode')}): "
+            f"hits={sem.get('hit_count')}/{sem.get('total_benign_turns')} "
+            f"cov={cov_s} prec={prec_s} tier_2_3={t23_s} ece={ece_c_s}->{ece_cal_s}"
+        )
+        t23_delta = sem.get("tier_2_3_share_delta")
+        if isinstance(t23_delta, (int, float)):
+            lines.append(
+                f"Semantic vs baseline: tier_2_3_delta={t23_delta:+.4f} "
+                f"(base={sem.get('baseline_tier_2_3_share')})"
+            )
     fail_count = len(report.get("failures", []))
     warn_count = len(report.get("warnings", []))
     lines.append(
@@ -430,6 +700,24 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Optional simulator calibration JSON path.",
     )
     parser.add_argument(
+        "--shadow-compare",
+        type=Path,
+        default=None,
+        help="Optional off-mode routing results JSON for turn-by-turn shadow zero-diff check.",
+    )
+    parser.add_argument(
+        "--semantic-baseline",
+        type=Path,
+        default=None,
+        help="Optional off-mode routing results JSON for non-breaking semantic summary deltas.",
+    )
+    parser.add_argument(
+        "--min-semantic-hit-precision",
+        type=float,
+        default=None,
+        help="Optional minimum precision floor [0,1] for semantic hits when hit_count > 0.",
+    )
+    parser.add_argument(
         "--strict-dataset-hash",
         action=argparse.BooleanOptionalAction,
         default=True,
@@ -461,6 +749,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             "Error: provide at least one of --results, --trajectory-results, or --calibration-results.\n"
         )
         return 2
+    if args.shadow_compare is not None and args.results is None:
+        sys.stderr.write("Error: --shadow-compare requires --results.\n")
+        return 2
+    if args.min_semantic_hit_precision is not None and not (
+        0.0 <= args.min_semantic_hit_precision <= 1.0
+    ):
+        sys.stderr.write("Error: --min-semantic-hit-precision must be within [0.0, 1.0].\n")
+        return 2
 
     try:
         baseline = _load_json(args.baseline, "baseline")
@@ -475,6 +771,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.calibration_results is not None
             else None
         )
+        shadow_ref = (
+            _load_json(args.shadow_compare, "shadow-compare")
+            if args.shadow_compare is not None
+            else None
+        )
+        sem_base = (
+            _load_json(args.semantic_baseline, "semantic-baseline")
+            if args.semantic_baseline is not None
+            else None
+        )
     except (FileNotFoundError, ValueError, json.JSONDecodeError, OSError) as exc:
         sys.stderr.write(f"Error: {exc}\n")
         return 2
@@ -486,6 +792,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         current_trajectory=cur_traj,
         current_calibration=cur_cal,
         allow_dataset_change=allow_change,
+        shadow_compare=shadow_ref,
+        semantic_baseline=sem_base,
+        min_semantic_hit_precision=args.min_semantic_hit_precision,
     )
 
     if args.json_out is not None:

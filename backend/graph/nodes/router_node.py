@@ -22,6 +22,12 @@ from backend.core.http_pool import close_if_not_pooled
 from backend.core.llm import get_router_llm
 from backend.core.metrics import record_routing_event
 from backend.core.resilience import async_retry_with_backoff
+from backend.graph.routing.semantic_router import (
+    DEFAULT_CLARIFY_OPTIONS,
+    SemanticDecision,
+    aroute_semantic,
+    is_clarify_route_message,
+)
 from backend.graph.state import AgentState
 from backend.tools.slot_escape import aresolve_clarification_or_escape, inspect_pending_clarification_sync
 from backend.tools.slot_extractor import (
@@ -1160,6 +1166,7 @@ def _build_llm_router_messages(
     query: str,
     history: List[Tuple[str, str]],
     data_source: Optional[str] = None,
+    semantic_top3_labels: Optional[Sequence[str]] = None,
 ) -> List[BaseMessage]:
     """Constructs compact prompt messages with catalog context and up to 6 turns of history."""
     lines: List[str] = []
@@ -1180,6 +1187,10 @@ def _build_llm_router_messages(
             lines.append(f"{role_label}: {text}")
     if data_source:
         lines.append(f"【关联数据源】: {data_source}")
+    if semantic_top3_labels:
+        clean_candidates = [str(label).strip() for label in semantic_top3_labels if str(label).strip()][:3]
+        if clean_candidates:
+            lines.append(f"【语义候选参考】: {' / '.join(clean_candidates)}")
     lines.append(f"【当前用户输入】: {query}")
 
     return [
@@ -1282,25 +1293,42 @@ async def _invoke_router_llm(
         await close_if_not_pooled(async_client)
 
 
-async def _classify_with_llm(
+async def _classify_with_llm_outcome(
     query: str,
     q_lower: str,
     history: List[Tuple[str, str]],
     data_source: Optional[str] = None,
-) -> Optional[Dict[str, Any]]:
-    """Executes Tier 2 LLM classification and applies deterministic post-validation safety guards."""
+    semantic_top3_labels: Optional[Sequence[str]] = None,
+) -> Tuple[Optional[Dict[str, Any]], str]:
+    """Executes Tier 2 LLM classification and returns ``(parsed_or_none, status)``.
+
+    Status is one of: ``"ok"``, ``"unavailable"``, ``"parse_error"``,
+    ``"low_confidence"``, ``"below_accept_threshold"``.
+    """
     if not getattr(settings, "ROUTER_LLM_ENABLED", True):
-        return None
+        return None, "unavailable"
 
     timeout_sec = max(0.05, float(getattr(settings, "ROUTER_LLM_TIMEOUT", 5.0)))
-    prompt_messages = _build_llm_router_messages(query=query, history=history, data_source=data_source)
+    prompt_messages = _build_llm_router_messages(
+        query=query,
+        history=history,
+        data_source=data_source,
+        semantic_top3_labels=semantic_top3_labels,
+    )
     raw_output = await _invoke_router_llm(prompt_messages, timeout_sec=timeout_sec)
     if not raw_output:
-        return None
+        return None, "unavailable"
 
     parsed = _parse_llm_router_json(raw_output)
-    if not parsed or parsed["confidence"] < 0.55:
-        return None
+    if not parsed:
+        return None, "parse_error"
+
+    clarify_threshold = float(getattr(settings, "ROUTER_CLARIFY_CONFIDENCE_THRESHOLD", 0.5))
+    confidence = float(parsed["confidence"])
+    if confidence < clarify_threshold:
+        return parsed, "low_confidence"
+    if confidence < 0.55:
+        return None, "below_accept_threshold"
 
     # Safety Guard: Prevent LLM from misfiring 'retrieve'/'tool' on pure personal hardware/network fault statements
     if _is_symptom_only_hardware_fault(q_lower) and parsed["intent"] != "chat":
@@ -1309,7 +1337,7 @@ async def _classify_with_llm(
         parsed["secondary_intent"] = ""
         parsed["tool_hint"] = None
         parsed["reason"] = "safety_guard_symptom_only_fault"
-        return parsed
+        return parsed, "ok"
 
     # Safety Guard: Prevent LLM from misfiring 'approval' (DB write + interrupt) on pure policy questions
     asks_who_or_how_to_approve = any(
@@ -1400,7 +1428,25 @@ async def _classify_with_llm(
         ):
             parsed["tool_hint"] = "create_ticket"
 
-    return parsed
+    return parsed, "ok"
+
+
+async def _classify_with_llm(
+    query: str,
+    q_lower: str,
+    history: List[Tuple[str, str]],
+    data_source: Optional[str] = None,
+    semantic_top3_labels: Optional[Sequence[str]] = None,
+) -> Optional[Dict[str, Any]]:
+    """Backward-compatible wrapper returning parsed decision only when status is ``'ok'``."""
+    parsed, status = await _classify_with_llm_outcome(
+        query=query,
+        q_lower=q_lower,
+        history=history,
+        data_source=data_source,
+        semantic_top3_labels=semantic_top3_labels,
+    )
+    return parsed if status == "ok" else None
 
 
 # ---------------------------------------------------------------------------
@@ -1484,9 +1530,28 @@ _ROUTING_METHOD_TIER_MAP: Dict[str, str] = {
     "data_source_directive": "tier_1_directive",
     "slot_clarification_resume": "tier_1_guard",
     "deterministic_guard": "tier_1_guard",
+    "semantic_router": "tier_1_5_semantic",
     "llm_contextual": "tier_2_llm",
+    "llm_clarify_route": "tier_2_llm",
     "fallback_contextual_rules": "tier_3_fallback",
 }
+
+
+def _was_previous_turn_clarify_route(
+    messages: Sequence[BaseMessage],
+    metadata: Dict[str, Any],
+) -> bool:
+    """Checks whether the immediately preceding turn emitted a clarify_route prompt."""
+    if bool(metadata.get("clarify_route")):
+        return True
+    if len(messages) <= 1:
+        return False
+    for msg in reversed(messages[:-1]):
+        if isinstance(msg, AIMessage):
+            return is_clarify_route_message(getattr(msg, "content", ""))
+        if isinstance(msg, HumanMessage):
+            break
+    return False
 
 
 def _infer_routing_tier(routing_method: str) -> str:
@@ -1630,6 +1695,11 @@ def _build_route_result(
     tier: Optional[str] = None,
     fallback_triggered: bool = False,
     conversation_summary: Optional[str] = None,
+    semantic_top3: Optional[List[str]] = None,
+    semantic_shadow: Optional[Dict[str, Any]] = None,
+    semantic_decision: Optional[Dict[str, Any]] = None,
+    clarify_route: bool = False,
+    clarify_candidates: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """Constructs standardized AgentState update returned by router_node."""
     updated_meta = dict(metadata)
@@ -1680,6 +1750,11 @@ def _build_route_result(
         "topic_drift_detected",
         "drift_reason",
         "symptom_only_fault",
+        "semantic_top3",
+        "semantic_shadow",
+        "semantic_decision",
+        "clarify_route",
+        "clarify_candidates",
     ):
         updated_meta.pop(stale_key, None)
     for dynamic_key in [k for k in updated_meta.keys() if str(k).startswith("ticket_confirm_")]:
@@ -1722,6 +1797,17 @@ def _build_route_result(
         updated_meta["parsed_purchase_amount"] = parsed_amount
     else:
         updated_meta.pop("parsed_purchase_amount", None)
+
+    if semantic_top3:
+        updated_meta["semantic_top3"] = list(semantic_top3)
+    if semantic_shadow is not None:
+        updated_meta["semantic_shadow"] = dict(semantic_shadow)
+    if semantic_decision is not None:
+        updated_meta["semantic_decision"] = dict(semantic_decision)
+    if clarify_route:
+        updated_meta["clarify_route"] = True
+        if clarify_candidates:
+            updated_meta["clarify_candidates"] = list(clarify_candidates)
 
     resolved_tier = tier or _infer_routing_tier(routing_method)
     try:
@@ -2282,15 +2368,97 @@ async def _router_node_dispatch(state: AgentState) -> Dict[str, Any]:
             )
 
     # ------------------------------------------------------------------
+    # Tier 1.5: Optional Semantic Embedding Router (Shadow / Active)
+    # ------------------------------------------------------------------
+    prev_was_clarify = _was_previous_turn_clarify_route(messages, metadata)
+    sem_decision: Optional[SemanticDecision] = None
+    semantic_shadow_payload: Optional[Dict[str, Any]] = None
+    semantic_decision_payload: Optional[Dict[str, Any]] = None
+    semantic_top3_zh: Optional[List[str]] = None
+    llm_semantic_top3_hint: Optional[List[str]] = None
+
+    if bool(getattr(settings, "SEMANTIC_ROUTER_ENABLED", False)):
+        sem_decision = await aroute_semantic(query)
+        shadow_mode = bool(getattr(settings, "SEMANTIC_ROUTER_SHADOW", True))
+        if sem_decision is not None:
+            if shadow_mode:
+                # Shadow mode records telemetry only and never alters routing or LLM input.
+                semantic_shadow_payload = sem_decision.to_shadow_dict()
+            else:
+                semantic_decision_payload = sem_decision.to_shadow_dict()
+                semantic_top3_zh = list(sem_decision.top3_zh_labels)
+                if sem_decision.status == "hit" and sem_decision.intent:
+                    hit_intent = sem_decision.intent
+                    hit_tool_hint = sem_decision.tool_hint
+                    if _is_symptom_only_hardware_fault(q_lower) and hit_intent != "chat":
+                        logger.info(
+                            "[RouterNode] Tier 1.5 semantic hit '%s' skipped for symptom-only hardware fault.",
+                            sem_decision.label,
+                        )
+                    elif hit_intent in ("tool", "approval", "agent") and (
+                        _is_policy_inquiry(q_lower) and not _has_explicit_action_submission(q_lower)
+                    ):
+                        logger.info(
+                            "[RouterNode] Tier 1.5 semantic hit '%s' skipped for policy inquiry.",
+                            sem_decision.label,
+                        )
+                    elif hit_intent == "approval" and amount is not None and 0 < amount <= APPROVAL_THRESHOLD_RMB:
+                        logger.info(
+                            "[RouterNode] Tier 1.5 semantic hit '%s' skipped for small purchase amount (%.2f <= %.2f).",
+                            sem_decision.label,
+                            amount,
+                            APPROVAL_THRESHOLD_RMB,
+                        )
+                    elif (
+                        hit_intent == "tool"
+                        and hit_tool_hint == "create_purchase"
+                        and amount is not None
+                        and amount > APPROVAL_THRESHOLD_RMB
+                    ):
+                        logger.info(
+                            "[RouterNode] Tier 1.5 semantic hit '%s' skipped for high-value purchase amount (%.2f > %.2f).",
+                            sem_decision.label,
+                            amount,
+                            APPROVAL_THRESHOLD_RMB,
+                        )
+                    elif hit_intent == "tool" and hit_tool_hint not in VALID_TOOL_HINTS:
+                        logger.warning(
+                            "[RouterNode] Tier 1.5 semantic hit '%s' has invalid tool_hint=%r; falling through to Tier 2.",
+                            sem_decision.label,
+                            hit_tool_hint,
+                        )
+                    else:
+                        return _build_route_result(
+                            hit_intent,
+                            metadata,
+                            routing_method="semantic_router",
+                            confidence=sem_decision.calibrated_confidence,
+                            reason=(
+                                f"Tier 1.5 semantic router hit "
+                                f"({sem_decision.label}, s1={sem_decision.s1:.3f}, margin={sem_decision.margin:.3f})"
+                            ),
+                            tool_hint=hit_tool_hint if hit_intent == "tool" else None,
+                            normalized_query=query,
+                            parsed_amount=amount,
+                            tier="tier_1_5_semantic",
+                            fallback_triggered=False,
+                            semantic_top3=semantic_top3_zh,
+                            semantic_decision=semantic_decision_payload,
+                        )
+                elif sem_decision.status == "ambiguous":
+                    llm_semantic_top3_hint = semantic_top3_zh
+
+    # ------------------------------------------------------------------
     # Tier 2: Lightweight Non-Thinking LLM Contextual Classifier (6 turns)
     # ------------------------------------------------------------------
-    llm_decision = await _classify_with_llm(
+    llm_decision, llm_status = await _classify_with_llm_outcome(
         query=query,
         q_lower=q_lower,
         history=history,
         data_source=resolved_source,
+        semantic_top3_labels=llm_semantic_top3_hint,
     )
-    if llm_decision is not None:
+    if llm_status == "ok" and llm_decision is not None:
         return _build_route_result(
             llm_decision["intent"],
             metadata,
@@ -2303,6 +2471,36 @@ async def _router_node_dispatch(state: AgentState) -> Dict[str, Any]:
             parsed_amount=amount,
             tier="tier_2_llm",
             fallback_triggered=False,
+            semantic_top3=semantic_top3_zh,
+            semantic_shadow=semantic_shadow_payload,
+            semantic_decision=semantic_decision_payload,
+        )
+
+    if (
+        llm_status in ("parse_error", "low_confidence")
+        and bool(getattr(settings, "ROUTER_CLARIFY_ENABLED", False))
+        and not prev_was_clarify
+    ):
+        if sem_decision is not None and sem_decision.top3_zh_labels and semantic_shadow_payload is None:
+            clarify_candidates = list(sem_decision.top3_zh_labels[:2])
+        else:
+            clarify_candidates = list(DEFAULT_CLARIFY_OPTIONS)
+        clarify_conf = float(llm_decision["confidence"]) if llm_decision is not None else 0.0
+        return _build_route_result(
+            "chat",
+            metadata,
+            routing_method="llm_clarify_route",
+            confidence=clarify_conf,
+            reason=f"Tier 2 low-confidence/parse-error clarification ({llm_status})",
+            normalized_query=query,
+            parsed_amount=amount,
+            tier="tier_2_llm",
+            fallback_triggered=False,
+            semantic_top3=semantic_top3_zh,
+            semantic_shadow=semantic_shadow_payload,
+            semantic_decision=semantic_decision_payload,
+            clarify_route=True,
+            clarify_candidates=clarify_candidates,
         )
 
     # ------------------------------------------------------------------
@@ -2326,4 +2524,7 @@ async def _router_node_dispatch(state: AgentState) -> Dict[str, Any]:
         parsed_amount=amount,
         tier="tier_3_fallback",
         fallback_triggered=llm_enabled,
+        semantic_top3=semantic_top3_zh,
+        semantic_shadow=semantic_shadow_payload,
+        semantic_decision=semantic_decision_payload,
     )
