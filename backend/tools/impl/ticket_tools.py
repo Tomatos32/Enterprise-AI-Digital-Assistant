@@ -859,6 +859,16 @@ async def acreate_ticket(
         "required": ["title", "description"]
     },
     async_func=acreate_ticket,
+    risk_level="write",
+    required_roles=(),
+    domain="it",
+    examples=(
+        "帮我创建一个IT报修工单，3楼西区空调漏水滴到工位，优先级P2",
+        "提交工单报修办公室会议室投影仪无法连接HDMI信号",
+        "工位网络老是断线，帮我提个报修单让IT来看看",
+        "建工单，打印机卡纸，302办公区，P3",
+        "帮我建个工单，茶水间饮水机漏电，优先级P1",
+    ),
 )
 def create_ticket(
     title: str,

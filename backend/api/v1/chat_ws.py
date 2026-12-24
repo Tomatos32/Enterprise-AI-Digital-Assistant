@@ -57,6 +57,11 @@ _INTERNAL_WS_METADATA_KEYS = frozenset(
         "semantic_head_label",
         "clarify_route",
         "clarify_candidates",
+        "retrieved_tool_names",
+        "tool_retrieval_mode",
+        "tool_retrieval_domain",
+        "tool_retrieval_count",
+        "tool_policy_decision",
     }
 )
 

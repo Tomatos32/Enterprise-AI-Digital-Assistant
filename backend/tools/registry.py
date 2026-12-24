@@ -1,17 +1,31 @@
 """Global Function Calling Tool Registry with Pydantic Validation & JSON Repair."""
 
 import asyncio
+from dataclasses import dataclass
 import inspect
 import json
 import math
 import re
 import time
-from typing import Any, Callable, Dict, List, Optional, Type
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Type
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from backend.core.guardrails import sanitize_text
 from backend.core.metrics import record_tool_execution
+
+APPROVAL_THRESHOLD_RMB: float = 5000.0
+VALID_RISK_LEVELS: Tuple[str, ...] = ("read", "write", "destructive")
+
+
+@dataclass(frozen=True)
+class ApprovalPolicy:
+    """Declarative threshold-based escalation policy attached to a registered tool."""
+
+    field: str
+    op: str
+    threshold: float
+    route: str = "approval"
 
 _json_repair: Optional[Callable[..., Any]] = None
 try:
@@ -584,11 +598,31 @@ class ToolRegistry:
         parameters: Optional[Dict[str, Any]] = None,
         args_schema: Optional[Type[BaseModel]] = None,
         async_func: Optional[Callable] = None,
+        risk_level: str = "read",
+        required_roles: Sequence[str] = (),
+        approval_policy: Optional[ApprovalPolicy] = None,
+        domain: str = "",
+        examples: Sequence[str] = (),
     ):
         """
         Registers a tool function into the registry.
         Can be used as a function or decorator `@registry.register`.
         """
+        norm_risk = str(risk_level or "read").strip().lower()
+        if norm_risk not in VALID_RISK_LEVELS:
+            raise ValueError(
+                f"Invalid risk_level '{risk_level}'. Must be one of {VALID_RISK_LEVELS}."
+            )
+        if approval_policy is not None and not isinstance(approval_policy, ApprovalPolicy):
+            raise TypeError("approval_policy must be an ApprovalPolicy instance or None.")
+        roles_tuple: Tuple[str, ...] = tuple(
+            str(r).strip().lower() for r in (required_roles or ()) if str(r).strip()
+        )
+        examples_tuple: Tuple[str, ...] = tuple(
+            str(ex).strip() for ex in (examples or ()) if str(ex).strip()
+        )
+        norm_domain = str(domain or "").strip().lower()
+
         def decorator(fn: Callable) -> Callable:
             tool_name = name or fn.__name__
             docstring = description or (fn.__doc__.strip() if fn.__doc__ else f"Tool {tool_name}")
@@ -609,6 +643,11 @@ class ToolRegistry:
                 "description": docstring,
                 "parameters": param_schema,
                 "args_schema": effective_schema,
+                "risk_level": norm_risk,
+                "required_roles": roles_tuple,
+                "approval_policy": approval_policy,
+                "domain": norm_domain,
+                "examples": examples_tuple,
             }
             return fn
 
@@ -658,13 +697,40 @@ class ToolRegistry:
             "required": required,
         }
 
-    def get_openai_tools(self) -> List[Dict[str, Any]]:
+    def list_tool_names(self) -> List[str]:
+        """Returns all registered tool names sorted alphabetically."""
+        return sorted(self._tools.keys())
+
+    def get_tool_meta(self, name: str) -> Optional[Dict[str, Any]]:
+        """Returns declarative metadata for a registered tool, or None if missing."""
+        info = self._tools.get(name)
+        if not info:
+            return None
+        return {
+            "name": info["name"],
+            "description": info["description"],
+            "parameters": dict(info.get("parameters") or {}),
+            "risk_level": info.get("risk_level", "read"),
+            "required_roles": tuple(info.get("required_roles") or ()),
+            "approval_policy": info.get("approval_policy"),
+            "domain": info.get("domain", ""),
+            "examples": tuple(info.get("examples") or ()),
+        }
+
+    def get_openai_tools(self, names: Optional[Sequence[str]] = None) -> List[Dict[str, Any]]:
         """
         Exports registered tools in standard OpenAI / Qwen function calling format
         (deterministically sorted by tool_name for Prefix Cache byte-stability).
+        When `names` is provided, only matching registered tools are exported.
         """
+        if names is None:
+            selected_names = sorted(self._tools.keys())
+        else:
+            allowed = {str(n).strip() for n in names if str(n).strip()}
+            selected_names = sorted(t for t in self._tools.keys() if t in allowed)
+
         tools_list = []
-        for tool_name in sorted(self._tools.keys()):
+        for tool_name in selected_names:
             info = self._tools[tool_name]
             tools_list.append({
                 "type": "function",
@@ -805,6 +871,11 @@ def register_tool(
     parameters: Optional[Dict[str, Any]] = None,
     args_schema: Optional[Type[BaseModel]] = None,
     async_func: Optional[Callable] = None,
+    risk_level: str = "read",
+    required_roles: Sequence[str] = (),
+    approval_policy: Optional[ApprovalPolicy] = None,
+    domain: str = "",
+    examples: Sequence[str] = (),
 ):
     """Global decorator for registering tool functions."""
     return registry.register(
@@ -814,4 +885,9 @@ def register_tool(
         parameters=parameters,
         args_schema=args_schema,
         async_func=async_func,
+        risk_level=risk_level,
+        required_roles=required_roles,
+        approval_policy=approval_policy,
+        domain=domain,
+        examples=examples,
     )

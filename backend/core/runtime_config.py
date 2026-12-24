@@ -56,6 +56,9 @@ WHITELIST_KEYS = (
     "hyde_enabled",
     "hyde_llm_timeout",
     "unified_cognitive_pass_enabled",
+    "tool_retrieval_enabled",
+    "tool_retrieval_k",
+    "tool_retrieval_min_tools",
 )
 
 # Persisted under gitignored <repo_root>/logs/ directory regardless of working directory
@@ -123,6 +126,9 @@ _BASELINE: Dict[str, Any] = {
     "hyde_enabled": bool(getattr(settings, "HYDE_ENABLED", True)),
     "hyde_llm_timeout": float(getattr(settings, "HYDE_LLM_TIMEOUT", 5.0)),
     "unified_cognitive_pass_enabled": bool(getattr(settings, "UNIFIED_COGNITIVE_PASS_ENABLED", True)),
+    "tool_retrieval_enabled": bool(getattr(settings, "TOOL_RETRIEVAL_ENABLED", False)),
+    "tool_retrieval_k": max(1, min(20, int(getattr(settings, "TOOL_RETRIEVAL_K", 6)))),
+    "tool_retrieval_min_tools": max(1, min(100, int(getattr(settings, "TOOL_RETRIEVAL_MIN_TOOLS", 12)))),
 }
 _BASELINE_API_KEY: Optional[str] = settings.LLM_API_KEY
 _BASELINE_RERANK_API_KEY: Optional[str] = getattr(settings, "RERANK_API_KEY", None)
@@ -164,6 +170,9 @@ class RuntimeConfigValues(BaseModel):
     hyde_enabled: bool = True
     hyde_llm_timeout: float = Field(default=5.0, ge=0.2, le=15.0, allow_inf_nan=False)
     unified_cognitive_pass_enabled: bool = True
+    tool_retrieval_enabled: bool = False
+    tool_retrieval_k: int = Field(default=6, ge=1, le=20)
+    tool_retrieval_min_tools: int = Field(default=12, ge=1, le=100)
 
     @field_validator("llm_api_base", "rerank_api_base")
     @classmethod
@@ -249,6 +258,9 @@ def _sync_to_settings(cfg: RuntimeConfigValues) -> None:
     settings.HYDE_ENABLED = cfg.hyde_enabled
     settings.HYDE_LLM_TIMEOUT = cfg.hyde_llm_timeout
     settings.UNIFIED_COGNITIVE_PASS_ENABLED = cfg.unified_cognitive_pass_enabled
+    settings.TOOL_RETRIEVAL_ENABLED = cfg.tool_retrieval_enabled
+    settings.TOOL_RETRIEVAL_K = cfg.tool_retrieval_k
+    settings.TOOL_RETRIEVAL_MIN_TOOLS = cfg.tool_retrieval_min_tools
 
     _META.rag_top_k = cfg.rag_top_k
     _META.rag_min_score = cfg.rag_min_score
@@ -386,6 +398,9 @@ def get_runtime_config() -> RuntimeConfigValues:
             hyde_enabled=bool(getattr(settings, "HYDE_ENABLED", True)),
             hyde_llm_timeout=_clamp_timeout(getattr(settings, "HYDE_LLM_TIMEOUT", 5.0)),
             unified_cognitive_pass_enabled=bool(getattr(settings, "UNIFIED_COGNITIVE_PASS_ENABLED", True)),
+            tool_retrieval_enabled=bool(getattr(settings, "TOOL_RETRIEVAL_ENABLED", False)),
+            tool_retrieval_k=_clamp_int(getattr(settings, "TOOL_RETRIEVAL_K", 6), 1, 20, 6),
+            tool_retrieval_min_tools=_clamp_int(getattr(settings, "TOOL_RETRIEVAL_MIN_TOOLS", 12), 1, 100, 12),
         )
 
 

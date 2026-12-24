@@ -66,6 +66,16 @@ async def asearch_knowledge_base(
         "required": ["query"],
     },
     async_func=asearch_knowledge_base,
+    risk_level="read",
+    required_roles=(),
+    domain="common",
+    examples=(
+        "调用工具 search_knowledge_base 查询差旅报销标准",
+        "请使用知识库检索工具 search_knowledge_base 搜一下年假制度",
+        "麻烦直接调用知识库工具给我检索一下补卡规定",
+        "用知识库工具搜一下采购审批上限是多少",
+        "运行 search_knowledge_base 看看外包人员门禁政策",
+    ),
 )
 def search_knowledge_base(
     query: str,

@@ -170,6 +170,16 @@ async def aapply_customer_refund(
     name="apply_customer_refund",
     description="提交客户退款与经济赔偿申请，按 <=500(L1直赔)/500-5000(L2主管)/5000-50000(L3总监)/>50000(CEO) 分级授权自动匹配审批门禁",
     async_func=aapply_customer_refund,
+    risk_level="destructive",
+    required_roles=(),
+    domain="cs",
+    examples=(
+        "帮客户星辰科技申请退款3000元，订单交付延迟",
+        "给蓝海集团办个代金券补偿800元，因为客服响应慢",
+        "客户华盛贸易要求退款1500元，发错货了请帮我提单",
+        "退款申请，盛大电子，1200元，接口故障补偿",
+        "客户远航物流因为系统宕机要求现金赔偿2500元，帮我提申请",
+    ),
 )
 def apply_customer_refund(
     customer_name: str,

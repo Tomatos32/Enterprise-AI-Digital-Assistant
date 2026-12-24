@@ -200,6 +200,16 @@ async def agrant_system_permission(
         "required": ["system_name", "permission_level", "reason"],
     },
     async_func=agrant_system_permission,
+    risk_level="destructive",
+    required_roles=(),
+    domain="security",
+    examples=(
+        "申请开通GitLab代码仓库的read权限，有效期30天，用于代码审计",
+        "帮我申请ERP财务系统的只读查询权限，14天，季度对账需要",
+        "我要进Jira项目看板改任务状态，帮我开个编辑权限用60天",
+        "开通ZTNA零信任访问，read权限，30天，远程运维",
+        "申请开通Confluence知识库写权限，15天，更新架构文档",
+    ),
 )
 def grant_system_permission(
     system_name: str,

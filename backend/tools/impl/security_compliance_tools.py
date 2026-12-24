@@ -169,6 +169,16 @@ async def asubmit_security_compliance(
     name="submit_security_compliance",
     description="提交信息安全与合规审批（绝密/机密数据访问导出、外部AI使用脱敏评估、GPL/AGPL开源协议审查、安全事件与密钥泄露P1报备）",
     async_func=asubmit_security_compliance,
+    risk_level="write",
+    required_roles=(),
+    domain="security",
+    examples=(
+        "提交开源协议审查申请，目标组件redis客户端，检查MIT兼容性",
+        "报备一则安全事件，研发测试网关发现异常暴破扫描流量",
+        "不小心把测试库密钥提交到代码仓库了，紧急报备安全事件",
+        "提交数据导出审查，目标核心报表库，季度审计核查",
+        "刚才收到一封可疑钓鱼邮件要求输账号，帮我上报安全事件",
+    ),
 )
 def submit_security_compliance(
     compliance_type: str,

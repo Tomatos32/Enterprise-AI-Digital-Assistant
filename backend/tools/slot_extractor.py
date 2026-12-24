@@ -22,6 +22,7 @@ from backend.models.user import User
 from backend.tools.date_resolver import format_today_calendar_anchor
 from backend.tools.domain_extractors import DOMAIN_LLM_SCHEMAS, DOMAIN_TOOLS, detect_slot_refinement_needs, extract_domain_tool_slots, extract_purpose_reason, merge_domain_llm_slots, strip_item_purpose_clause, validate_domain_tool_slots
 from backend.tools.impl.ticket_tools import adistill_ticket_drafts, normalize_ticket_draft
+from backend.tools.registry import APPROVAL_THRESHOLD_RMB as APPROVAL_THRESHOLD_RMB
 from backend.tools.slot_escape import (
     _CANCEL_WORDS as _CANCEL_WORDS,
     _CLARIFICATION_MARKERS as _CLARIFICATION_MARKERS,
@@ -33,7 +34,6 @@ from backend.tools.slot_escape import (
 )
 
 logger = logging.getLogger(__name__)
-APPROVAL_THRESHOLD_RMB = 5000.0
 _CN_DIGITS = {"零": 0, "〇": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
 _CN_UNITS = {"十": 10, "百": 100, "千": 1000}
 _NUM_PAT = r"(?:\d+(?:,\d{3})*(?:\.\d+)?(?:\s*(?:万|w|千|k))?|[零〇一二两三四五六七八九十百千万]+)"

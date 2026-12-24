@@ -248,6 +248,16 @@ async def aapply_finance_special_request(
     name="apply_finance_special_request",
     description="提交财务专项特批申请（商务招待事前申请、超标住宿特批、超期报销特批说明），自动校验人均标准、陪餐比例与 60 天红线",
     async_func=aapply_finance_special_request,
+    risk_level="write",
+    required_roles=(),
+    domain="finance",
+    examples=(
+        "提交商务招待事前申请3200元，二类城市接待4位重点客户我方3人陪餐",
+        "申请超标住宿特批1100元，一类城市峰会期间周边酒店涨价",
+        "这个报销单超期45天了才想起来，1800元，帮我走个超期特批",
+        "超标住宿特批，三类城市，680元，展会无平价房",
+        "上个月出差打车票忘了交，超期35天了，帮我申报逾期报销920元",
+    ),
 )
 def apply_finance_special_request(
     request_type: str,

@@ -298,6 +298,16 @@ async def aapply_leave(
     name="apply_leave",
     description="提交员工请休假申请（年假/病假/事假/婚假/产假/陪产假/育儿假/调休），按工龄与天数校验提前期和审批链并创建 HR 审批工单",
     async_func=aapply_leave,
+    risk_level="write",
+    required_roles=(),
+    domain="hr",
+    examples=(
+        "请下周四五年假回家探亲",
+        "后天起请3天年假",
+        "明后两天感觉发烧了我想请个病假在家歇会儿",
+        "明天上午调休半天，家里有事",
+        "下周一想请两天年假回老家办证，帮我提交年假申请",
+    ),
 )
 def apply_leave(
     leave_type: str,
@@ -442,6 +452,16 @@ async def aapply_attendance_correction(
     name="apply_attendance_correction",
     description="提交考勤漏打卡补卡申请（3工作日内提交、每月上限3次、直属主管审批）",
     async_func=aapply_attendance_correction,
+    risk_level="write",
+    required_roles=(),
+    domain="hr",
+    examples=(
+        "帮我提交昨天上班打卡的补卡申请，原因地铁故障",
+        "周五忘打卡需要补上班卡，那天公交晚点了",
+        "昨晚走太急下班忘记按指纹了帮我补个卡",
+        "补卡，前天全天，外出拜访客户",
+        "昨天上午忘记打卡了，麻烦帮我提交补卡申请",
+    ),
 )
 def apply_attendance_correction(
     correction_date: str,
@@ -563,6 +583,16 @@ async def aapply_hr_workflow(
     name="apply_hr_workflow",
     description="提交人事专项流程审批申请（未休年假300%折薪特批、PIP 90天绩效改进备案、双通道晋升答辩申报、体检/家属5折/团建费福利申请）",
     async_func=aapply_hr_workflow,
+    risk_level="write",
+    required_roles=(),
+    domain="hr",
+    examples=(
+        "帮我发起2026年12月未休年假3天折薪流程申报",
+        "申请提交2027年Q1的职级晋升申报流程，说明研发骨干成果",
+        "年底了还有2天年假没休想折成工资发给我，帮我走下HR流程",
+        "HR流程，员工福利申请，年度体检预约",
+        "想给团队申一下季度团建费福利，帮我把员工福利申请建起来",
+    ),
 )
 def apply_hr_workflow(
     workflow_type: str,

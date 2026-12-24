@@ -12,12 +12,10 @@ from backend.core.config import settings
 from backend.graph.state import AgentState
 from backend.tools.domain_extractors import TICKET_DRAFT_TOOLS, TICKET_DRAFT_TOOL_BUILDERS
 from backend.tools.impl.ticket_tools import normalize_ticket_draft
-from backend.tools.registry import ToolArgumentError, registry
+from backend.tools.policy import evaluate as evaluate_tool_policy
+from backend.tools.registry import APPROVAL_THRESHOLD_RMB, ToolArgumentError, registry
 from backend.tools.slot_escape import count_consecutive_clarifications
-from backend.tools.slot_extractor import (
-    APPROVAL_THRESHOLD_RMB,
-    extract_slots_for_tool,
-)
+from backend.tools.slot_extractor import extract_slots_for_tool
 from backend.tools.ticket_polisher import apolish_domain_draft
 
 logger = logging.getLogger(__name__)
@@ -209,6 +207,7 @@ async def tool_node(state: AgentState) -> Dict[str, Any]:
         ticket_call_ids: List[str] = []
         ticket_applicant_info: Dict[str, Any] = {}
         already_approved = bool(metadata.get("approval_executed") or metadata.get("approved_purchase"))
+        user_ctx = {"username": state_uid, "role": metadata.get("user_role")}
 
         for idx, call in enumerate(combined_calls):
             tool_name = str(call.get("name") or "").strip()
@@ -273,11 +272,40 @@ async def tool_node(state: AgentState) -> Dict[str, Any]:
             seen_hashes.add(digest)
             new_hashes.append(digest)
 
-            if tool_name == "create_purchase" and not already_approved:
-                qty = int(canonical_args.get("quantity") or 1)
-                unit_price = float(canonical_args.get("unit_price") or 0.0)
-                total_price = round(qty * unit_price, 2)
-                if total_price > APPROVAL_THRESHOLD_RMB:
+            decision = evaluate_tool_policy(
+                tool_name,
+                canonical_args,
+                user_ctx,
+                already_approved=already_approved,
+            )
+            metadata["tool_policy_decision"] = {
+                "tool_name": tool_name,
+                "allow": decision.allow,
+                "needs_confirm": decision.needs_confirm,
+                "needs_approval": decision.needs_approval,
+                "reason": decision.reason,
+            }
+            if not decision.allow:
+                ordered_msgs[idx] = ToolMessage(
+                    content=json.dumps(
+                        {
+                            "status": "ERROR",
+                            "denied": True,
+                            "tool_name": tool_name,
+                            "message": decision.reason,
+                        },
+                        ensure_ascii=False,
+                    ),
+                    tool_call_id=call_id,
+                    name=tool_name,
+                )
+                continue
+
+            if decision.needs_approval:
+                if tool_name == "create_purchase":
+                    qty = int(canonical_args.get("quantity") or 1)
+                    unit_price = float(canonical_args.get("unit_price") or 0.0)
+                    total_price = round(qty * unit_price, 2)
                     metadata["escalate_to_approval"] = True
                     metadata["purchase_args"] = {
                         "item_name": canonical_args["item_name"],
@@ -286,22 +314,39 @@ async def tool_node(state: AgentState) -> Dict[str, Any]:
                         "department": canonical_args.get("department") or metadata.get("department") or "未指定部门",
                         "reason": canonical_args.get("reason") or "办公设备采购",
                     }
+                    msg_text = (
+                        f"采购总额 ￥{total_price:,.2f} 超过 ￥{APPROVAL_THRESHOLD_RMB:,.0f} 阈值，已转入主管审批流。"
+                    )
                     ordered_msgs[idx] = ToolMessage(
                         content=json.dumps(
                             {
                                 "status": "ESCALATED_TO_APPROVAL",
                                 "tool_name": tool_name,
                                 "total_price": total_price,
-                                "message": f"采购总额 ￥{total_price:,.2f} 超过 ￥{APPROVAL_THRESHOLD_RMB:,.0f} 阈值，已转入主管审批流。",
+                                "message": msg_text,
                             },
                             ensure_ascii=False,
                         ),
                         tool_call_id=call_id,
                         name=tool_name,
                     )
-                    continue
+                else:
+                    metadata["escalate_to_approval"] = True
+                    ordered_msgs[idx] = ToolMessage(
+                        content=json.dumps(
+                            {
+                                "status": "ESCALATED_TO_APPROVAL",
+                                "tool_name": tool_name,
+                                "message": decision.reason,
+                            },
+                            ensure_ascii=False,
+                        ),
+                        tool_call_id=call_id,
+                        name=tool_name,
+                    )
+                continue
 
-            if tool_name in TICKET_DRAFT_TOOLS:
+            if decision.needs_confirm and tool_name in TICKET_DRAFT_TOOLS:
                 if tool_name == "create_ticket":
                     draft = normalize_ticket_draft(
                         canonical_args,
@@ -462,12 +507,50 @@ async def tool_node(state: AgentState) -> Dict[str, Any]:
     metadata.pop("pending_slots", None)
     metadata.pop("slot_clarification_attempts", None)
 
-    # 2B. Dynamic 5,000 RMB approval escalation guard for create_purchase
-    if tool_name == "create_purchase":
-        qty = int(extraction.slots.get("quantity", 1))
-        unit_price = float(extraction.slots.get("unit_price", 0.0))
-        total_price = round(qty * unit_price, 2)
-        if total_price > APPROVAL_THRESHOLD_RMB:
+    # 2B. Declarative RBAC, approval threshold & confirmation policy evaluation
+    user_ctx_p2 = {"username": state_uid, "role": metadata.get("user_role")}
+    already_approved_p2 = bool(metadata.get("approval_executed") or metadata.get("approved_purchase"))
+    decision_p2 = evaluate_tool_policy(
+        tool_name,
+        extraction.slots,
+        user_ctx_p2,
+        already_approved=already_approved_p2,
+    )
+    metadata["tool_policy_decision"] = {
+        "tool_name": tool_name,
+        "allow": decision_p2.allow,
+        "needs_confirm": decision_p2.needs_confirm,
+        "needs_approval": decision_p2.needs_approval,
+        "reason": decision_p2.reason,
+    }
+    if not decision_p2.allow:
+        metadata["tool_executed"] = False
+        metadata.pop("escalate_to_approval", None)
+        metadata.pop("escalate_to_ticket_confirm", None)
+        deny_content = json.dumps(
+            {
+                "status": "ERROR",
+                "denied": True,
+                "tool_name": tool_name,
+                "message": decision_p2.reason,
+            },
+            ensure_ascii=False,
+        )
+        new_messages.append(
+            ToolMessage(content=deny_content, tool_call_id=f"call_{tool_name}_auto", name=tool_name)
+        )
+        metadata["tool_output"] = deny_content
+        return {
+            "messages": new_messages,
+            "metadata": metadata,
+            "current_step": "tool_executed",
+        }
+
+    if decision_p2.needs_approval:
+        if tool_name == "create_purchase":
+            qty = int(extraction.slots.get("quantity", 1))
+            unit_price = float(extraction.slots.get("unit_price", 0.0))
+            total_price = round(qty * unit_price, 2)
             metadata["tool_executed"] = False
             metadata["escalate_to_approval"] = True
             metadata["purchase_args"] = {
@@ -483,18 +566,21 @@ async def tool_node(state: AgentState) -> Dict[str, Any]:
                 total_price,
                 APPROVAL_THRESHOLD_RMB,
             )
-            return {
-                "metadata": metadata,
-                "current_step": "escalated_to_approval",
-            }
+        else:
+            metadata["tool_executed"] = False
+            metadata["escalate_to_approval"] = True
+        return {
+            "metadata": metadata,
+            "current_step": "escalated_to_approval",
+        }
 
-    # 2C. Execute tool with verified semantic slots only (intercept create_ticket for HITL confirm)
+    # 2C. Execute tool with verified semantic slots only (intercept ticket draft tools for HITL confirm)
     exec_args = {
         k: v
         for k, v in extraction.slots.items()
         if not k.startswith("_") and k != "total_price" and v is not None
     }
-    if tool_name in TICKET_DRAFT_TOOLS:
+    if decision_p2.needs_confirm and tool_name in TICKET_DRAFT_TOOLS:
         if tool_name == "create_ticket":
             raw_drafts = extraction.slots.get("_drafts")
             if isinstance(raw_drafts, list) and raw_drafts:

@@ -202,6 +202,16 @@ async def arequest_it_asset(
     name="request_it_asset",
     description="提交 IT 资产借用、续借（<=14天）、归还（DoD 5220.22-M 数据擦除）、入职设备配发与到期换新申请",
     async_func=arequest_it_asset,
+    risk_level="write",
+    required_roles=(),
+    domain="it",
+    examples=(
+        "我要临时借用一台MacBook测试机，借用7天，用于兼容性验证",
+        "申请到期换新我的ThinkPad办公本，服役满四年性能卡顿",
+        "出差要用个便携显示器，帮我跟IT借一台用5天",
+        "申请续借手上的iPad测试机10天，回归测试还没跑完",
+        "这个备用路由器测试用完了，帮我走个归还资产登记",
+    ),
 )
 def request_it_asset(
     operation: str,

@@ -1,7 +1,7 @@
 """Role-Based Access Control (RBAC) & User Security Dependencies."""
 
 from enum import Enum
-from typing import Dict, List, Optional
+from typing import Dict, List, Mapping, Optional, Sequence, Union
 from fastapi import Depends, Header
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -149,6 +149,43 @@ async def get_optional_current_user(authorization: Optional[str] = Header(None))
         return None
 
     return _extract_user_from_header(authorization)
+
+
+def has_required_role(
+    user: Union[UserPayload, Mapping[str, object], RoleEnum, str, None],
+    required_roles: Sequence[Union[RoleEnum, str]],
+) -> bool:
+    """Non-FastAPI RBAC check helper; empty required_roles always allows access."""
+    allowed = {
+        (r.value if isinstance(r, RoleEnum) else str(r)).strip().lower()
+        for r in (required_roles or ())
+        if (r.value if isinstance(r, RoleEnum) else str(r)).strip()
+    }
+    if not allowed:
+        return True
+
+    role_raw: object = None
+    if isinstance(user, UserPayload):
+        role_raw = user.role.value
+    elif isinstance(user, RoleEnum):
+        role_raw = user.value
+    elif isinstance(user, Mapping):
+        role_raw = user.get("role")
+    elif isinstance(user, str):
+        role_raw = user
+    elif user is None:
+        return False
+
+    if isinstance(role_raw, RoleEnum):
+        norm_role = role_raw.value.strip().lower()
+    elif isinstance(role_raw, str):
+        norm_role = role_raw.strip().lower()
+    else:
+        return False
+
+    if not norm_role:
+        return False
+    return norm_role in allowed
 
 
 def require_role(allowed_roles: List[RoleEnum]):

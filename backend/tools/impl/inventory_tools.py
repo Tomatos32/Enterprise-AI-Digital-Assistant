@@ -23,6 +23,16 @@ async def aquery_inventory(item_name: str, category: Optional[str] = None) -> Di
         "required": ["item_name"]
     },
     async_func=aquery_inventory,
+    risk_level="read",
+    required_roles=(),
+    domain="it",
+    examples=(
+        "帮我查一下库存里还有几台MacBook Pro笔记本电脑",
+        "查询IT仓库中27寸显示器的当前库存数量",
+        "仓库那边还有多余的无线键盘没？帮我查一下",
+        "帮我查下办公椅的库存还剩多少把",
+        "行政那儿还有备用的投影仪吗，帮我查下数量",
+    ),
 )
 def query_inventory(item_name: str, category: Optional[str] = None) -> Dict[str, Any]:
     """Queries equipment inventory stock via Unified ERP Adapter."""

@@ -1,7 +1,7 @@
 # Enterprise AI Digital Assistant - 项目进展与路线图
 
-> **当前阶段**：`Issue-0001 ~ Issue-0098`（Sprint P-01~P-03、Production Hardening、U-01~U-07）**已全部闭环归档**；**Agent 能力深化 `Sprint A-01 / Issue-0099`（行为评测基座）与 `Sprint A-02 / Issue-0100 ~ Issue-0101`（Tier 1.5 语义路由 + 置信度校准 + 澄清档 + 小分类器蒸馏/规则瘦身/难例回流）已闭环**，其余 `Issue-0102 ~ Issue-0108` 待依次推进（见第 3 节）。  
-> **最新基线**（`Issue-0101` 收口）：全仓 `929/929` backend tests（`913` + `16` 新增/扩充单测）、`20/20` 前端 Node ESM 单测、`vite build` `8,004` modules / `0` errors（`frontend/` 零改动）、`verify_frontend_dejargon.py` `63` files / `0` violations、Alembic `20261224_0005`（`15` ORM 表，含 `route_hard_cases`）、OpenAPI `47` paths `IN_SYNC=True`、Qdrant `82` points、双引擎纯 `numpy` `v1` 分类头（`local_semantic` `val macro-F1=0.826966` / `siliconflow:BAAI/bge-m3` `0.916667`，均 `eligible_to_replace_knn=True`）+ 24 规则开关审计（7 条绝对保护规则免疫）+ 4 类脱敏难例回流落地（Reviewer `100/100 APPROVED`）。  
+> **当前阶段**：`Issue-0001 ~ Issue-0098`（Sprint P-01~P-03、Production Hardening、U-01~U-07）**已全部闭环归档**；**Agent 能力深化 `Sprint A-01 / Issue-0099`（行为评测基座）、`Sprint A-02 / Issue-0100 ~ Issue-0101`（Tier 1.5 语义路由 + 置信度校准 + 澄清档 + 小分类器蒸馏/规则瘦身/难例回流）与 `Sprint A-03 / Issue-0104`（Tool Retrieval 与工具风险分级策略声明化）已闭环**，其余 `Issue-0102 ~ Issue-0103`、`Issue-0105 ~ Issue-0108` 待依次推进（见第 3 节）。  
+> **最新基线**（`Issue-0104` 收口）：全仓 `962/962` backend tests（`929` 基线 + `33` 新增/特征化单测，`0 failed`）、`20/20` 前端 Node ESM 单测、`vite build` `8,004` modules / `0` errors（`frontend/` 零改动）、`verify_frontend_dejargon.py` `63` files / `0` violations / `0` emojis、Alembic `20261224_0005`（`15` ORM 表，`0` ORM/REST 变更）、OpenAPI `47` paths `IN_SYNC=True`、Qdrant `82` points（`1024`-d `siliconflow:BAAI/bge-m3:1024`）、16 工具声明式策略与 `docs/generated/tool-risk-matrix.md`（`read=3`, `write=10`, `destructive=3`）、两级工具检索（`TOOL_RETRIEVAL_ENABLED=False` 默认；`dev` 集 `K=6 domain+hint` `recall@6=100.00%`、avg tools `4.67/16`、schema tokens `5430 -> 1318.8` [`-75.7%`]；`embedding-only K=6` `recall@6=99.42%`）落地（Reviewer `100/100 APPROVED`）。  
 > **关联文档**：[AGENTS.md](file:///g:/LLM_Learning/product/AGENTS.md) · [docs/DEFERRED_MODULES.md](file:///g:/LLM_Learning/product/docs/DEFERRED_MODULES.md) · [docs/MOCK_INVENTORY.md](file:///g:/LLM_Learning/product/docs/MOCK_INVENTORY.md) · [docs/FRONTEND_PROGRESS.md](file:///g:/LLM_Learning/product/docs/FRONTEND_PROGRESS.md)  
 > **历史明细归档**：[docs/archive/PROJECT_PROGRESS_0001-0098_detail.md](file:///g:/LLM_Learning/product/docs/archive/PROJECT_PROGRESS_0001-0098_detail.md)（含 `Issue-0092 ~ 0098` 的完整改动位置、根因诊断与实测数据）  
 > **最后更新**：2026-12-24
@@ -26,6 +26,7 @@
 | **U-07 监控看板持久化** | `0098` | `telemetry_events`/`trace_records`/`knowledge_task_records` 三表持久化、DB 优先聚合与时间窗口、管理员界面去冗 | 95/100，867 tests |
 | **A-01 Agent 行为评测基座** | `0099` | `478` 样本 `7:3` 零泄漏评测集（`335 dev / 143 test`）、路由/轨迹离线评测、50 对话模拟器校准（`1.0`）、`agent_eval_gate.py` 回归门禁与基线报告（`0` 运行时改动） | 100/100 APPROVED，884 tests |
 | **A-02 语义路由、蒸馏与难例回流** | `0100~0101` | 进程内 `numpy` `EmbeddingIndex`、20 标签零泄漏示例库（420 条）、`dev` LOO 校准（`hit_ece=0.0`）、`clarify_route` 1 次澄清档；`Issue-0101` 落地双引擎纯 `numpy` `v1` 分类头（`local_semantic` `0.8270` / `bge-m3` `0.9167` `val macro-F1`）、`scripts/route_distill/*`、24 规则开关审计（7 保护规则免疫）、`route_hard_cases` 11 列 ORM + `20261224_0005` 4 信号回流与 `ROUTE_DISTILLATION_RUNBOOK.md` | 2/2 `100/100 APPROVED`，929 tests |
+| **A-04 工具检索与声明式策略** | `0104` | `registry` 工具风险/角色/审批元数据（`APPROVAL_THRESHOLD_RMB=5000.0` 单源）与 16 工具标注（`docs/generated/tool-risk-matrix.md`）；`backend/tools/policy.py` 声明式策略引擎 + `tool_node` 双路径迁入与 `test_tool_policy.py` 特征化锁定；`backend/tools/tool_index.py` 两级检索（`TOOL_RETRIEVAL_ENABLED=False` 默认）与 `agent_node` 子集绑定 + `chat_ws.py` 5 键拦截（`dev` 集 `K=6 domain+hint recall=100%`，avg `4.67/16`，schema tokens `-75.7%`） | `100/100 APPROVED`，962 tests |
 
 > **已沉淀的关键能力**：路由 Tier0~3 + Tier 1.5 语义路由五档漏斗与置信度校准、`clarify_route` 1 次澄清档、非思考内部 LLM + `local_fallback` 零泄漏、HITL `interrupt()` 确认、MySQL Checkpointer、Redis 语义缓存、Prefix Cache 布局、Langfuse Trace、RBAC 与密钥隔离、双主题 WCAG。
 
@@ -70,7 +71,7 @@ Sprint A-01 (评测基线先行 · P0)
       │      Issue-0102 [TODO · Plan 层与依赖感知并行执行、动态重规划]
       │          └──► Issue-0103 [TODO · Critic 自检与 Self-RAG/CRAG 检索决策]
       ├──► Sprint A-04 (工具与记忆 · P1)
-      │      Issue-0104 [TODO · Tool Retrieval 与工具风险分级策略声明化]
+      │      Issue-0104 [DONE · 100/100 APPROVED · Tool Retrieval + 声明式策略 + 16 工具矩阵，962 passed]
       │      Issue-0105 [TODO · 跨会话长期记忆（写入门控、召回、可查删）]
       └──► Sprint A-05 (治理与上下文工程 · P1~P2)
              Issue-0106 [TODO · 模型型 Guardrail 并行 tripwire 与工具级前后置护栏]
@@ -369,7 +370,7 @@ Sprint A-01 (评测基线先行 · P0)
 
 ---
 
-#### 3.3.6 Issue-0104 · Tool Retrieval 与工具风险分级策略声明化（`P1`，依赖 `0100`、`0099`）
+#### 3.3.6 Issue-0104 · Tool Retrieval 与工具风险分级策略声明化（`P1`，依赖 `0100`、`0099` · `[DONE · APPROVED 100/100]`）
 
 **背景与证据**
 - `agent_node.py` 每轮 `registry.get_openai_tools()`（`registry.py:661`）全量 `bind_tools`，约 16 个工具。
@@ -401,6 +402,16 @@ Sprint A-01 (评测基线先行 · P0)
 **不做什么**：不引入 MCP；不新增业务工具；不改变用户可见审批话术。
 
 **Checkpoint 拆分**：CP1 特征化测试 + 元数据字段；CP2 策略引擎迁移；CP3 16 工具标注与矩阵文档；CP4 工具检索与 `agent_node` 接入；CP5 评测。
+
+**实际交付与基线实测收口（`2026-12-24` · `[DONE]`）**：
+- **交付产物**（`0` 前端改动、`0` ORM/Alembic 变更、`0` REST 改动，`split == "dev"` 严格隔离）：
+  - 策略引擎与注册元数据：`backend/tools/registry.py`（`APPROVAL_THRESHOLD_RMB=5000.0`、`ApprovalPolicy`、`risk_level`/`required_roles`/`approval_policy`/`domain`/`examples`、`list_tool_names()`、`get_tool_meta()`、`get_openai_tools(names=None)` 字母序稳定）、`backend/tools/slot_extractor.py`（`513 <= 550` 行重导出）、`backend/core/rbac.py`（`has_required_role()`）、`backend/tools/policy.py`（`PolicyDecision` 与 `evaluate()`）、`backend/graph/nodes/tool_node.py` 双路径迁入并保留完整行为与审批话术、`backend/tools/impl/*.py` 14 文件 16 工具全标注及 `scripts/generate_tool_risk_matrix.py` -> `docs/generated/tool-risk-matrix.md`（`read=3`、`write=10`、`destructive=3`）。
+  - 两级工具检索与隔离：`backend/tools/tool_index.py`（`ToolRetrievalResult`、`aretrieve_tools()` 复用 `embedding_index.py` `tool_index_v1` 缓存前缀，零 LLM 调用）、`backend/graph/nodes/agent_node.py` 子集绑定、`backend/api/v1/chat_ws.py` 5 个新内部键拦截、`backend/core/{config,runtime_config}.py` 5 处全链路同步（`TOOL_RETRIEVAL_ENABLED=False` 默认、`TOOL_RETRIEVAL_K=6`、`TOOL_RETRIEVAL_MIN_TOOLS=12`）、`scripts/eval_tool_retrieval.py` 及 `backend/tests/unit/{test_tool_policy,test_tool_retrieval}.py`（`26 + 7 = 33` 新增测试）。
+- **CP5 `dev` 集实测评测（`benchmark/agent-eval-dataset.json`, `split == "dev"`, `171` turns, `siliconflow:BAAI/bge-m3:1024`, `SLOT_EXTRACTOR_LLM_ENABLED=False`）**：
+  - `on_domain_plus_hint_k6`: Recall@6 `100.00%`（`171/171`）、Avg Bound Tools `4.67/16`、Schema Tokens `1318.8 / 5430`（`-75.7%`）、Sel Acc `100.00% -> 100.00%`、Param Acc `56.8% -> 56.8%`。
+  - `on_embedding_only_k6`: Recall@6 `99.42%`（`170/171`）、Avg Bound Tools `6.00/16`、Schema Tokens `2089.0 / 5430`（`-61.5%`）；`K=8`/`K=10` Recall `100.00%`（`171/171`）。
+  - `on_domain_plus_emb_k6`（不含 `tool_hint`）: Recall@6 `98.83%`（`169/171`）、Avg Bound Tools `4.65/16`、Schema Tokens `1317.3 / 5430`（`-75.7%`）。
+- **质量门禁**：`ruff` `0` errors、`mypy` `28/28` 修改/新增 `.py` 文件 `0` errors（全仓 `52` 基线 `0` 新增）、定向 `pytest` `33 passed`、全仓 `pytest` `962 passed, 0 failed`（`929 + 33`）、`vite build` `8,004` modules / `0` errors / `9.20s`、`verify_frontend_dejargon.py` `63` files / `0` violations / `0` emojis、OpenAPI `47` paths `IN_SYNC=True`、Qdrant `82` pts (`healthy`)、`3x /api/v1/health` `[200, 200, 200]`、Reviewer 11 维审查 `100/100 APPROVED`。
 
 ---
 

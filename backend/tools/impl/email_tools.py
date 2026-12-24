@@ -25,6 +25,16 @@ async def asend_email(to_email: str, subject: str, body: str) -> Dict[str, Any]:
         "required": ["to_email", "subject", "body"]
     },
     async_func=asend_email,
+    risk_level="destructive",
+    required_roles=(),
+    domain="common",
+    examples=(
+        "请给zhangwei@company.com发邮件，主题明天晨会通知，正文9点三楼开会",
+        "帮我发送邮件给hr@company.com，主题入职资料确认，正文附件已上传",
+        "给finance@company.com发封邮件，说明周五对账时间改成下午三点",
+        "帮我发邮件给support@company.com，主题账户解锁，正文已提交工单",
+        "请帮我发邮件通知张伟明天开会改到下午两点",
+    ),
 )
 def send_email(to_email: str, subject: str, body: str) -> Dict[str, Any]:
     """Simulates sending an email notification."""

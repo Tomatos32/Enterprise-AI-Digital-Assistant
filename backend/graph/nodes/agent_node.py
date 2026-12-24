@@ -27,6 +27,7 @@ from backend.core.resilience import async_retry_with_backoff
 from backend.core.runtime_config import get_runtime_config, resolve_active_engine_name
 from backend.graph.state import AgentState
 from backend.tools.registry import registry
+from backend.tools.tool_index import aretrieve_tools
 
 logger = logging.getLogger(__name__)
 _THINK_RE = re.compile(r"<think>.*?</think>", flags=re.S | re.I)
@@ -227,8 +228,41 @@ async def agent_node(state: AgentState) -> Dict[str, Any]:
 
     prompt_build = _build_agent_prompt_result(state, metadata)
     prompt_messages = prompt_build.prompt_messages
+
+    human_turns = [str(getattr(m, "content", "") or "") for m in messages if isinstance(m, HumanMessage)]
+    active_user_query = human_turns[-1] if human_turns else ""
+    prev_user_turn = human_turns[-2] if len(human_turns) >= 2 else ""
+    tool_domain = str(metadata.get("tool_domain") or metadata.get("domain") or "").strip()
+    tool_hint = str(metadata.get("tool_hint") or "").strip()
+    called_tools_list: List[str] = []
+    seen_called: set[str] = set()
+    for msg in messages:
+        if isinstance(msg, ToolMessage):
+            t_name = str(getattr(msg, "name", "") or "").strip()
+            if t_name and t_name not in seen_called:
+                seen_called.add(t_name)
+                called_tools_list.append(t_name)
+        elif isinstance(msg, AIMessage):
+            for tc in list(getattr(msg, "tool_calls", None) or []):
+                t_name = str((tc or {}).get("name") or "").strip() if isinstance(tc, dict) else ""
+                if t_name and t_name not in seen_called:
+                    seen_called.add(t_name)
+                    called_tools_list.append(t_name)
+
+    retrieval = await aretrieve_tools(
+        active_user_query,
+        prev_user_turn=prev_user_turn,
+        domain=tool_domain,
+        tool_hint=tool_hint,
+        called_tools=called_tools_list,
+    )
+    metadata["retrieved_tool_names"] = list(retrieval.tool_names)
+    metadata["tool_retrieval_mode"] = retrieval.mode
+    metadata["tool_retrieval_domain"] = retrieval.domain
+    metadata["tool_retrieval_count"] = len(retrieval.tool_names)
+
     llm = get_agent_llm(timeout_sec=timeout_sec, max_tokens=1024)
-    openai_tools = registry.get_openai_tools()
+    openai_tools = registry.get_openai_tools(names=retrieval.tool_names)
     bound_llm = llm.bind_tools(openai_tools) if hasattr(llm, "bind_tools") else llm
 
     response_obj: Any = None

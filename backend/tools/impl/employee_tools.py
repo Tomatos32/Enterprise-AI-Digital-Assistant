@@ -23,6 +23,16 @@ async def aquery_employee(name: str, department: Optional[str] = None) -> Dict[s
         "required": ["name"]
     },
     async_func=aquery_employee,
+    risk_level="read",
+    required_roles=(),
+    domain="hr",
+    examples=(
+        "帮我查一下研发部李娜的邮箱和工号",
+        "查询员工张伟的联系方式和所在部门",
+        "请问公司叫王强的同事在哪个部门工作？",
+        "帮我查一下财务部陈芳的分机号",
+        "找一下产品组赵敏的手机号，我有急事沟通",
+    ),
 )
 def query_employee(name: str, department: Optional[str] = None) -> Dict[str, Any]:
     """Queries employee records via Unified HR Adapter with seamless Mock/Prod switching."""

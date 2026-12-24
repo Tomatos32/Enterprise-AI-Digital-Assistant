@@ -176,6 +176,16 @@ async def asubmit_procurement_service(
     name="submit_procurement_service",
     description="提交采购全流程服务申请（供应商准入、非标合同法务审查、到货验收资产入库、财务三方对账划款、紧急采购24h补签、采购廉洁举报）",
     async_func=asubmit_procurement_service,
+    risk_level="write",
+    required_roles=(),
+    domain="procurement",
+    examples=(
+        "提交新供应商华创云科技的准入审核申请，已附营业执照与资质文件",
+        "帮我发起采购订单的三方对账核验，金额12000元",
+        "这批显示器货送到前台了，帮我提个到货验收单入库",
+        "提一个紧急采购补签流程，昨晚机房UPS坏了应急买了电池4500元",
+        "我要匿名反映采购评审里疑似有围标情况，走廉洁举报通道",
+    ),
 )
 def submit_procurement_service(
     service_type: str,

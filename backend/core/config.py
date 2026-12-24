@@ -96,6 +96,9 @@ class Settings(BaseSettings):
     AGENT_LLM_TIMEOUT: float = 15.0
     TOOL_MAX_RETRIES: int = 2
     RETRIEVAL_MAX_RETRIES: int = 1
+    TOOL_RETRIEVAL_ENABLED: bool = False
+    TOOL_RETRIEVAL_K: int = 6
+    TOOL_RETRIEVAL_MIN_TOOLS: int = 12
 
     # Persistent LangGraph Checkpointer (MySQL 8.4 + Optional Redis L1 Cache)
     CHECKPOINTER_BACKEND: str = "auto"  # 'auto', 'sqlalchemy', 'memory'

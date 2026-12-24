@@ -1,7 +1,7 @@
 """Purchase Request Tool Implementation with Unified Adapter Delegation."""
 
 from typing import Dict, Any
-from backend.tools.registry import register_tool
+from backend.tools.registry import APPROVAL_THRESHOLD_RMB, ApprovalPolicy, register_tool
 from backend.adapters.factory import get_erp_adapter
 
 
@@ -38,6 +38,22 @@ async def acreate_purchase(
         "required": ["item_name", "quantity", "unit_price", "department"]
     },
     async_func=acreate_purchase,
+    approval_policy=ApprovalPolicy(
+        field="total_price",
+        op=">",
+        threshold=APPROVAL_THRESHOLD_RMB,
+        route="approval",
+    ),
+    risk_level="write",
+    required_roles=(),
+    domain="procurement",
+    examples=(
+        "帮研发部申请采购2台机械键盘，单价450元，日常编码使用",
+        "采购一台供暖器用于办公室，单价800元，行政部申请",
+        "帮我买个无线鼠标垫和扩展坞，大概200元，研发部用",
+        "采购白板笔3盒，单价35元，行政部",
+        "研发部要采购3个HDMI转接线，单价60元",
+    ),
 )
 def create_purchase(
     item_name: str,

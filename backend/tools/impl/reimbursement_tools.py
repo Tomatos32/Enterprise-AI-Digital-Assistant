@@ -109,6 +109,16 @@ async def asubmit_reimbursement(
         "required": ["category", "amount", "reason"],
     },
     async_func=asubmit_reimbursement,
+    risk_level="write",
+    required_roles=(),
+    domain="finance",
+    examples=(
+        "帮我报销昨天出差高铁票600元，类别差旅交通，一类城市拜访客户",
+        "提交餐饮报销380元，发票号齐全，团队项目上线加班餐",
+        "我昨天打车见客户花了120元，帮我提交费用报销",
+        "帮我报销差旅大巴费450元，票据齐全，客户现场实施",
+        "买了几本技术书花了240元，帮我走学习资料报销",
+    ),
 )
 def submit_reimbursement(
     category: str,
