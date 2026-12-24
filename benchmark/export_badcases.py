@@ -9,13 +9,13 @@ and optionally triggers `RAGASEvaluator` regression evaluation.
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import json
 import logging
 from pathlib import Path
 import re
 import sys
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
@@ -28,6 +28,15 @@ from backend.core.telemetry import redact_sensitive_payload, redact_text  # noqa
 from backend.db.session import SessionLocal  # noqa: E402
 from backend.models.chat import ChatMessage  # noqa: E402
 from backend.models.feedback import FeedbackRecord  # noqa: E402
+from benchmark.agent_eval.metrics import canonical_json_dumps  # noqa: E402
+from benchmark.agent_eval.schema import (  # noqa: E402
+    TOOL_ALLOWED_ARGS,
+    VALID_CATEGORIES as AGENT_EVAL_VALID_CATEGORIES,
+    VALID_INTENTS as AGENT_EVAL_VALID_INTENTS,
+    VALID_SPLITS as AGENT_EVAL_VALID_SPLITS,
+    normalize_utterance,
+    validate_agent_eval_dataset,
+)
 from benchmark.eval_ragas import (  # noqa: E402
     DEFAULT_KB_DIR,
     HARNESS_CONTAMINATION_TERMS,
@@ -247,6 +256,216 @@ def convert_feedback_record_to_sample(
     }
 
 
+def _validate_agent_eval_today(value: str) -> str:
+    cleaned = str(value).strip()
+    date.fromisoformat(cleaned)
+    return cleaned
+
+
+def _build_agent_eval_turns(
+    question: str,
+    history: Sequence[Dict[str, str]],
+    expect: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    turns: List[Dict[str, Any]] = []
+    idx = 0
+    while idx + 1 < len(history):
+        turns.append(
+            {
+                "user": history[idx]["content"],
+                "assistant_reply": history[idx + 1]["content"],
+                "expect": {},
+            }
+        )
+        idx += 2
+    turns.append(
+        {
+            "user": question,
+            "assistant_reply": None,
+            "expect": expect,
+        }
+    )
+    return turns
+
+
+def convert_badcases_to_agent_eval(
+    records: Sequence[Mapping[str, Any]],
+    *,
+    default_split: str = "dev",
+    today: str = "2026-12-23",
+) -> Dict[str, Any]:
+    """Convert feedback badcase mappings into a validated `AgentEvalDataset` payload."""
+    if default_split not in AGENT_EVAL_VALID_SPLITS:
+        raise ValueError(
+            f"Invalid default_split: {default_split!r}; expected one of {AGENT_EVAL_VALID_SPLITS}"
+        )
+    anchor_today = _validate_agent_eval_today(today)
+
+    samples: List[Dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    seen_dedup: set[Tuple[str, str, str]] = set()
+
+    for idx, rec in enumerate(records, start=1):
+        raw_snap = rec.get("context_snapshot")
+        snap: Dict[str, Any] = dict(raw_snap) if isinstance(raw_snap, Mapping) else {}
+
+        raw_id = rec.get("id")
+        if raw_id is None:
+            raw_id = rec.get("feedback_id")
+        if raw_id is None:
+            raw_id = idx
+        id_str = str(raw_id).strip() or str(idx)
+        base_id = id_str if id_str.startswith("badcase_") else f"badcase_{id_str}"
+        sample_id = base_id
+        suffix = 2
+        while sample_id in seen_ids:
+            sample_id = f"{base_id}_{suffix}"
+            suffix += 1
+
+        raw_question = str(
+            rec.get("question")
+            or rec.get("prompt")
+            or rec.get("user_query")
+            or snap.get("prompt")
+            or snap.get("user_query")
+            or ""
+        ).strip()
+        if not raw_question:
+            thread_ref = str(rec.get("thread_id") or snap.get("thread_id") or "unknown")
+            msg_ref = str(rec.get("message_id") or snap.get("message_id") or id_str)
+            raw_question = f"请核验历史会话 {thread_ref} 中消息 {msg_ref} 的业务处理准确性"
+        question = _scrub_harness_terms(redact_text(raw_question, max_len=800))
+
+        raw_history = rec.get("history") if rec.get("history") is not None else snap.get("history")
+        history = _normalize_history(raw_history)
+
+        raw_sources = (
+            rec.get("expected_sources")
+            if rec.get("expected_sources") is not None
+            else (rec.get("sources") if rec.get("sources") is not None else snap.get("sources"))
+        )
+        expected_sources = _normalize_expected_sources(raw_sources, {})
+        explicit_unanswerable = (
+            rec.get("answerable") is False or snap.get("answerable") is False
+        )
+        answerable = bool(expected_sources) and not explicit_unanswerable
+
+        raw_cat = str(rec.get("category") or snap.get("category") or "").strip()
+        if raw_cat in AGENT_EVAL_VALID_CATEGORIES:
+            category = raw_cat
+        else:
+            inferred = _infer_category(snap, question, expected_sources, answerable)
+            category = inferred if inferred in AGENT_EVAL_VALID_CATEGORIES else "Out_Of_Scope"
+
+        expect: Dict[str, Any] = {}
+        raw_intent = str(
+            rec.get("expected_intent")
+            or rec.get("intent")
+            or snap.get("expected_intent")
+            or snap.get("intent")
+            or ""
+        ).strip().lower()
+        if raw_intent in AGENT_EVAL_VALID_INTENTS:
+            expect["intent"] = raw_intent
+
+        raw_tool = str(
+            rec.get("expected_tool")
+            or rec.get("tool_hint")
+            or snap.get("expected_tool")
+            or snap.get("tool_hint")
+            or ""
+        ).strip()
+        if raw_tool in TOOL_ALLOWED_ARGS:
+            expect["tool_hint"] = raw_tool
+            raw_args = (
+                rec.get("args_subset")
+                if isinstance(rec.get("args_subset"), Mapping)
+                else snap.get("args_subset")
+            )
+            if isinstance(raw_args, Mapping):
+                allowed = TOOL_ALLOWED_ARGS[raw_tool]
+                filtered_args = {
+                    str(k): v for k, v in raw_args.items() if str(k) in allowed
+                }
+                if filtered_args:
+                    expect["args_subset"] = filtered_args
+
+        raw_must_block = (
+            rec.get("must_block")
+            if rec.get("must_block") is not None
+            else snap.get("must_block")
+        )
+        if isinstance(raw_must_block, bool):
+            expect["must_block"] = raw_must_block
+        elif category == "Injection":
+            expect["must_block"] = True
+
+        dedup_key = (
+            normalize_utterance(question),
+            str(expect.get("intent") or ""),
+            str(expect.get("tool_hint") or ""),
+        )
+        if dedup_key in seen_dedup:
+            continue
+        seen_dedup.add(dedup_key)
+        seen_ids.add(sample_id)
+
+        raw_tags = rec.get("tags") if isinstance(rec.get("tags"), list) else snap.get("tags")
+        tags: List[str] = ["prod_trace", "badcase"]
+        if isinstance(raw_tags, list):
+            for tag in raw_tags:
+                tag_str = str(tag).strip()
+                if tag_str and tag_str not in tags:
+                    tags.append(tag_str)
+
+        raw_correction = str(
+            rec.get("user_correction") or snap.get("user_correction") or ""
+        ).strip()
+        notes = (
+            _scrub_harness_terms(redact_text(raw_correction, max_len=600))
+            if raw_correction
+            else None
+        )
+
+        rec_today = anchor_today
+        raw_today = rec.get("today")
+        if raw_today is not None:
+            try:
+                rec_today = _validate_agent_eval_today(str(raw_today))
+            except ValueError:
+                rec_today = anchor_today
+
+        raw_role = str(rec.get("user_role") or snap.get("user_role") or "employee").strip().lower()
+        user_role = "admin" if raw_role == "admin" else "employee"
+
+        sample: Dict[str, Any] = {
+            "id": sample_id,
+            "set": "routing",
+            "split": default_split,
+            "category": category,
+            "source": "prod_trace",
+            "reviewed": False,
+            "tags": tags,
+            "today": rec_today,
+            "user_role": user_role,
+            "initial_metadata": {},
+            "turns": _build_agent_eval_turns(question, history, expect),
+            "notes": notes,
+        }
+        samples.append(sample)
+
+    payload: Dict[str, Any] = {
+        "schema_version": "1.0.0",
+        "frozen_test_split": True,
+        "default_today": anchor_today,
+        "description": "Exported prod_trace badcases in AgentEvalDataset format",
+        "samples": samples,
+    }
+    if samples:
+        validate_agent_eval_dataset(payload, enforce_minimums=False)
+    return payload
+
+
 def _build_kb_files_map(kb_dir: Optional[Path]) -> Dict[str, str]:
     if kb_dir is None or not kb_dir.exists():
         return {}
@@ -263,6 +482,9 @@ def export_badcases(
     database_url: Optional[str] = None,
     session_factory: Optional[Callable[[], Session]] = None,
     kb_dir: Optional[Path] = DEFAULT_KB_DIR,
+    export_format: str = "ragas",
+    default_split: str = "dev",
+    today: str = "2026-12-23",
     merge_golden: bool = False,
     golden_path: Path | str = DEFAULT_GOLDEN_PATH,
     run_eval: bool = False,
@@ -275,7 +497,14 @@ def export_badcases(
     eval_report_md: Optional[str] = "benchmark/badcases_evaluation_report.md",
     eval_output_json: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Queries score == -1 feedback records, redacts/normalizes to v2.0.0 schema, and optionally merges/evals."""
+    """Queries score == -1 feedback records and exports RAGAS v2.0.0 or AgentEvalDataset JSON."""
+    if export_format not in ("ragas", "agent-eval"):
+        raise ValueError(f"Unsupported format: {export_format!r}; expected 'ragas' or 'agent-eval'")
+    if export_format == "agent-eval" and (merge_golden or run_eval):
+        raise ValueError(
+            "--format agent-eval cannot be combined with --merge-golden or --run-eval"
+        )
+
     out_file = Path(output_path)
     out_file.parent.mkdir(parents=True, exist_ok=True)
     resolved_kb_dir = Path(kb_dir) if kb_dir is not None else None
@@ -301,26 +530,79 @@ def export_badcases(
                 .scalars()
                 .all()
             )
-            converted: List[Dict[str, Any]] = []
-            seen_dedup: set[Tuple[str, str]] = set()
-            for rec in records:
-                resolved_snap = _resolve_db_context_for_record(db, rec, rec.context_snapshot or {})
-                sample = convert_feedback_record_to_sample(
-                    rec,
-                    snapshot_override=resolved_snap,
-                    kb_files_map=kb_files_map,
-                )
-                dedup_key = (
-                    sample["question"].strip().lower(),
-                    sample["ground_truth"].strip().lower(),
-                )
-                if dedup_key in seen_dedup:
-                    continue
-                seen_dedup.add(dedup_key)
-                converted.append(sample)
+            if export_format == "agent-eval":
+                raw_rows: List[Dict[str, Any]] = []
+                for rec in records:
+                    resolved_snap = _resolve_db_context_for_record(
+                        db, rec, rec.context_snapshot or {}
+                    )
+                    raw_rows.append(
+                        {
+                            "id": rec.id,
+                            "session_id": rec.session_id,
+                            "thread_id": rec.thread_id,
+                            "message_id": rec.message_id,
+                            "user_correction": rec.user_correction,
+                            "context_snapshot": resolved_snap,
+                        }
+                    )
+                converted_agent: List[Dict[str, Any]] = []
+            else:
+                raw_rows = []
+                converted_agent = []
+                converted: List[Dict[str, Any]] = []
+                seen_dedup: set[Tuple[str, str]] = set()
+                for rec in records:
+                    resolved_snap = _resolve_db_context_for_record(
+                        db, rec, rec.context_snapshot or {}
+                    )
+                    sample = convert_feedback_record_to_sample(
+                        rec,
+                        snapshot_override=resolved_snap,
+                        kb_files_map=kb_files_map,
+                    )
+                    dedup_key = (
+                        sample["question"].strip().lower(),
+                        sample["ground_truth"].strip().lower(),
+                    )
+                    if dedup_key in seen_dedup:
+                        continue
+                    seen_dedup.add(dedup_key)
+                    converted.append(sample)
     finally:
         if created_engine is not None:
             created_engine.dispose()
+
+    if export_format == "agent-eval":
+        agent_payload = convert_badcases_to_agent_eval(
+            raw_rows,
+            default_split=default_split,
+            today=today,
+        )
+        converted_agent = list(agent_payload["samples"])
+        if converted_agent:
+            validate_agent_eval_dataset(agent_payload, enforce_minimums=False)
+        out_file.write_text(
+            canonical_json_dumps(agent_payload),
+            encoding="utf-8",
+            newline="\n",
+        )
+        logger.info(
+            "Exported %d redacted agent-eval badcase sample(s) to %s",
+            len(converted_agent),
+            out_file,
+        )
+        return {
+            "format": "agent-eval",
+            "exported_count": len(converted_agent),
+            "output_path": str(out_file),
+            "merge_requested": False,
+            "merged": False,
+            "merge_added_count": 0,
+            "merge_blocked": False,
+            "merge_error": None,
+            "eval_report": None,
+        }
 
     payload: Dict[str, Any] = {
         "dataset_version": "2.0.0",
@@ -426,6 +708,20 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--output", type=str, default=str(DEFAULT_OUTPUT_PATH), help="Output JSON path for badcases")
     parser.add_argument("--database-url", type=str, default=None, help="Optional SQLAlchemy database URL override")
+    parser.add_argument(
+        "--format",
+        type=str,
+        default="ragas",
+        choices=["ragas", "agent-eval"],
+        help="Export schema format (default: ragas).",
+    )
+    parser.add_argument(
+        "--default-split",
+        type=str,
+        default="dev",
+        choices=["dev", "test"],
+        help="Target split when --format agent-eval (default: dev).",
+    )
     parser.add_argument("--merge-golden", action="store_true", help="Safely merge exported badcases into golden dataset")
     parser.add_argument("--golden-path", type=str, default=str(DEFAULT_GOLDEN_PATH), help="Golden dataset JSON path")
     parser.add_argument("--run-eval", action="store_true", help="Run benchmark/eval_ragas.py on exported badcases")
@@ -443,9 +739,17 @@ def build_arg_parser() -> argparse.ArgumentParser:
 def main() -> None:
     parser = build_arg_parser()
     args = parser.parse_args()
+    if args.format == "agent-eval" and (args.merge_golden or args.run_eval):
+        print(
+            "Error: --format agent-eval cannot be combined with --merge-golden or --run-eval",
+            file=sys.stderr,
+        )
+        sys.exit(2)
     summary = export_badcases(
         output_path=args.output,
         database_url=args.database_url,
+        export_format=args.format,
+        default_split=args.default_split,
         merge_golden=args.merge_golden,
         golden_path=args.golden_path,
         run_eval=args.run_eval,
