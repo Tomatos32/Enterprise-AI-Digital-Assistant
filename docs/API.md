@@ -511,7 +511,7 @@
   ```
 
 - **最终生成完成事件 (Event: `complete` / `done`)**
-  > `Issue-0077` 起服务端主管道在持久化助手消息后下发 `"type": "complete"`（含可选 `"message_id": "db_msg_<id>" | null` 供前端反馈按钮绑定）；`Issue-0081` 起对 `final_answer` 执行 `strip_internal_answer_tags(sanitize_text(...))` 终态去标签净化（并同步去除对话气泡内的工单编号/优先级/SLA 冗余，保留结构化 `sources` 事件与管理员 `/audit` 队列摘要），同时在存在 `metadata["answer_kind"]` 时向后兼容附带可选字段 `answer_kind`（枚举值：`"rag" | "tool" | "approval" | "chat" | "refusal"`）。员工侧 WebSocket 严禁下发 `trace_id`、`faithfulness_score` 或任何内部节点调试信息。
+  > `Issue-0077` 起服务端主管道在持久化助手消息后下发 `"type": "complete"`（含可选 `"message_id": "db_msg_<id>" | null` 供前端反馈按钮绑定）；`Issue-0081` 起对 `final_answer` 执行 `strip_internal_answer_tags(sanitize_text(...))` 终态去标签净化（并同步去除对话气泡内的工单编号/优先级/SLA 冗余，保留结构化 `sources` 事件与管理员 `/audit` 队列摘要），同时在存在 `metadata["answer_kind"]` 时向后兼容附带可选字段 `answer_kind`（枚举值：`"rag" | "tool" | "approval" | "chat" | "refusal"`）。员工侧 WebSocket 严禁下发 `trace_id`、`faithfulness_score` 或任何内部节点调试信息；`chat_ws.py` `_INTERNAL_WS_METADATA_KEYS` 与 `strip_internal_ws_metadata()` 强制拦截全部内部路由与分类头元数据键（`semantic_top3`、`semantic_shadow`、`semantic_decision`、`semantic_scorer`、`head_version`、`semantic_head_label`、`clarify_route`、`clarify_candidates`）。
   ```json
   {
     "type": "complete",
@@ -772,8 +772,8 @@
 > **严格鉴权与零密钥外泄规范**：本分组全部接口强制要求 `Depends(require_role([RoleEnum.ADMIN]))`；未登录返回 HTTP `401`，普通员工（`employee`）与部门主管（`manager`）越权访问返回 HTTP `403`。所有响应均只返回脱敏后的密钥掩码与布尔配置状态，**严禁回传明文 `LLM_API_KEY` 或 `SECRET_KEY`**。
 
 #### 2.7.1 读取脱敏运行时配置与引擎预设
-- **接口路径**：`GET /admin/config`
-- **功能描述**：读取当前生效的白名单大模型参数、LangGraph / RAG / Reranker 检索重排配置、脱敏凭据状态（含 `api_key_masked`、`rerank_api_key_masked`、`embedding_api_key_masked`，严禁返回明文密钥）、引擎遥测及预设清单。
+- **接口路径**：`GET /admin/config`（完整路径：`GET /api/v1/admin/config`，OpenAPI `47` paths `IN_SYNC=True`）
+- **功能描述**：读取当前生效的白名单大模型参数、LangGraph / RAG / Reranker 检索重排配置、认知与语义路由策略配置（含 `Issue-0100` `semantic_router_enabled`/`semantic_router_shadow`/`router_clarify_enabled` 及 `Issue-0101` Shadow-Safe 4 项路由治理参数：`router_head_version`、`router_rules_disabled`、`router_semantic_scorer`、`router_hard_case_capture_enabled`）、脱敏凭据状态（含 `api_key_masked`、`rerank_api_key_masked`、`embedding_api_key_masked`，严禁返回明文密钥）、引擎遥测及预设清单。
 - **响应 Data**:
   ```json
   {
@@ -799,6 +799,13 @@
       "system_prompt_instruction": "",
       "router_llm_enabled": true,
       "router_llm_timeout": 5.0,
+      "semantic_router_enabled": false,
+      "semantic_router_shadow": true,
+      "router_clarify_enabled": false,
+      "router_head_version": "",
+      "router_rules_disabled": "",
+      "router_semantic_scorer": "knn",
+      "router_hard_case_capture_enabled": true,
       "query_rewriter_llm_enabled": true,
       "query_rewriter_llm_timeout": 5.0,
       "slot_extractor_llm_enabled": true,
@@ -822,8 +829,8 @@
   ```
 
 #### 2.7.2 更新并热生效白名单参数
-- **接口路径**：`PUT /admin/config`
-- **功能描述**：校验并热更新白名单参数（同步刷新内存 `settings`、持久化非密钥字段至 `logs/runtime_config.json`，并立即作用于 `get_chat_llm`、`HybridRetriever`、`Reranker`、`retrieve_node`、`generate_node`、`router_node`、`QueryRewriter`、`HyDEGenerator` 与 `slot_extractor`）。支持只写字段 `llm_api_key` / `clear_api_key` 及重排网关只写字段 `rerank_api_key` / `clear_rerank_api_key`（留空或含 `****` 掩码保留原值，绝不回传明文或写入 `runtime_config.json`）。`rerank_min_score` 与 `rag_min_score` 保持双向同步（`[0.0, 1.0]`，`allow_inf_nan=False`）；`rerank_provider` 支持 `auto | siliconflow | local | lexical_fallback`，`rerank_local_device` 支持 `auto | cuda | cpu`，`rerank_top_k` 范围 `[1, 20]`，`rerank_max_chunks_per_doc` 范围 `[1, 16]`，`rerank_overlap_tokens` 范围 `[0, 512]`。`router_llm_timeout`、`query_rewriter_llm_timeout`、`slot_extractor_llm_timeout`、`hyde_llm_timeout` 默认均为 `5.0` 秒，并强制要求在 `[0.2, 15.0]` 秒合法范围内（越界或非有限浮点返回 `400/422`）；`unified_cognitive_pass_enabled`（默认 `true`）控制是否在 `query_rewriter_llm_enabled` 与 `hyde_enabled` 同时启用时合并 Rewriter 与 HyDE 为单次非思考 JSON 调用。
+- **接口路径**：`PUT /admin/config`（完整路径：`PUT /api/v1/admin/config`）
+- **功能描述**：校验并热更新白名单参数（同步刷新内存 `settings`、持久化非密钥字段至 `logs/runtime_config.json`，并立即作用于 `get_chat_llm`、`HybridRetriever`、`Reranker`、`retrieve_node`、`generate_node`、`router_node`、`QueryRewriter`、`HyDEGenerator` 与 `slot_extractor`）。支持只写字段 `llm_api_key` / `clear_api_key` 及重排网关只写字段 `rerank_api_key` / `clear_rerank_api_key`（留空或含 `****` 掩码保留原值，绝不回传明文或写入 `runtime_config.json`）。`rerank_min_score` 与 `rag_min_score` 保持双向同步（`[0.0, 1.0]`，`allow_inf_nan=False`）；`rerank_provider` 支持 `auto | siliconflow | local | lexical_fallback`，`rerank_local_device` 支持 `auto | cuda | cpu`，`rerank_top_k` 范围 `[1, 20]`，`rerank_max_chunks_per_doc` 范围 `[1, 16]`，`rerank_overlap_tokens` 范围 `[0, 512]`。`router_llm_timeout`、`query_rewriter_llm_timeout`、`slot_extractor_llm_timeout`、`hyde_llm_timeout` 默认均为 `5.0` 秒，并强制要求在 `[0.2, 15.0]` 秒合法范围内（越界或非有限浮点返回 `400/422`）；`unified_cognitive_pass_enabled`（默认 `true`）控制是否在 `query_rewriter_llm_enabled` 与 `hyde_enabled` 同时启用时合并 Rewriter 与 HyDE 为单次非思考 JSON 调用。`Issue-0101` 新增 Shadow-Safe 路由治理字段：`router_head_version`（字符串 `<= 64`，默认 `""`，切换 `"v1"` 等或置空回滚 kNN）、`router_rules_disabled`（字符串 `<= 1000`，默认 `""`，逗号分隔可瘦身 Tier 1B 规则名，绝对保护规则自动忽略）、`router_semantic_scorer`（枚举 `"knn" | "head" | "blend"`，默认 `"knn"`，非法值返回 `400/422`）、`router_hard_case_capture_enabled`（布尔，默认 `true`，控制 4 类难例信号是否写入 `route_hard_cases`）。
 - **请求 Body (JSON)**:
   ```json
   {
@@ -846,6 +853,13 @@
     "system_prompt_instruction": "涉及报销与采购金额时须列出审批层级。",
     "router_llm_enabled": true,
     "router_llm_timeout": 5.0,
+    "semantic_router_enabled": false,
+    "semantic_router_shadow": true,
+    "router_clarify_enabled": false,
+    "router_head_version": "",
+    "router_rules_disabled": "",
+    "router_semantic_scorer": "knn",
+    "router_hard_case_capture_enabled": true,
     "query_rewriter_llm_enabled": true,
     "query_rewriter_llm_timeout": 5.0,
     "slot_extractor_llm_enabled": true,
@@ -1459,8 +1473,8 @@
 ### 2.11 用户反馈与点踩上下文快照 (Human Feedback)
 
 #### 2.11.1 提交对话消息点赞或点踩反馈
-- **接口路径**：`POST /chat/feedback`（完整路径：`POST /api/v1/chat/feedback`）
-- **功能描述**：采集用户对 AI 回复的点赞（`score=1`）或点踩（`score=-1`）及可选纠正建议（`user_correction`）。服务端依次从内存 `TurnTraceSnapshot` 环形缓冲、MySQL `ChatMessage`/`ChatSession` ORM 与 `graph.aget_state()` 自动关联 `session_id` 并补全缺失的 `prompt`、`llm_output`、`contexts`、`sources`、`rerank_scores`、`trace_id`、`faithfulness_score`、`alert_tags` 与 `intent`，对 `user_correction` 与 `context_snapshot` 执行 PII/密钥脱敏后写入 `feedback_records` 表，并异步/安全上送评分至 Langfuse（未配置时静默跳过）。点踩记录（`score=-1`）可通过 `benchmark/export_badcases.py` 导出为脱敏评测数据集以闭环回归。
+- **接口路径**：`POST /chat/feedback`（完整路径：`POST /api/v1/chat/feedback`，路由定义于 `backend/api/v1/feedback.py` `@router.post("/feedback")` 并挂载至 `/api/v1/chat`）
+- **功能描述**：采集用户对 AI 回复的点赞（`score=1`）或点踩（`score=-1`）及可选纠正建议（`user_correction`）。服务端依次从内存 `TurnTraceSnapshot` 环形缓冲、MySQL `ChatMessage`/`ChatSession` ORM 与 `graph.aget_state()` 自动关联 `session_id` 并补全缺失的 `prompt`、`llm_output`、`contexts`、`sources`、`rerank_scores`、`trace_id`、`faithfulness_score`、`alert_tags` 与 `intent`，对 `user_correction` 与 `context_snapshot` 执行 PII/密钥脱敏后写入 `feedback_records` 表，并异步/安全上送评分至 Langfuse（未配置时静默跳过）。当 `score == -1` 时（`Issue-0101` Signal 4），在 `FeedbackRecord` 提交后以 fail-safe 方式调用 `write_hard_case_sync()` 将脱敏提问（含 `signal_type="user_thumbs_down"`，零 `user_id`）写入 `route_hard_cases` 表（内部捕获异常并回滚难例事务，绝不影响 `/chat/feedback` 正常响应）；点踩记录亦可通过 `benchmark/export_badcases.py` 与 `scripts/route_distill/export_hard_cases.py` 导出以闭环回归。
 - **请求 Body (JSON)**:
   ```json
   {

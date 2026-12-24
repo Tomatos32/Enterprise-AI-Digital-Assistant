@@ -1,0 +1,141 @@
+{
+  "artifact_file": "head_v1.npz",
+  "class_balanced": true,
+  "confidence_buckets": [
+    {
+      "calibrated_confidence": 0.857143,
+      "correct": 0,
+      "count": 0,
+      "max_score": 0.1,
+      "min_score": 0.0,
+      "precision": 0.0
+    },
+    {
+      "calibrated_confidence": 0.857143,
+      "correct": 0,
+      "count": 0,
+      "max_score": 0.2,
+      "min_score": 0.1,
+      "precision": 0.0
+    },
+    {
+      "calibrated_confidence": 0.5,
+      "correct": 1,
+      "count": 2,
+      "max_score": 0.3,
+      "min_score": 0.2,
+      "precision": 0.5
+    },
+    {
+      "calibrated_confidence": 1.0,
+      "correct": 1,
+      "count": 1,
+      "max_score": 0.4,
+      "min_score": 0.3,
+      "precision": 1.0
+    },
+    {
+      "calibrated_confidence": 0.857143,
+      "correct": 0,
+      "count": 0,
+      "max_score": 0.5,
+      "min_score": 0.4,
+      "precision": 0.0
+    },
+    {
+      "calibrated_confidence": 0.571429,
+      "correct": 4,
+      "count": 7,
+      "max_score": 0.6,
+      "min_score": 0.5,
+      "precision": 0.571429
+    },
+    {
+      "calibrated_confidence": 0.666667,
+      "correct": 2,
+      "count": 3,
+      "max_score": 0.7,
+      "min_score": 0.6,
+      "precision": 0.666667
+    },
+    {
+      "calibrated_confidence": 0.75,
+      "correct": 3,
+      "count": 4,
+      "max_score": 0.8,
+      "min_score": 0.7,
+      "precision": 0.75
+    },
+    {
+      "calibrated_confidence": 0.75,
+      "correct": 3,
+      "count": 4,
+      "max_score": 0.9,
+      "min_score": 0.8,
+      "precision": 0.75
+    },
+    {
+      "calibrated_confidence": 0.971429,
+      "correct": 34,
+      "count": 35,
+      "max_score": 1.0,
+      "min_score": 0.9,
+      "precision": 0.971429
+    }
+  ],
+  "created_at": "2026-12-24T08:56:34.326342Z",
+  "dropped_dev_test_overlaps": 1,
+  "eligible_to_replace_knn": true,
+  "embedding_dim": 1024,
+  "embedding_engine": "local_semantic",
+  "embedding_model": "local-semantic-ngram-v1",
+  "engine_fingerprint": "local_semantic:local-semantic-ngram-v1:1024",
+  "epochs": 500,
+  "exemplars_sha256": "d602b97c7a0d914d0698259f17976165d24e7cac74a223b949ebec04950d101a",
+  "head_margin_delta": 0.05,
+  "head_tau_hi": 0.6,
+  "head_tau_lo": 0.3,
+  "head_version": "v1",
+  "l2_reg": 0.0001,
+  "labels": [
+    "agent",
+    "approval",
+    "chat",
+    "retrieve",
+    "tool:apply_attendance_correction",
+    "tool:apply_customer_refund",
+    "tool:apply_finance_special_request",
+    "tool:apply_hr_workflow",
+    "tool:apply_leave",
+    "tool:create_purchase",
+    "tool:create_ticket",
+    "tool:grant_system_permission",
+    "tool:query_employee",
+    "tool:query_inventory",
+    "tool:request_it_asset",
+    "tool:search_knowledge_base",
+    "tool:send_email",
+    "tool:submit_procurement_service",
+    "tool:submit_reimbursement",
+    "tool:submit_security_compliance"
+  ],
+  "model_type": "linear_softmax",
+  "removed_val_overlap": 19,
+  "schema_version": "1.0.0",
+  "seed": 42,
+  "split_policy": "stratified_dev_val_ratio=0.25_seed=42_zero_overlap",
+  "temperature": 0.377192,
+  "train_dataset_sha256": "ae9ff7e2c3a21daca170ea607f5348f8b4da30acb916cfcdd28c6b5f3a4dcea6",
+  "train_size": 492,
+  "val_metrics": {
+    "ece_after_temp": 0.042818,
+    "ece_before_temp": 0.335521,
+    "head_accuracy": 0.857143,
+    "head_macro_f1": 0.826966,
+    "knn_accuracy": 0.785714,
+    "knn_macro_f1": 0.826891,
+    "nll_after_temp": 0.408996,
+    "nll_before_temp": 0.833639
+  },
+  "val_size": 56
+}

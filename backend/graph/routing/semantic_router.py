@@ -14,8 +14,16 @@ import time
 from typing import Any, Literal, Mapping, Optional, Sequence
 import unicodedata
 
+from backend.core.config import settings
 from backend.graph.routing.calibration import lookup_calibrated_confidence
+from backend.graph.routing.classifier_head import (
+    HEADS_ROOT_DIR,
+    HeadPrediction,
+    clear_classifier_head_cache,
+    load_classifier_head,
+)
 from backend.graph.routing.embedding_index import (
+    LabelScore,
     abuild_or_get_embedding_index,
     clear_embedding_index_cache,
 )
@@ -25,6 +33,9 @@ logger = logging.getLogger(__name__)
 
 EXEMPLARS_PATH = Path(__file__).resolve().parent / "exemplars.json"
 THRESHOLDS_PATH = Path(__file__).resolve().parent / "thresholds.json"
+DEFAULT_BLEND_HEAD_WEIGHT = 0.65
+DEFAULT_KNN_SOFTMAX_TEMP = 0.1
+VALID_SEMANTIC_SCORERS = frozenset({"knn", "head", "blend"})
 CLARIFY_ROUTE_MARKER = "为了更准确地协助您，想先确认一下："
 DEFAULT_CLARIFY_OPTIONS: tuple[str, str] = ("查询企业制度与规章", "提交报修或运维工单")
 
@@ -89,6 +100,12 @@ class SemanticDecision:
     top3_zh_labels: tuple[str, ...]
     engine_fingerprint: str
     latency_ms: float
+    scorer: Literal["knn", "head", "blend"] = "knn"
+    head_label: Optional[str] = None
+    head_intent: Optional[str] = None
+    head_tool_hint: Optional[str] = None
+    head_confidence: float = 0.0
+    head_version: str = ""
 
     @property
     def band(self) -> Literal["hit", "ambiguous", "miss"]:
@@ -104,7 +121,7 @@ class SemanticDecision:
 
     def to_shadow_dict(self) -> dict[str, Any]:
         """Serialize decision into an internal JSON-safe shadow telemetry payload."""
-        return {
+        payload: dict[str, Any] = {
             "status": self.status,
             "label": self.label,
             "intent": self.intent,
@@ -118,6 +135,12 @@ class SemanticDecision:
             "engine_fingerprint": self.engine_fingerprint,
             "latency_ms": round(float(self.latency_ms), 3),
         }
+        if self.scorer != "knn" or self.head_version or self.head_label is not None:
+            payload["scorer"] = self.scorer
+            payload["head_label"] = self.head_label
+            payload["head_confidence"] = round(float(self.head_confidence), 6)
+            payload["head_version"] = self.head_version
+        return payload
 
 
 def compute_exemplars_sha256(path: Path | str = EXEMPLARS_PATH) -> str:
@@ -328,12 +351,50 @@ def is_clarify_route_message(content: Any) -> bool:
 
 
 def reset_semantic_router_cache() -> None:
-    """Clear all semantic router caches, warning deduplication state, and embedding index."""
+    """Clear all semantic router caches, warning deduplication state, embedding index, and heads."""
     with _ROUTER_LOCK:
         _EXEMPLARS_CACHE.clear()
         _THRESHOLDS_CACHE.clear()
         _WARNED_PROFILE_KEYS.clear()
     clear_embedding_index_cache()
+    clear_classifier_head_cache()
+
+
+def _knn_scores_to_probs(
+    scores: Sequence[LabelScore],
+    *,
+    temperature: float = DEFAULT_KNN_SOFTMAX_TEMP,
+) -> dict[str, float]:
+    if not scores:
+        return {}
+    temp = max(1e-3, float(temperature))
+    scaled = [float(item.score) / temp for item in scores]
+    max_val = max(scaled)
+    exps = [math.exp(val - max_val) for val in scaled]
+    denom = sum(exps) or 1.0
+    return {item.label: val / denom for item, val in zip(scores, exps)}
+
+
+def _resolve_status_from_thresholds(
+    s1: float,
+    margin: float,
+    *,
+    tau_hi: float,
+    tau_lo: float,
+    delta: float,
+) -> Literal["hit", "ambiguous", "miss"]:
+    if s1 >= tau_hi and margin >= delta:
+        return "hit"
+    if s1 < tau_lo:
+        return "miss"
+    return "ambiguous"
+
+
+def _normalize_scorer(raw: Optional[str]) -> Literal["knn", "head", "blend"]:
+    cleaned = str(raw or "knn").strip().lower()
+    if cleaned in VALID_SEMANTIC_SCORERS:
+        return cleaned  # type: ignore[return-value]
+    return "knn"
 
 
 async def aroute_semantic(
@@ -342,11 +403,19 @@ async def aroute_semantic(
     history_hint: str = "",
     exemplars_path: Path | str = EXEMPLARS_PATH,
     thresholds_path: Path | str = THRESHOLDS_PATH,
+    scorer: Optional[str] = None,
+    head_version: Optional[str] = None,
+    heads_dir: Path | str = HEADS_ROOT_DIR,
+    blend_weight: float = DEFAULT_BLEND_HEAD_WEIGHT,
+    allow_unpromoted_head: bool = False,
 ) -> Optional[SemanticDecision]:
-    """Classify a query against cached exemplars using the active embedding engine.
+    """Classify a query using kNN, calibrated classifier head, or weighted blend.
 
-    Fails open by returning ``None`` on missing/mismatched profiles, embedding errors,
-    empty queries, or malformed vectors.
+    Reuses a single ``aget_embedding()`` call across kNN and classifier head. Fails
+    open by returning ``None`` on missing/mismatched profiles, embedding errors,
+    empty queries, or malformed vectors. When ``scorer`` is ``"head"`` or ``"blend"``
+    and the head artifact is missing, mismatched, or ineligible, degrades cleanly to
+    ``"knn"``.
     """
     t0 = time.perf_counter()
     cleaned_query = (query or "").strip()
@@ -356,22 +425,12 @@ async def aroute_semantic(
     hint = (history_hint or "").strip()
     embed_input = f"{cleaned_query}\n{hint[:160]}" if hint else cleaned_query
 
-    try:
-        ex_path = Path(exemplars_path)
-        th_path = Path(thresholds_path)
-        if not ex_path.exists() or not th_path.exists():
-            logger.warning(
-                "[SemanticRouter] Missing routing artifact (exemplars=%s thresholds=%s).",
-                ex_path.exists(),
-                th_path.exists(),
-            )
-            return None
-        exemplars_sha = compute_exemplars_sha256(ex_path)
-        exemplars = load_exemplars(ex_path)
-        thresholds_data = _load_thresholds_file(th_path)
-    except Exception as exc:
-        logger.warning("[SemanticRouter] Failed to load artifacts: %s", exc)
-        return None
+    requested_scorer = _normalize_scorer(
+        scorer if scorer is not None else getattr(settings, "ROUTER_SEMANTIC_SCORER", "knn")
+    )
+    effective_head_version = str(
+        head_version if head_version is not None else getattr(settings, "ROUTER_HEAD_VERSION", "")
+    ).strip()
 
     try:
         engine_info = embeddings_mod.get_embedding_engine_info()
@@ -385,19 +444,51 @@ async def aroute_semantic(
         logger.warning("[SemanticRouter] Invalid embedding engine info: %r", engine_info)
         return None
 
-    profile = _resolve_matching_profile(
-        thresholds_data,
-        engine_info=engine_info,
-        exemplars_sha256=exemplars_sha,
+    head = (
+        load_classifier_head(
+            effective_head_version,
+            engine_info,
+            base_dir=heads_dir,
+            allow_unpromoted=allow_unpromoted_head,
+            label_metadata=LABEL_METADATA,
+        )
+        if effective_head_version
+        else None
     )
-    if profile is None:
-        return None
 
-    index = await abuild_or_get_embedding_index(
-        exemplars,
-        content_sha256=exemplars_sha,
-    )
-    if index is None:
+    profile: Optional[Mapping[str, Any]] = None
+    index = None
+    need_knn = not (requested_scorer == "head" and head is not None)
+    try:
+        ex_path = Path(exemplars_path)
+        th_path = Path(thresholds_path)
+        if ex_path.exists() and th_path.exists():
+            exemplars_sha = compute_exemplars_sha256(ex_path)
+            exemplars = load_exemplars(ex_path)
+            thresholds_data = _load_thresholds_file(th_path)
+            profile = _resolve_matching_profile(
+                thresholds_data,
+                engine_info=engine_info,
+                exemplars_sha256=exemplars_sha,
+            )
+            if profile is not None and (need_knn or requested_scorer == "blend"):
+                index = await abuild_or_get_embedding_index(
+                    exemplars,
+                    content_sha256=exemplars_sha,
+                )
+        elif need_knn:
+            logger.warning(
+                "[SemanticRouter] Missing routing artifact (exemplars=%s thresholds=%s).",
+                ex_path.exists(),
+                th_path.exists(),
+            )
+            return None
+    except Exception as exc:
+        if need_knn:
+            logger.warning("[SemanticRouter] Failed to load artifacts: %s", exc)
+            return None
+
+    if need_knn and (profile is None or index is None):
         return None
 
     try:
@@ -406,38 +497,117 @@ async def aroute_semantic(
         logger.warning("[SemanticRouter] Failed to embed query: %s", exc)
         return None
 
-    if not query_vec or len(query_vec) != index.dimension:
+    expected_dim = index.dimension if index is not None else engine_dim
+    if not query_vec or len(query_vec) != expected_dim:
         logger.warning(
             "[SemanticRouter] Invalid query embedding dimension: got=%d expected=%d",
             len(query_vec) if query_vec else 0,
-            index.dimension,
+            expected_dim,
         )
         return None
 
-    scores = index.score_labels_top_mean(query_vec, per_label_k=3, top_labels=5)
-    if not scores:
+    scores = (
+        index.score_labels_top_mean(query_vec, per_label_k=3, top_labels=len(LABEL_METADATA))
+        if index is not None
+        else []
+    )
+    head_pred: Optional[HeadPrediction] = head.predict(query_vec) if head is not None else None
+
+    effective_scorer: Literal["knn", "head", "blend"] = requested_scorer
+    if effective_scorer in ("head", "blend") and (head is None or head_pred is None):
+        effective_scorer = "knn"
+    if effective_scorer == "blend" and not scores:
+        effective_scorer = "head"
+    if effective_scorer == "knn" and (not scores or profile is None):
         return None
 
-    top1 = scores[0]
-    s1 = float(top1.score)
-    s2 = float(scores[1].score) if len(scores) > 1 else 0.0
-    margin = s1 - s2
+    head_label = head_pred.label if head_pred is not None else None
+    head_intent = head_pred.intent if head_pred is not None else None
+    head_tool_hint = head_pred.tool_hint if head_pred is not None else None
+    head_confidence = head_pred.probability if head_pred is not None else 0.0
+    resolved_head_version = head_pred.head_version if head_pred is not None else ""
 
-    tau_hi = float(profile["tau_hi"])
-    tau_lo = float(profile["tau_lo"])
-    delta = float(profile["delta"])
-
+    top_label: str
+    s1: float
+    s2: float
+    margin: float
+    top3_labels: tuple[str, ...]
     status: Literal["hit", "ambiguous", "miss"]
-    if s1 >= tau_hi and margin >= delta:
-        status = "hit"
-    elif s1 < tau_lo:
-        status = "miss"
-    else:
-        status = "ambiguous"
+    calibrated_conf: float
 
-    meta = LABEL_METADATA.get(top1.label)
+    if effective_scorer == "head" and head is not None and head_pred is not None:
+        ranked_head = sorted(
+            head_pred.probs_by_label.items(),
+            key=lambda kv: (-kv[1], kv[0]),
+        )
+        top_label = head_pred.label
+        s1 = float(head_pred.probability)
+        s2 = float(head_pred.top2_prob)
+        margin = float(head_pred.margin)
+        top3_labels = tuple(lbl for lbl, _ in ranked_head[:3])
+        status = _resolve_status_from_thresholds(
+            s1,
+            margin,
+            tau_hi=head.head_tau_hi,
+            tau_lo=head.head_tau_lo,
+            delta=head.head_margin_delta,
+        )
+        calibrated_conf = lookup_calibrated_confidence(
+            s1, head.confidence_buckets, fallback=s1
+        )
+    elif effective_scorer == "blend" and head is not None and head_pred is not None:
+        w_head = max(0.0, min(1.0, float(blend_weight)))
+        p_knn = _knn_scores_to_probs(scores)
+        all_labels = sorted(set(head_pred.probs_by_label.keys()) | set(p_knn.keys()))
+        blended = [
+            (
+                lbl,
+                w_head * float(head_pred.probs_by_label.get(lbl, 0.0))
+                + (1.0 - w_head) * float(p_knn.get(lbl, 0.0)),
+            )
+            for lbl in all_labels
+        ]
+        blended.sort(key=lambda kv: (-kv[1], kv[0]))
+        top_label = blended[0][0]
+        s1 = float(blended[0][1])
+        s2 = float(blended[1][1]) if len(blended) > 1 else 0.0
+        margin = s1 - s2
+        top3_labels = tuple(lbl for lbl, _ in blended[:3])
+        status = _resolve_status_from_thresholds(
+            s1,
+            margin,
+            tau_hi=head.head_tau_hi,
+            tau_lo=head.head_tau_lo,
+            delta=head.head_margin_delta,
+        )
+        calibrated_conf = lookup_calibrated_confidence(
+            s1, head.confidence_buckets, fallback=s1
+        )
+    else:
+        assert profile is not None
+        top1 = scores[0]
+        top_label = top1.label
+        s1 = float(top1.score)
+        s2 = float(scores[1].score) if len(scores) > 1 else 0.0
+        margin = s1 - s2
+        status = _resolve_status_from_thresholds(
+            s1,
+            margin,
+            tau_hi=float(profile["tau_hi"]),
+            tau_lo=float(profile["tau_lo"]),
+            delta=float(profile["delta"]),
+        )
+        raw_buckets = profile.get("confidence_buckets")
+        all_buckets = raw_buckets if isinstance(raw_buckets, list) else []
+        raw_hit_buckets = profile.get("hit_confidence_buckets")
+        hit_buckets = raw_hit_buckets if isinstance(raw_hit_buckets, list) else []
+        active_buckets = hit_buckets if (status == "hit" and hit_buckets) else all_buckets
+        calibrated_conf = lookup_calibrated_confidence(s1, active_buckets, fallback=0.5)
+        top3_labels = tuple(item.label for item in scores[:3])
+
+    meta = LABEL_METADATA.get(top_label)
     if meta is None:
-        logger.warning("[SemanticRouter] Unknown top label %r; demoting hit.", top1.label)
+        logger.warning("[SemanticRouter] Unknown top label %r; demoting hit.", top_label)
         intent: Optional[str] = None
         tool_hint: Optional[str] = None
         if status == "hit":
@@ -445,22 +615,12 @@ async def aroute_semantic(
     else:
         intent, tool_hint, _ = meta
 
-    raw_buckets = profile.get("confidence_buckets")
-    all_buckets = raw_buckets if isinstance(raw_buckets, list) else []
-    raw_hit_buckets = profile.get("hit_confidence_buckets")
-    hit_buckets = raw_hit_buckets if isinstance(raw_hit_buckets, list) else []
-    active_buckets = hit_buckets if (status == "hit" and hit_buckets) else all_buckets
-    calibrated_conf = lookup_calibrated_confidence(s1, active_buckets, fallback=0.5)
-
-    top3_labels = tuple(item.label for item in scores[:3])
-    top3_zh_labels = tuple(
-        zh for lbl in top3_labels if (zh := resolve_label_zh(lbl))
-    )
+    top3_zh_labels = tuple(zh for lbl in top3_labels if (zh := resolve_label_zh(lbl)))
     latency_ms = (time.perf_counter() - t0) * 1000.0
 
     return SemanticDecision(
         status=status,
-        label=top1.label,
+        label=top_label,
         intent=intent,
         tool_hint=tool_hint,
         s1=s1,
@@ -471,4 +631,10 @@ async def aroute_semantic(
         top3_zh_labels=top3_zh_labels,
         engine_fingerprint=fingerprint,
         latency_ms=latency_ms,
+        scorer=effective_scorer,
+        head_label=head_label,
+        head_intent=head_intent,
+        head_tool_hint=head_tool_hint,
+        head_confidence=head_confidence,
+        head_version=resolved_head_version,
     )

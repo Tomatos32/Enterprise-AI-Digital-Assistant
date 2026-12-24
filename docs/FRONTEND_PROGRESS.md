@@ -1,10 +1,10 @@
 # Enterprise AI Digital Assistant - 前端现代化与 ChatGPT/Gemini 范式重构全景背书白皮书
 
 > **项目名称**：企业级 AI 数字员工平台 - 现代化终端体验重塑与 Copilot 架构升级  
-> **当前运行模式**：**PRODUCTION HARDENING MODE (Sprint F-01~F-09、R-01~R-07、P-01~P-03、Issue-0079~0085、Sprint U-03 / Issue-0086~0090、Sprint U-04 / Issue-0091、Sprint U-05 / Issue-0092~0094、Sprint U-06 / Issue-0095 ~ Issue-0097 及 Sprint U-07 / Issue-0098 已全部闭环)**  
+> **当前运行模式**：**PRODUCTION HARDENING MODE (Sprint F-01~F-09、R-01~R-07、P-01~P-03、Issue-0079~0085、Sprint U-03 / Issue-0086~0090、Sprint U-04 / Issue-0091、Sprint U-05 / Issue-0092~0094、Sprint U-06 / Issue-0095 ~ Issue-0097、Sprint U-07 / Issue-0098 及 Sprint A-01~A-02 / Issue-0099 ~ Issue-0101 已全部闭环；其中 `Issue-0099~0101` 保持 `frontend/` 零改动)**  
 > **设计范式标准**：**ChatGPT / Gemini 极简沉浸式 Web 范式 + UI/UX Pro Max 企业级生产力标准**  
 > **基准规范**：[Summary.md](file:///g:/LLM_Learning/product/Summary.md) · [docs/PROJECT_PROGRESS.md](file:///g:/LLM_Learning/product/docs/PROJECT_PROGRESS.md) · [docs/SPEC.MD](file:///g:/LLM_Learning/product/docs/SPEC.MD) · [AGENTS.md](file:///g:/LLM_Learning/product/AGENTS.md) · `ui-ux-pro-max`  
-> **系统最后更新**：2026-12-23  
+> **系统最后更新**：2026-12-24  
 
 ---
 
@@ -740,7 +740,11 @@ npx shadcn@latest add @vue-bits/PromptBar @vue-bits/ThoughtLine @vue-bits/CallCh
 
 ---
 
-### 三、当前运行验证与健康度状态 (2026-12-23 实测基线 · Sprint U-06 / Issue-0095 ~ Issue-0097 与 Sprint U-07 / Issue-0098 闭环)
+### 三、当前运行验证与健康度状态 (2026-12-24 实测基线 · Sprint U-06 ~ U-07 闭环 & Sprint A-01 ~ A-02 / Issue-0099 ~ Issue-0101 零前端改动后端加固)
+
+- **Issue-0101 小分类器蒸馏、规则瘦身与难例回流对齐说明（`0` 前端改动 · `fe_hits=0`）**:
+  - 本次 `Issue-0101` 严格遵守 `frontend/` 零修改边界（无管理员新界面）；`backend/api/v1/chat_ws.py` `_INTERNAL_WS_METADATA_KEYS` 增补拦截 `semantic_scorer`、`head_version`、`semantic_head_label`（连同 `Issue-0100` 的 `semantic_top3`、`semantic_shadow`、`semantic_decision`、`clarify_route`、`clarify_candidates`），确保分类头与内部路由诊断字段绝不泄露至前端 WebSocket 帧。
+  - 前端与全栈基线完整保留并复验通过：`vite build` `8,004` modules transformed / `0` errors（`dist/assets/index-u_peV56i.js 594.58 kB / gzip 190.84 kB`, `9.47s`）、`verify_frontend_dejargon.py` 扫描 `63` 个前端源文件 `0` violations / `0` emojis、`20/20` 前端 Node ESM 单测、全仓后端 `pytest` `929 passed, 0 failed`（`+16` over `913`）、OpenAPI `47` paths `IN_SYNC=True`、Alembic `20261224_0005 (head)`（`15` ORM 表）及 Qdrant `82` indexed points（`1024`-d `siliconflow:BAAI/bge-m3:1024`）。
 
 - **Issue-0098 管理员监控看板数据库持久化对齐与全量管理员界面极简去冗重构交付清单 (`3` 个修改管理员前端视图 + `13` 个后端/测试文件)**:
   - `frontend/src/views/AdminMonitoringView.vue` (Pure JS Vue 3.4 `<script setup>`): 接入时间窗口 `RubberSegment` (`24h` / `7d` / `30d` / `全部`，默认 `all`) 联动 `?window=...`；对齐 `telemetry.persistence`（状态栏持久化存储徽标 `MySQL`/`SQLite`/`内存` 与回溯条数提示）、`tokens.cached_tokens`、`tokens.prefix_cache_hit_rate_percent`、`prompt_cache.cached_tokens`、`prompt_cache.prefix_cache_rate_percent`、`faithfulness.recent_alerts` 与 `business.sla.cancelled_tickets`（`已取消` 徽标）；显式区分 `实时` 进程指标（WebSocket/Celery）与 `累计` 持久化指标（Token/Cache/审批）、展示 `llm_engine.status="FALLBACK"`（`离线兜底`）、`tier_historical`（`历史回溯` `DB` 胶囊）与 `ticket.department_name || ticket.department`，强化浅色模式徽标对比度，全面清理冗长副标题、悬停说明脚标、多余仅管理员标签与长句空态提示。
@@ -836,9 +840,9 @@ npx shadcn@latest add @vue-bits/PromptBar @vue-bits/ThoughtLine @vue-bits/CallCh
   - `Issue-0080` 跨代码页启停体系与 `Issue-0079` `vite.config.js` 代理同步、`frontend/Dockerfile` / `frontend/nginx.conf` 保持全量通过，零回归
 - **契约、数据库与向量库**：`docs/generated/openapi-spec.json` 保持 `47` 条 API 路径（`IN_SYNC=True`）；Alembic head `20261223_0004`（`14` ORM 表 + `alembic_version`）；实时 `/api/v1/health` 与 `/api/v1/admin/monitoring/overview` 实测 `qdrant: UP`（`82` indexed points，`1024`-d `siliconflow / BAAI/bge-m3`）
 - **健康探针**：实时 `3x GET http://127.0.0.1:8000/api/v1/health` 与 `TestClient(app)` 3x `GET /api/v1/health` 探测均为 HTTP `[200, 200, 200]`
-- **当前工程态**：`PRODUCTION HARDENING & UX DEEPENING MODE`（`Sprint R-06 ~ R-07`、`Sprint P-01 ~ P-03`、`Issue-0079 ~ Issue-0080`、`Sprint U-01 ~ U-06 / Issue-0081 ~ Issue-0097` 及 `Sprint U-07 / Issue-0098` 已全部闭环）
+- **当前工程态**：`PRODUCTION HARDENING & UX DEEPENING MODE`（`Sprint R-06 ~ R-07`、`Sprint P-01 ~ P-03`、`Issue-0079 ~ Issue-0080`、`Sprint U-01 ~ U-07 / Issue-0081 ~ Issue-0098` 及 `Sprint A-01 ~ A-02 / Issue-0099 ~ Issue-0101` 已全部闭环；其中 `Issue-0099~0101` 保持 `frontend/` 零修改）
 
 ---
-*全景背书白皮书已于 2026-12-23 升级对齐，完成 Sprint U-06 / Issue-0095 ~ Issue-0097 与 Sprint U-07 / Issue-0098 实测基线与全量闭环归档。*
+*全景背书白皮书已于 2026-12-24 升级对齐，完成 Sprint U-06 ~ U-07 实测基线与 Sprint A-01 ~ A-02 (`Issue-0099 ~ Issue-0101`) 零前端改动后端对齐归档（最新复验：`vite build` `8,004` modules / `0` errors、`verify_frontend_dejargon.py` `63` files / `0` violations、`929 passed, 0 failed`）。*
 
 

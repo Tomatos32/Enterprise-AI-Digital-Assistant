@@ -6,7 +6,7 @@
 ## 1. 数据库总体设计
 
 企业数字员工平台采用 **关系型数据库 (MySQL 8.4)** 与 **向量数据库 (Qdrant)** 双引擎架构（配合 Redis 作为异步任务队列与状态缓存）：
-- **MySQL 8.4 (`InnoDB` / `utf8mb4_unicode_ci`)**：作为唯一结构化关系存储底座（`enterprise_ai` 库），承载 14 张核心 SQLAlchemy 2.0 ORM 表（8 张业务表：`users`、`inventories`、`chat_sessions`、`tickets`、`purchases`、`approvals`、`chat_messages`、`feedback_records`；3 张 LangGraph 持久化 Checkpointer 状态表：`lg_checkpoints`、`lg_checkpoint_blobs`、`lg_checkpoint_writes`；3 张监控遥测、追踪与知识任务持久化表：`telemetry_events`、`trace_records`、`knowledge_task_records`）及 Alembic 版本控制表 `alembic_version`（共 15 张物理表）。
+- **MySQL 8.4 (`InnoDB` / `utf8mb4_unicode_ci`)**：作为唯一结构化关系存储底座（`enterprise_ai` 库），承载 15 张核心 SQLAlchemy 2.0 ORM 表（8 张业务表：`users`、`inventories`、`chat_sessions`、`tickets`、`purchases`、`approvals`、`chat_messages`、`feedback_records`；3 张 LangGraph 持久化 Checkpointer 状态表：`lg_checkpoints`、`lg_checkpoint_blobs`、`lg_checkpoint_writes`；4 张监控遥测、追踪、知识任务与路由难例持久化表：`telemetry_events`、`trace_records`、`knowledge_task_records`、`route_hard_cases`）及 Alembic 版本控制表 `alembic_version`（共 16 张物理表）。
 - **Redis（可选 L1 热缓存与异步队列）**：除 Celery 异步任务队列外，`Issue-0073` 起为 `SQLAlchemyCheckpointSaver` 提供可选的 L1 检查点热缓存（由 `CHECKPOINT_REDIS_CACHE_ENABLED` 与 `CHECKPOINT_REDIS_TTL_SECONDS` 控制，Redis 异常或离线时自动非致命降级至 MySQL L2 存储）。
 - **Qdrant (`enterprise_knowledge`)**：负责企业知识库文档切片的 1024 维稠密向量（Embedding）及元数据 Payload 的本地持久化检索与过滤。
 
@@ -27,7 +27,7 @@
 ### 2.2 Alembic 标准迁移架构（替代 `ensure_schema_columns()`）
 历史版本 `backend/db/session.py` 中的手写 DDL 白名单补丁 `_SCHEMA_COLUMN_MIGRATIONS` 与 `ensure_schema_columns()` 已正式退役，所有表结构演进均由 **Alembic** 统一接管：
 - **根目录配置**：`alembic.ini`（`script_location = backend/migrations`、`prepend_sys_path = .`、`path_separator = os`，不硬编码任何明文数据库密码）。
-- **迁移环境 (`backend/migrations/env.py`)**：加载 `backend.models` 注册全部 14 张 ORM 表至 `Base.metadata`，通过 `_get_migration_url()` 读取显式 `sqlalchemy.url` 或 `settings.SQLALCHEMY_DATABASE_URI` 并直传 `create_engine`（规避 `ConfigParser` 对 URL 编码 `%` 的插值解析异常），开启 `compare_type=True`、`compare_server_default=True` 与 SQLite `render_as_batch=True`。
+- **迁移环境 (`backend/migrations/env.py`)**：加载 `backend.models` 注册全部 15 张 ORM 表至 `Base.metadata`，通过 `_get_migration_url()` 读取显式 `sqlalchemy.url` 或 `settings.SQLALCHEMY_DATABASE_URI` 并直传 `create_engine`（规避 `ConfigParser` 对 URL 编码 `%` 的插值解析异常），开启 `compare_type=True`、`compare_server_default=True` 与 SQLite `render_as_batch=True`。
 - **基线版本 (`backend/migrations/versions/20261203_0001_initial_mysql_baseline.py`)**：
   - `upgrade()` 按严格父表到子表拓扑顺序创建 8 张 `InnoDB / utf8mb4_unicode_ci` 业务表与外键、复合索引：`users`, `inventories`, `chat_sessions` -> `tickets` -> `purchases` -> `approvals`, `chat_messages`, `feedback_records`。
   - `downgrade()` 按严格子表到父表逆序删除表对象（`feedback_records` -> `chat_messages` -> `approvals` -> `purchases` -> `tickets` -> `chat_sessions` -> `inventories` -> `users`），防止 MySQL 8.4 InnoDB 触发外键引用约束报错（`ERROR 3730`）。
@@ -35,14 +35,16 @@
   - `down_revision = "20261203_0001"`，为 `Issue-0073` 持久化状态机创建 `lg_checkpoints`、`lg_checkpoint_blobs`、`lg_checkpoint_writes` 三张 `InnoDB / utf8mb4_unicode_ci` 表（二进制字段使用 `LONGBLOB` 变体，复合主键与索引总宽 `<= 1544` 字节，远低于 `3072` 字节限制），并在 `downgrade()` 按逆序完整清理索引与表。
 - **用户认证列增量迁移 (`backend/migrations/versions/20261206_0003_add_user_auth_columns.py`)**：
   - `down_revision = "20261206_0002"`，为 `Issue-0075` 用户目录与认证去 Mock 在 `users` 表增量添加 5 个可空认证/RBAC 列（`username`、`hashed_password`、`role`、`role_label`、`department_code`）及唯一索引 `ix_users_username`（兼容 `batch_alter_table` 与 MySQL 8.4 DDL），并在 `downgrade()` 逆序移除索引与列。
-- **监控遥测与知识任务持久化迁移 (`backend/migrations/versions/20261223_0004_add_telemetry_persistence_tables.py`, `head`)**：
+- **监控遥测与知识任务持久化迁移 (`backend/migrations/versions/20261223_0004_add_telemetry_persistence_tables.py`)**：
   - `down_revision = "20261206_0003"`，为 `Issue-0098` 创建 `telemetry_events`、`trace_records` 与 `knowledge_task_records` 三张 `InnoDB / utf8mb4_unicode_ci` 持久化表及其唯一/复合时间索引（所有索引均 `<= 1020` 字节，远低于 `3072` 字节上限），并在 `downgrade()` 按逆序清理索引与表。
+- **路由难例回流持久化迁移 (`backend/migrations/versions/20261224_0005_add_route_hard_cases_table.py`, `head`)**：
+  - `down_revision = "20261223_0004"`，为 `Issue-0101` 创建 `route_hard_cases` 表（`InnoDB / utf8mb4_unicode_ci`，11 列，零 `user_id`，无硬外键）及 3 个复合索引（`ix_route_hard_cases_status_created`、`ix_route_hard_cases_signal_created`、`ix_route_hard_cases_session_msg`，均远低于 `3072` 字节上限），并在 `downgrade()` 按逆序清理索引与表。
 - **幂等建库与初始化 CLI (`backend/scripts/init_db.py`)**：
   - 自动执行 `CREATE DATABASE IF NOT EXISTS <MYSQL_DB> CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci` -> `alembic upgrade head` -> `verify_mysql_connection()` -> `seed_initial_data(db)`（幂等写入 10 名默认员工——含 9 个带 `username`/`hashed_password` 的演示账号与 1 个目录专属员工 `EMP-1003`——以及 5 类 IT 资产库存）-> 可选 `--verify` 全业务表增删改查与外键关联冒烟校验。
 
 ---
 
-## 3. 关系型数据库 (MySQL 8.4) 14 表结构规范
+## 3. 关系型数据库 (MySQL 8.4) 15 表结构规范
 
 ### 3.1 物理实体关系图 (ER Diagram)
 
@@ -255,6 +257,20 @@ erDiagram
         datetime created_at
         datetime updated_at
     }
+
+    route_hard_cases {
+        int id PK
+        varchar session_id
+        varchar message_id
+        text query_redacted
+        varchar predicted_label
+        varchar predicted_method
+        float confidence
+        varchar signal_type
+        datetime created_at
+        varchar labeled_label
+        varchar status
+    }
 ```
 
 > **外键兼容性契约**：
@@ -264,7 +280,7 @@ erDiagram
 
 ---
 
-### 3.2 数据表结构清单 (14 张 ORM 表)
+### 3.2 数据表结构清单 (15 张 ORM 表)
 
 #### 3.2.1 员工目录与认证表 (`users` · 14 列)
 对应 `backend/models/user.py` (`User`)，存储企业员工档案、RBAC 认证凭据与种子目录（默认 10 条记录：9 个可登录演示账号 + `EMP-1003` 目录专属员工）。
@@ -585,6 +601,27 @@ erDiagram
 | `updated_at` | `DATETIME` | NOT NULL | `datetime.utcnow` | 更新时间 |
 
 - **索引**：`uq_knowledge_task_records_task_id` (UNIQUE)、`ix_knowledge_task_records_status_created` (`status`, `created_at`)、`ix_knowledge_task_records_filename` (`filename`)。
+
+---
+
+#### 3.2.15 路由难例回流表 (`route_hard_cases` · 11 列)
+对应 `backend/models/route_hard_case.py` (`RouteHardCase`)，存储经 PII 脱敏后的在线路由难例用于离线蒸馏与人工复核（`Issue-0101` 新增）。设计上**刻意不设 `user_id` 列**，且不对 `session_id` 建立硬外键约束（与 `telemetry_events` / `trace_records` 一致，确保临时会话或单测场景不会触发外键失败）；写入前统一经 `telemetry_store.redact_text()` 脱敏并由 `enqueue_hard_case()`（非阻塞有界队列）或 `write_hard_case_sync()`（fail-safe，点踩回流）落库。
+
+| 字段名 | 数据类型 | 约束 | 默认值 | 说明 |
+| :--- | :--- | :--- | :--- | :--- |
+| `id` | `INT` | PRIMARY KEY, AUTO_INCREMENT | - | 内部自增主键 |
+| `session_id` | `VARCHAR(64)` | NULL | `NULL` | 关联会话 ID（无硬外键） |
+| `message_id` | `VARCHAR(64)` | NULL | `NULL` | 关联消息 ID（如 `db_msg_<id>`） |
+| `query_redacted` | `TEXT` | NOT NULL | - | 经 `redact_text` 脱敏后的用户提问 |
+| `predicted_label` | `VARCHAR(120)` | NULL | `NULL` | 路由预测标签（`intent` 或 `tool:<name>`） |
+| `predicted_method` | `VARCHAR(64)` | NULL | `NULL` | 预测来源方法（如 `semantic_router` / `llm_contextual` / `user_feedback`） |
+| `confidence` | `FLOAT` | NULL | `NULL` | 路由置信度 |
+| `signal_type` | `VARCHAR(64)` | NOT NULL | - | 采集信号类型：`semantic_ambiguous_or_miss` \| `llm_head_disagreement` \| `slot_clarification_escape_or_cancelled` \| `user_thumbs_down` |
+| `created_at` | `DATETIME` | NOT NULL | `datetime.utcnow` | 采集时间（naive UTC） |
+| `labeled_label` | `VARCHAR(120)` | NULL | `NULL` | 离线回流标注标签（初始为空） |
+| `status` | `VARCHAR(24)` | NOT NULL | `'pending'` | 回流状态：`pending` \| `labeled` \| `exported` \| `ignored` |
+
+- **索引**：`ix_route_hard_cases_status_created` (`status`, `created_at`)、`ix_route_hard_cases_signal_created` (`signal_type`, `created_at`)、`ix_route_hard_cases_session_msg` (`session_id`, `message_id`)。
 
 ---
 

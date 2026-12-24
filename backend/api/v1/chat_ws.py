@@ -52,6 +52,9 @@ _INTERNAL_WS_METADATA_KEYS = frozenset(
         "semantic_top3",
         "semantic_shadow",
         "semantic_decision",
+        "semantic_scorer",
+        "head_version",
+        "semantic_head_label",
         "clarify_route",
         "clarify_candidates",
     }

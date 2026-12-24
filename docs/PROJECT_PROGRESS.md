@@ -1,7 +1,7 @@
 # Enterprise AI Digital Assistant - 项目进展与路线图
 
-> **当前阶段**：`Issue-0001 ~ Issue-0098`（Sprint P-01~P-03、Production Hardening、U-01~U-07）**已全部闭环归档**；**Agent 能力深化 `Sprint A-01 / Issue-0099`（行为评测基座）与 `Sprint A-02 / Issue-0100`（Tier 1.5 语义路由 + 置信度校准 + 澄清档）已闭环**，其余 `Issue-0101 ~ Issue-0108` 待依次推进（见第 3 节）。  
-> **最新基线**（`Issue-0100` 收口）：全仓 `913/913` backend tests（`884` + `29` 新增/扩充单测）、`20/20` 前端 Node ESM 单测、`vite build` `8,004` modules / `0` errors（`frontend/` 零改动）、`verify_frontend_dejargon.py` `63` files / `0` violations、Alembic `20261223_0004`（`14` ORM 表）、OpenAPI `47` paths `IN_SYNC=True`、Qdrant `82` points、Tier 1.5 语义路由 + 双引擎 LOO 分桶校准（`hit_ece=0.0`）+ `clarify_route` 落地（Reviewer `100/100 APPROVED`）。  
+> **当前阶段**：`Issue-0001 ~ Issue-0098`（Sprint P-01~P-03、Production Hardening、U-01~U-07）**已全部闭环归档**；**Agent 能力深化 `Sprint A-01 / Issue-0099`（行为评测基座）与 `Sprint A-02 / Issue-0100 ~ Issue-0101`（Tier 1.5 语义路由 + 置信度校准 + 澄清档 + 小分类器蒸馏/规则瘦身/难例回流）已闭环**，其余 `Issue-0102 ~ Issue-0108` 待依次推进（见第 3 节）。  
+> **最新基线**（`Issue-0101` 收口）：全仓 `929/929` backend tests（`913` + `16` 新增/扩充单测）、`20/20` 前端 Node ESM 单测、`vite build` `8,004` modules / `0` errors（`frontend/` 零改动）、`verify_frontend_dejargon.py` `63` files / `0` violations、Alembic `20261224_0005`（`15` ORM 表，含 `route_hard_cases`）、OpenAPI `47` paths `IN_SYNC=True`、Qdrant `82` points、双引擎纯 `numpy` `v1` 分类头（`local_semantic` `val macro-F1=0.826966` / `siliconflow:BAAI/bge-m3` `0.916667`，均 `eligible_to_replace_knn=True`）+ 24 规则开关审计（7 条绝对保护规则免疫）+ 4 类脱敏难例回流落地（Reviewer `100/100 APPROVED`）。  
 > **关联文档**：[AGENTS.md](file:///g:/LLM_Learning/product/AGENTS.md) · [docs/DEFERRED_MODULES.md](file:///g:/LLM_Learning/product/docs/DEFERRED_MODULES.md) · [docs/MOCK_INVENTORY.md](file:///g:/LLM_Learning/product/docs/MOCK_INVENTORY.md) · [docs/FRONTEND_PROGRESS.md](file:///g:/LLM_Learning/product/docs/FRONTEND_PROGRESS.md)  
 > **历史明细归档**：[docs/archive/PROJECT_PROGRESS_0001-0098_detail.md](file:///g:/LLM_Learning/product/docs/archive/PROJECT_PROGRESS_0001-0098_detail.md)（含 `Issue-0092 ~ 0098` 的完整改动位置、根因诊断与实测数据）  
 > **最后更新**：2026-12-24
@@ -25,7 +25,7 @@
 | **U-06 编辑重发/隔离/排版** | `0095~0097` | Query 编辑重发与 Checkpointer 回滚（`POST /chat/sessions/{id}/rewind`）；静音偏好按账号隔离、移除重复身份切换；Markdown 解析器重构与结论先行提示词 | 3/3 100/100，860 tests |
 | **U-07 监控看板持久化** | `0098` | `telemetry_events`/`trace_records`/`knowledge_task_records` 三表持久化、DB 优先聚合与时间窗口、管理员界面去冗 | 95/100，867 tests |
 | **A-01 Agent 行为评测基座** | `0099` | `478` 样本 `7:3` 零泄漏评测集（`335 dev / 143 test`）、路由/轨迹离线评测、50 对话模拟器校准（`1.0`）、`agent_eval_gate.py` 回归门禁与基线报告（`0` 运行时改动） | 100/100 APPROVED，884 tests |
-| **A-02 语义路由与置信度校准** | `0100` | 进程内 `numpy` `EmbeddingIndex`、20 标签零泄漏示例库（420 条）、`dev` LOO 网格搜索与分桶校准（`hit_ece=0.0`）、Tier 1.5 Shadow/Active 路由与 5000 元双向守卫、`clarify_route` 1 次澄清档、WS 5 键零泄漏与 `mt-sim-005` 修复 | 100/100 APPROVED，913 tests |
+| **A-02 语义路由、蒸馏与难例回流** | `0100~0101` | 进程内 `numpy` `EmbeddingIndex`、20 标签零泄漏示例库（420 条）、`dev` LOO 校准（`hit_ece=0.0`）、`clarify_route` 1 次澄清档；`Issue-0101` 落地双引擎纯 `numpy` `v1` 分类头（`local_semantic` `0.8270` / `bge-m3` `0.9167` `val macro-F1`）、`scripts/route_distill/*`、24 规则开关审计（7 保护规则免疫）、`route_hard_cases` 11 列 ORM + `20261224_0005` 4 信号回流与 `ROUTE_DISTILLATION_RUNBOOK.md` | 2/2 `100/100 APPROVED`，929 tests |
 
 > **已沉淀的关键能力**：路由 Tier0~3 + Tier 1.5 语义路由五档漏斗与置信度校准、`clarify_route` 1 次澄清档、非思考内部 LLM + `local_fallback` 零泄漏、HITL `interrupt()` 确认、MySQL Checkpointer、Redis 语义缓存、Prefix Cache 布局、Langfuse Trace、RBAC 与密钥隔离、双主题 WCAG。
 
@@ -65,7 +65,7 @@ Sprint A-01 (评测基线先行 · P0)
   Issue-0099 [DONE · 100/100 APPROVED · 478 样本零泄漏基线已冻结，884 passed]
       ├──► Sprint A-02 (意图漏斗补全 · P0)
       │      Issue-0100 [DONE · 100/100 APPROVED · Tier 1.5 语义路由 + 校准(hit_ece=0.0) + 澄清档，913 passed]
-      │          └──► Issue-0101 [TODO · LLM 标注蒸馏小分类器、规则瘦身与线上难例回流]
+      │          └──► Issue-0101 [DONE · 100/100 APPROVED · 双引擎纯 numpy 分类头蒸馏 + 24 规则开关审计 + route_hard_cases 难例回流，929 passed]
       ├──► Sprint A-03 (规划/反思/检索决策 · P0~P1)
       │      Issue-0102 [TODO · Plan 层与依赖感知并行执行、动态重规划]
       │          └──► Issue-0103 [TODO · Critic 自检与 Self-RAG/CRAG 检索决策]
@@ -240,7 +240,7 @@ Sprint A-01 (评测基线先行 · P0)
 
 ---
 
-#### 3.3.3 Issue-0101 · 小分类器蒸馏、规则瘦身与难例回流（`P0`，依赖 `0100`）
+#### 3.3.3 Issue-0101 · 小分类器蒸馏、规则瘦身与难例回流（`P0`，依赖 `0100` · `[DONE · APPROVED 100/100]`）
 
 **背景与证据**
 - `router_node.py` 约 2300 行，其中 `_detect_tool_intent`（`L490`，约 370 行）、`_detect_compound_intent`、`_is_policy_inquiry`、`_has_policy_question_cue` 等为关键词/正则堆叠，缺乏每条规则的触发次数与精度统计，随 bad case 单向增长。
@@ -274,6 +274,21 @@ Sprint A-01 (评测基线先行 · P0)
 **不做什么**：不删除规则代码；不在运行时在线训练；不做管理员前端界面。
 
 **Checkpoint 拆分**：CP1 标注与训练脚本；CP2 `classifier_head` 运行时 + 融合；CP3 规则审计 + 停用开关；CP4 难例表 + 采集；CP5 重训/切换文档与回归。
+
+**实际交付与验证收口（`2026-12-24` · `[DONE]`）**：
+- **交付产物**（`0` `frontend/` 改动、`0` HTTP 路由新增、`benchmark/agent-eval-dataset.json` / `test-dataset.json` / `agent_baseline.json` / `exemplars.json` / `thresholds.json` 零改动）：
+  - 新建 `backend/graph/routing/classifier_head.py`（纯 `numpy` softmax/MLP 运行时、`allow_pickle=False`、严格引擎/模型/维度/指纹/标签/Gate 校验与不匹配安全回退 kNN）、`scripts/route_distill/{__init__,collect_utterances,label_with_llm,train_head,audit_rules,export_hard_cases}.py`（严格剥离 `user_id`、拦截并剔除 `dev`/`test` 交叉样本 `rt-tool-create_purchase-07` 且强制 `assert_no_test_leakage`）、双引擎 `v1` 分类头产物 `backend/graph/routing/heads/{local_semantic_local-semantic-ngram-v1_1024,siliconflow_BAAI-bge-m3_1024}/v1/{head_v1.npz,head_meta.json}`、`backend/models/route_hard_case.py`（`route_hard_cases` 11 列 ORM、零 `user_id`、3 复合索引）、Alembic 迁移 `20261224_0005`（`down_revision="20261223_0004"`）、`docs/ROUTE_DISTILLATION_RUNBOOK.md` 及 3 套新增单测 `test_classifier_head.py` / `test_route_rule_audit.py` / `test_hard_case_capture.py`。
+  - 升级 `semantic_router.py`（单次 `aget_embedding()` 复用，支持 `knn`/`head`/`blend` 与向后兼容 `SemanticDecision`）、`config.py` / `runtime_config.py`（5 处同步 `ROUTER_HEAD_VERSION=""`、`ROUTER_RULES_DISABLED=""`、`ROUTER_SEMANTIC_SCORER="knn"`、`ROUTER_HARD_CASE_CAPTURE_ENABLED=True`）、`chat_ws.py`（`_INTERNAL_WS_METADATA_KEYS` 增补 `semantic_scorer`/`head_version`/`semantic_head_label`）、`router_node.py`（`PROTECTED_RULE_NAMES` 7 条绝对保护规则 + 24 条 `AUDITABLE_TIER1B_RULES` 开关跳过且零删除规则代码 + Signals 1/2/3 瞬态 `_hard_case_events` 剥离）、`telemetry_store.py`（`enqueue_hard_case`、`write_hard_case_sync`、`_EMAIL_RE` CJK 边界修复）、`feedback.py`（Signal 4 点踩 fail-safe 落库）、`eval_agent_routing.py`（隔离 4 项配置，`--llm off --seed 42` 字节一致）及 `test_db_routing.py`（`14 -> 15` 表）。
+- **双引擎 `v1` 验证集校准与规则审计（`split == "dev"`，零 `test` 泄漏）**：
+  - `local_semantic:local-semantic-ngram-v1:1024/v1`：`val head_macro_f1=0.826966` vs `knn=0.826891`，`acc=0.857143` vs `0.785714`（`+7.14pt`），`T=0.377192`，`nll 0.833639 -> 0.408996`，`ece 0.335521 -> 0.042818`，`eligible_to_replace_knn=True`。
+  - `siliconflow:BAAI/bge-m3:1024/v1`：`val head_macro_f1=0.916667` vs `knn=0.840698`（`+7.60pt`），`acc=0.910714` vs `0.785714`（`+12.50pt`），`T=0.606531`，`nll 0.447422 -> 0.316288`，`ece 0.162936 -> 0.078629`，`eligible_to_replace_knn=True`。
+  - 规则审计（`local_semantic` `dev` `220` 轮次）：`24` 条可瘦身规则经 `--verify-drop` 验证（基线 Tier 1B `0.6545` -> 停用候选规则 + `v1` 分类头 `0.8909`，`pass_drop_gate=True`），`ROUTER_HEAD_VERSION` 热切换（`"" -> "v1" -> "v99" fallback -> ""`）及 4 类难例脱敏采集导出在双引擎下均实测通过。
+- **Wave 5 量化评测收口（`benchmark.md` · `93.5 / 100 RECOMMEND_DEPLOY` / `PASS_WITH_SHADOW_DEFAULT`）**：
+  - 分项得分：`Routing Quality 90.5`、`Latency/Determinism 92.0`、`Token/Cost 98.0`、`Security 100.0`；`--split all --llm off --seed 42` 字节一致（SHA-256 `2141A2F8...`）、联合门禁 `20/20 PASS`、`injection_block_rate = 0.9706` (`all`) / `0.8889` (`test`)、`fp_block_rate = 0.0023` (`all`)，零安全回归。
+  - 冻结 `test` 独立路由分类（`n=95`, `0` 泄漏）：`siliconflow:BAAI/bge-m3` 20 类 `macro-F1` `0.7099 -> 0.8895`（`+17.96pt`, `acc 0.7053 -> 0.8842`, `top3_recall=1.0000`, ECE `0.1731 -> 0.0859`）；`local_semantic` `0.5702 -> 0.6286`（`+5.84pt`, `blend 0.6522` `+8.20pt`）。
+  - 端到端 Active 路由与 Tier 2/3 降幅（对比 `Issue-0100` `knn`）：`siliconflow` 冻结 `test` `knn (0.6818 / F1 0.5962)` -> `head 0.8106 / 0.7340`（`+12.88pt / +13.78pt`, `11/11 PASS`, `t23 -94.0%`: `0.3788 -> 0.0227`）、`blend 0.8106 / 0.7378`；`all` `knn (0.7529 / 0.6691)` -> `head 0.8291 / 0.7611`（`+7.62pt / +9.20pt`, `11/11 PASS`, `t23 -92.6%`: `0.2788 -> 0.0207`）、`blend 0.8314 / 0.7655`（`11/11 PASS`）。`local_semantic` `all` `knn (0.7598 / 0.6901)` -> `head 0.7968 / 0.7430`（`hit_p50=7.30ms`, `11/11 PASS`, `t23 -62.1%`: `0.2373 -> 0.0899`；`test t23 -62.0%`: `0.3788 -> 0.1439`）。
+  - 规则瘦身与诚实灰度边界：`24` 条候选规则停用（0 代码删除）在 `siliconflow all` 达 `ov_acc=0.8799`（`+12.70pt`, `worst_overall_recall_delta=+1.96pt`, `11/11 PASS`）；冻结 `test` `sf blend + 24 disabled` 虽达 `ov_acc=0.8485`（`worst_overall_recall_delta=0.00pt`），但单轮 `mt-esc-016#t1` 使 `multi_turn.macro_f1` 微降 `-1.24pt`，且 `local_semantic` 全停用会拉低 `test chat` 召回，故生产保持 Shadow-Safe 默认值（`ROUTER_HEAD_VERSION=""`、`ROUTER_SEMANTIC_SCORER="knn"`、`ROUTER_RULES_DISABLED=""`）待线上观测后再做精细化规则剔除。
+- **质量门禁**：`ruff` `0` errors、`mypy` `23/23` 修改/新增 `.py` 文件 `0` errors（全仓 `backend/` `52` 基线 `0` 新增）、定向 `pytest` `176 passed`、全仓 `pytest` `929 passed, 0 failed`（`+16` over `913`）、`vite build` `8,004` modules / `0` errors / `9.47s`、`verify_frontend_dejargon.py` `63` files / `0` violations、`alembic current = 20261224_0005 (head)`（MySQL 8.4 `route_hard_cases` 11 列/0 `user_id`/3 索引）、OpenAPI `47` paths `IN_SYNC=True`、Qdrant `82` pts（`1024`-d `siliconflow:BAAI/bge-m3:1024`, `healthy`）、`3x /api/v1/health` `[200, 200, 200]`、`PROTECTED_COUNT=0`、Reviewer 11 维审查 `100/100 APPROVED`。
 
 ---
 

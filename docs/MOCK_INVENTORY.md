@@ -2,8 +2,8 @@
 # Global Asset Inventory & Feasible Realization Specification
 
 > **文档性质**：面向用户视角的真实化落地、可及性边界与 Mock 割接规范  
-> **版本定义**：V2.17 (V2.0 真实化割接规范 + Sprint R-05 ~ P-03 / Issue-0056~0078 全仓 Mock、多部门演示数据、MySQL 8.4/Alembic、持久化 Checkpointer、真 Embedding/Reranker、全链路异步韧性、Context Engineering、工单/认证/Saga 去 Mock、OTel/Langfuse 白盒 Trace、Locust 并发压测、Issue-0091 16 工具与非采购审批同步台账、Issue-0095 Checkpointer 回滚及 Issue-0098 遥测/追踪/知识任务 MySQL 持久化核销)  
-> **最后维护**：2026-12-23  
+> **版本定义**：V2.18 (V2.0 真实化割接规范 + Sprint R-05 ~ P-03 / Issue-0056~0078 全仓 Mock、多部门演示数据、MySQL 8.4/Alembic、持久化 Checkpointer、真 Embedding/Reranker、全链路异步韧性、Context Engineering、工单/认证/Saga 去 Mock、OTel/Langfuse 白盒 Trace、Locust 并发压测、Issue-0091 16 工具与非采购审批同步台账、Issue-0095 Checkpointer 回滚、Issue-0098 遥测/追踪/知识任务 MySQL 持久化核销及 Issue-0100~0101 语义路由/蒸馏分类头与零新增 Mock 核验)  
+> **最后维护**：2026-12-24  
 
 ---
 
@@ -251,4 +251,5 @@ WECOM_WEBHOOK_URL=
 | **`_StubHybridRetriever` 与轨迹评测隔离环境** | `benchmark/eval_agent_trajectory.py` | 导入 `backend.*` 前强制设置 `TESTING=1`、`TEST_DATABASE_URL="sqlite:///:memory:"`、`USE_MOCK_SYSTEMS="true"`（含非 SQLite 失败即阻断校验）；每个任务/trial 使用独立 `sqlite:///:memory:`（`StaticPool`）+ `MemorySaver()` +  fresh `MockHRAdapter` / `MockERPAdapter` / `MockOAAdapter`；`--llm off` 下注入确定性 `_StubHybridRetriever` 替代 Qdrant/SiliconFlow 调用。 | 仅限 `eval_agent_trajectory.py` 离线轨迹评测；`finally` 块自动 `trial_engine.dispose()` 并恢复 `settings`、`RUNTIME_CONFIG_PATH`、`SessionLocal` 与 `get_hybrid_retriever`。 |
 | **路由评测离线隔离桩** | `benchmark/eval_agent_routing.py` | `--llm off` 下重定向 `runtime_config.RUNTIME_CONFIG_PATH` 至临时不存在路径，关闭内部 LLM/OTel/Langfuse 开关，并将 `router_node.get_router_llm` 与 `slot_escape.get_slot_extractor_llm` 替换为触发即报 `AssertionError` 的防调用桩；按样本 `today` 锚定日期解析实现确定性字节一致输出。 | 仅限 `eval_agent_routing.py` 离线评测进程，`finally` 块完整恢复全局配置与函数引用。 |
 | **`UserSimulator` 离线确定性策略与校准集** | `benchmark/user_simulator.py` | `--llm on` 时复用 `backend/core/llm.py` `get_eval_judge_llm`（受单次 `max_llm_calls` 上限与 reveal-on-ask 掩码/防泄漏审计约束）；`--llm off` 时采用确定性规则回复器（仅在被追问对应槽位时披露 `hidden_slots`）；内置 50 条人工标注对话 `CALIBRATION_DIALOGUES` 供 `--calibrate` 一致性核验（实测一致率 `1.0`）。 | 仅用于 `benchmark/` 离线评测与 `backend/tests/unit/test_agent_eval_metrics.py` 单测，不进入 `backend/` 生产运行时。 |
+| **路由蒸馏与难例回流（`Issue-0101` · 零新增运行时 Mock）** | `backend/graph/routing/classifier_head.py`, `backend/core/telemetry_store.py`, `scripts/route_distill/label_with_llm.py` | `Issue-0101` **未引入任何生产运行时 Mock**：`route_hard_cases` 真实落库 MySQL 8.4（`TESTING=1` 下由 `telemetry_store` 安全隔离）；`label_with_llm.py` 仅提供离线 CLI `--dry-run` / 可注入 `label_fn` 测试桩；`classifier_head.py` 为纯 `numpy` 真实推理加载器（`allow_pickle=False`）。 | `ROUTER_HEAD_VERSION=""`、`ROUTER_SEMANTIC_SCORER="knn"`、`ROUTER_RULES_DISABLED=""`、`ROUTER_HARD_CASE_CAPTURE_ENABLED=True`（Shadow-Safe 默认态）；评测脚本 `_routing_runtime_isolation()` 关闭难例写入。 |
 

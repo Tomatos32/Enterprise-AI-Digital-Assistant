@@ -26,9 +26,19 @@ from sqlalchemy.orm import Session
 
 from backend.db.session import SessionLocal, is_testing_mode, session_scope
 from backend.models.chat import ChatMessage
+from backend.models.route_hard_case import RouteHardCase
 from backend.models.telemetry import KnowledgeTaskRecord, TelemetryEvent, TraceRecord
 
 logger = logging.getLogger(__name__)
+
+VALID_HARD_CASE_SIGNALS = frozenset(
+    {
+        "semantic_ambiguous_or_miss",
+        "llm_head_disagreement",
+        "slot_clarification_escape_or_cancelled",
+        "user_thumbs_down",
+    }
+)
 
 QUEUE_MAXSIZE = 2048
 FLUSH_BATCH_SIZE = 64
@@ -41,7 +51,9 @@ _SECRET_RE = re.compile(
 )
 _PHONE_RE = re.compile(r"(?<!\d)(1[3-9]\d)\d{4}(\d{4})(?!\d)")
 _ID_CARD_RE = re.compile(r"(?<!\d)([1-9]\d{5})\d{8}(\d{3}[\dXx])(?!\d)")
-_EMAIL_RE = re.compile(r"(?i)\b([a-zA-Z0-9_.+-])[a-zA-Z0-9_.+-]*@([a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+)\b")
+_EMAIL_RE = re.compile(
+    r"(?i)(?<![a-zA-Z0-9_.+-])([a-zA-Z0-9_.+-])[a-zA-Z0-9_.+-]*@([a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+)(?![a-zA-Z0-9-.])"
+)
 
 _queue: "queue.Queue[Tuple[str, Dict[str, Any]]]" = queue.Queue(maxsize=QUEUE_MAXSIZE)
 _writer_lock = threading.Lock()
@@ -214,6 +226,7 @@ def _persist_batch(
     traces: List[Dict[str, Any]] = []
     faith_updates: List[Dict[str, Any]] = []
     msg_id_updates: List[Dict[str, Any]] = []
+    hard_cases: List[Dict[str, Any]] = []
 
     for kind, data in batch:
         if kind == "event":
@@ -224,6 +237,8 @@ def _persist_batch(
             faith_updates.append(data)
         elif kind == "trace_message_id":
             msg_id_updates.append(data)
+        elif kind == "hard_case":
+            hard_cases.append(data)
 
     with session_scope(session_factory) as db:
         if events:
@@ -234,6 +249,26 @@ def _persist_batch(
             _apply_trace_message_id_updates(db, msg_id_updates)
         if faith_updates:
             _apply_trace_faithfulness_updates(db, faith_updates)
+        if hard_cases:
+            _write_hard_cases(db, hard_cases)
+
+
+def _write_hard_cases(db: Session, hard_cases: List[Dict[str, Any]]) -> None:
+    rows = [RouteHardCase(**item) for item in hard_cases if item.get("query_redacted")]
+    if not rows:
+        return
+    try:
+        db.add_all(rows)
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        logger.warning("[TelemetryStore] Batch hard-case commit failed (%s); retrying per row.", exc)
+        for obj in rows:
+            try:
+                db.add(obj)
+                db.commit()
+            except Exception:
+                db.rollback()
 
 
 def _write_events_idempotent(db: Session, events: List[Dict[str, Any]]) -> None:
@@ -516,6 +551,116 @@ def enqueue_trace(
         "occurred_at": to_naive_utc(occurred_at),
     }
     return _enqueue_item("trace", record)
+
+
+def build_hard_case_record(
+    *,
+    query: str,
+    signal_type: str,
+    predicted_label: Optional[str] = None,
+    predicted_method: Optional[str] = None,
+    confidence: Optional[float] = None,
+    session_id: Optional[str] = None,
+    message_id: Optional[str] = None,
+    labeled_label: Optional[str] = None,
+    status: str = "pending",
+    created_at: Any = None,
+) -> Optional[Dict[str, Any]]:
+    """Build a strictly PII-redacted ``RouteHardCase`` dict (never stores ``user_id``)."""
+    clean_signal = str(signal_type or "").strip()[:64]
+    if clean_signal not in VALID_HARD_CASE_SIGNALS:
+        logger.debug("[TelemetryStore] Ignored unknown hard-case signal_type=%r", clean_signal)
+        return None
+    redacted_query = (redact_text(query, max_len=500) or "").strip()
+    if not redacted_query:
+        return None
+    safe_conf: Optional[float] = None
+    if confidence is not None:
+        try:
+            val = float(confidence)
+            if math.isfinite(val):
+                safe_conf = round(max(0.0, min(1.0, val)), 6)
+        except (TypeError, ValueError):
+            safe_conf = None
+    return {
+        "session_id": (str(session_id).strip()[:64] if session_id else None),
+        "message_id": (str(message_id).strip()[:64] if message_id else None),
+        "query_redacted": redacted_query,
+        "predicted_label": (str(predicted_label).strip()[:120] if predicted_label else None),
+        "predicted_method": (str(predicted_method).strip()[:64] if predicted_method else None),
+        "confidence": safe_conf,
+        "signal_type": clean_signal,
+        "created_at": to_naive_utc(created_at),
+        "labeled_label": (str(labeled_label).strip()[:120] if labeled_label else None),
+        "status": (str(status or "pending").strip()[:24] or "pending"),
+    }
+
+
+def enqueue_hard_case(
+    *,
+    query: str,
+    signal_type: str,
+    predicted_label: Optional[str] = None,
+    predicted_method: Optional[str] = None,
+    confidence: Optional[float] = None,
+    session_id: Optional[str] = None,
+    message_id: Optional[str] = None,
+    created_at: Any = None,
+) -> bool:
+    """Queue a PII-redacted hard case for non-blocking persistence (no-op in isolated tests)."""
+    from backend.core.config import settings
+
+    if not bool(getattr(settings, "ROUTER_HARD_CASE_CAPTURE_ENABLED", True)):
+        return False
+    record = build_hard_case_record(
+        query=query,
+        signal_type=signal_type,
+        predicted_label=predicted_label,
+        predicted_method=predicted_method,
+        confidence=confidence,
+        session_id=session_id,
+        message_id=message_id,
+        created_at=created_at,
+    )
+    if record is None:
+        return False
+    return _enqueue_item("hard_case", record)
+
+
+def write_hard_case_sync(
+    db: Session,
+    *,
+    query: str,
+    signal_type: str,
+    predicted_label: Optional[str] = None,
+    predicted_method: Optional[str] = None,
+    confidence: Optional[float] = None,
+    session_id: Optional[str] = None,
+    message_id: Optional[str] = None,
+    created_at: Any = None,
+) -> Optional[RouteHardCase]:
+    """Synchronously persist a single PII-redacted hard case inside an existing DB session."""
+    from backend.core.config import settings
+
+    if not bool(getattr(settings, "ROUTER_HARD_CASE_CAPTURE_ENABLED", True)):
+        return None
+    record = build_hard_case_record(
+        query=query,
+        signal_type=signal_type,
+        predicted_label=predicted_label,
+        predicted_method=predicted_method,
+        confidence=confidence,
+        session_id=session_id,
+        message_id=message_id,
+        created_at=created_at,
+    )
+    if record is None:
+        return None
+    row = RouteHardCase(**record)
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return row
 
 
 def enqueue_trace_message_id(trace_id: Optional[str], message_id: Optional[str]) -> bool:

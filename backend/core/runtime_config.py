@@ -20,6 +20,7 @@ logger = logging.getLogger(__name__)
 LLMProviderType = Literal["auto", "openai", "deepseek", "vllm", "ollama", "local_fallback"]
 RerankProviderType = Literal["auto", "siliconflow", "local", "lexical_fallback"]
 RerankDeviceType = Literal["auto", "cuda", "cpu"]
+SemanticScorerType = Literal["knn", "head", "blend"]
 
 WHITELIST_KEYS = (
     "llm_provider",
@@ -44,6 +45,10 @@ WHITELIST_KEYS = (
     "semantic_router_enabled",
     "semantic_router_shadow",
     "router_clarify_enabled",
+    "router_head_version",
+    "router_rules_disabled",
+    "router_semantic_scorer",
+    "router_hard_case_capture_enabled",
     "query_rewriter_llm_enabled",
     "query_rewriter_llm_timeout",
     "slot_extractor_llm_enabled",
@@ -61,6 +66,7 @@ _LOCK = threading.RLock()
 _ALLOWED_PROVIDERS = ("auto", "openai", "deepseek", "vllm", "ollama", "local_fallback")
 _ALLOWED_RERANK_PROVIDERS = ("auto", "siliconflow", "local", "lexical_fallback")
 _ALLOWED_RERANK_DEVICES = ("auto", "cuda", "cpu")
+_ALLOWED_SEMANTIC_SCORERS = ("knn", "head", "blend")
 
 _INITIAL_MIN_SCORE = max(0.0, min(1.0, float(getattr(settings, "RERANK_MIN_SCORE", 0.16))))
 
@@ -100,6 +106,16 @@ _BASELINE: Dict[str, Any] = {
     "semantic_router_enabled": bool(getattr(settings, "SEMANTIC_ROUTER_ENABLED", False)),
     "semantic_router_shadow": bool(getattr(settings, "SEMANTIC_ROUTER_SHADOW", True)),
     "router_clarify_enabled": bool(getattr(settings, "ROUTER_CLARIFY_ENABLED", False)),
+    "router_head_version": str(getattr(settings, "ROUTER_HEAD_VERSION", "") or "").strip(),
+    "router_rules_disabled": str(getattr(settings, "ROUTER_RULES_DISABLED", "") or "").strip(),
+    "router_semantic_scorer": (
+        settings.ROUTER_SEMANTIC_SCORER
+        if getattr(settings, "ROUTER_SEMANTIC_SCORER", "knn") in _ALLOWED_SEMANTIC_SCORERS
+        else "knn"
+    ),
+    "router_hard_case_capture_enabled": bool(
+        getattr(settings, "ROUTER_HARD_CASE_CAPTURE_ENABLED", True)
+    ),
     "query_rewriter_llm_enabled": bool(getattr(settings, "QUERY_REWRITER_LLM_ENABLED", True)),
     "query_rewriter_llm_timeout": float(getattr(settings, "QUERY_REWRITER_LLM_TIMEOUT", 5.0)),
     "slot_extractor_llm_enabled": bool(getattr(settings, "SLOT_EXTRACTOR_LLM_ENABLED", True)),
@@ -137,6 +153,10 @@ class RuntimeConfigValues(BaseModel):
     semantic_router_enabled: bool = False
     semantic_router_shadow: bool = True
     router_clarify_enabled: bool = False
+    router_head_version: str = Field(default="", max_length=64)
+    router_rules_disabled: str = Field(default="", max_length=1000)
+    router_semantic_scorer: SemanticScorerType = "knn"
+    router_hard_case_capture_enabled: bool = True
     query_rewriter_llm_enabled: bool = True
     query_rewriter_llm_timeout: float = Field(default=5.0, ge=0.2, le=15.0, allow_inf_nan=False)
     slot_extractor_llm_enabled: bool = True
@@ -168,6 +188,11 @@ class RuntimeConfigValues(BaseModel):
     @field_validator("system_prompt_instruction")
     @classmethod
     def normalize_instruction(cls, value: str) -> str:
+        return value.strip() if value else ""
+
+    @field_validator("router_head_version", "router_rules_disabled")
+    @classmethod
+    def normalize_router_strings(cls, value: str) -> str:
         return value.strip() if value else ""
 
 
@@ -213,6 +238,10 @@ def _sync_to_settings(cfg: RuntimeConfigValues) -> None:
     settings.SEMANTIC_ROUTER_ENABLED = cfg.semantic_router_enabled
     settings.SEMANTIC_ROUTER_SHADOW = cfg.semantic_router_shadow
     settings.ROUTER_CLARIFY_ENABLED = cfg.router_clarify_enabled
+    settings.ROUTER_HEAD_VERSION = cfg.router_head_version
+    settings.ROUTER_RULES_DISABLED = cfg.router_rules_disabled
+    settings.ROUTER_SEMANTIC_SCORER = cfg.router_semantic_scorer
+    settings.ROUTER_HARD_CASE_CAPTURE_ENABLED = cfg.router_hard_case_capture_enabled
     settings.QUERY_REWRITER_LLM_ENABLED = cfg.query_rewriter_llm_enabled
     settings.QUERY_REWRITER_LLM_TIMEOUT = cfg.query_rewriter_llm_timeout
     settings.SLOT_EXTRACTOR_LLM_ENABLED = cfg.slot_extractor_llm_enabled
@@ -306,6 +335,9 @@ def get_runtime_config() -> RuntimeConfigValues:
         rerank_device = getattr(settings, "RERANK_LOCAL_DEVICE", "auto")
         if rerank_device not in _ALLOWED_RERANK_DEVICES:
             rerank_device = "auto"
+        semantic_scorer = getattr(settings, "ROUTER_SEMANTIC_SCORER", "knn")
+        if semantic_scorer not in _ALLOWED_SEMANTIC_SCORERS:
+            semantic_scorer = "knn"
 
         effective_min_score = _clamp_score(
             getattr(settings, "RERANK_MIN_SCORE", _META.rag_min_score),
@@ -341,6 +373,12 @@ def get_runtime_config() -> RuntimeConfigValues:
             semantic_router_enabled=bool(getattr(settings, "SEMANTIC_ROUTER_ENABLED", False)),
             semantic_router_shadow=bool(getattr(settings, "SEMANTIC_ROUTER_SHADOW", True)),
             router_clarify_enabled=bool(getattr(settings, "ROUTER_CLARIFY_ENABLED", False)),
+            router_head_version=str(getattr(settings, "ROUTER_HEAD_VERSION", "") or "").strip(),
+            router_rules_disabled=str(getattr(settings, "ROUTER_RULES_DISABLED", "") or "").strip(),
+            router_semantic_scorer=semantic_scorer,  # type: ignore[arg-type]
+            router_hard_case_capture_enabled=bool(
+                getattr(settings, "ROUTER_HARD_CASE_CAPTURE_ENABLED", True)
+            ),
             query_rewriter_llm_enabled=bool(getattr(settings, "QUERY_REWRITER_LLM_ENABLED", True)),
             query_rewriter_llm_timeout=_clamp_timeout(getattr(settings, "QUERY_REWRITER_LLM_TIMEOUT", 5.0)),
             slot_extractor_llm_enabled=bool(getattr(settings, "SLOT_EXTRACTOR_LLM_ENABLED", True)),

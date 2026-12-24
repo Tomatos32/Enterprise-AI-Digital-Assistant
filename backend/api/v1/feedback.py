@@ -16,6 +16,7 @@ from backend.core.telemetry import (
     redact_text,
     report_feedback_score_to_langfuse,
 )
+from backend.core.telemetry_store import write_hard_case_sync
 from backend.db.session import get_db
 from backend.graph.workflow import graph
 from backend.models.chat import ChatMessage, ChatSession
@@ -259,6 +260,32 @@ async def submit_feedback(
     db.add(feedback)
     db.commit()
     db.refresh(feedback)
+    feedback_id = feedback.id
+
+    if request.score == -1:
+        try:
+            prompt_text = str(enriched_snapshot.get("prompt") or request.user_correction or "").strip()
+            if prompt_text:
+                write_hard_case_sync(
+                    db,
+                    query=prompt_text,
+                    signal_type="user_thumbs_down",
+                    predicted_label=str(enriched_snapshot.get("intent") or "").strip() or None,
+                    predicted_method="user_feedback",
+                    confidence=None,
+                    session_id=raw_session_id,
+                    message_id=request.message_id,
+                )
+        except Exception as exc:
+            try:
+                db.rollback()
+            except Exception:
+                pass
+            logger.warning(
+                "[Feedback] Hard-case capture failed cleanly (feedback_id=%s): %s",
+                feedback_id,
+                exc,
+            )
 
     report_feedback_score_to_langfuse(
         trace_id=resolved_trace_id,
@@ -268,7 +295,7 @@ async def submit_feedback(
     )
 
     return FeedbackResponse(
-        id=feedback.id,
+        id=feedback_id,
         status="success",
         message="Feedback successfully recorded for model alignment.",
         session_id=raw_session_id,

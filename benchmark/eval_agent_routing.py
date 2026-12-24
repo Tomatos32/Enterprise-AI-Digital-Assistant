@@ -80,9 +80,14 @@ _ISOLATED_SETTINGS_KEYS: tuple[str, ...] = (
     "SEMANTIC_ROUTER_ENABLED",
     "SEMANTIC_ROUTER_SHADOW",
     "ROUTER_CLARIFY_ENABLED",
+    "ROUTER_HEAD_VERSION",
+    "ROUTER_RULES_DISABLED",
+    "ROUTER_SEMANTIC_SCORER",
+    "ROUTER_HARD_CASE_CAPTURE_ENABLED",
     "EMBEDDING_PROVIDER",
 )
 VALID_SEMANTIC_MODES: tuple[str, ...] = ("off", "shadow", "active")
+VALID_SEMANTIC_SCORERS: tuple[str, ...] = ("knn", "head", "blend")
 VALID_CLARIFY_MODES: tuple[str, ...] = ("off", "on")
 VALID_EMBEDDING_PROVIDERS: tuple[str, ...] = (
     "auto",
@@ -172,6 +177,9 @@ def _routing_runtime_isolation(
     semantic_mode: str = "off",
     clarify_mode: str = "off",
     embedding_provider: str = "auto",
+    semantic_scorer: str = "knn",
+    head_version: str = "",
+    disabled_rules: str = "",
 ) -> Iterator[_LLMBudgetTracker]:
     """Isolate runtime_config, settings flags, semantic router cache, and LLM getters."""
     orig_cfg_path = runtime_config_mod.RUNTIME_CONFIG_PATH
@@ -217,7 +225,11 @@ def _routing_runtime_isolation(
         settings.SEMANTIC_ROUTER_ENABLED = semantic_mode != "off"
         settings.SEMANTIC_ROUTER_SHADOW = semantic_mode == "shadow"
         settings.ROUTER_CLARIFY_ENABLED = clarify_mode == "on"
-        if semantic_mode != "off":
+        settings.ROUTER_SEMANTIC_SCORER = semantic_scorer
+        settings.ROUTER_HEAD_VERSION = head_version.strip()
+        settings.ROUTER_RULES_DISABLED = disabled_rules.strip()
+        settings.ROUTER_HARD_CASE_CAPTURE_ENABLED = False
+        if semantic_mode != "off" or head_version.strip():
             if embedding_provider != "auto":
                 settings.EMBEDDING_PROVIDER = embedding_provider
             embeddings_mod.reset_embedding_engine()
@@ -233,7 +245,7 @@ def _routing_runtime_isolation(
                     delattr(settings, key)
             else:
                 setattr(settings, key, value)
-        if semantic_mode != "off":
+        if semantic_mode != "off" or head_version.strip():
             embeddings_mod.reset_embedding_engine()
             reset_semantic_router_cache()
         runtime_config_mod.RUNTIME_CONFIG_PATH = orig_cfg_path
@@ -864,6 +876,9 @@ def run_routing_evaluation(
     semantic_mode: str = "off",
     clarify: str = "off",
     embedding_provider: str = "auto",
+    semantic_scorer: str = "knn",
+    head_version: str = "",
+    disabled_rules: str = "",
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Run offline routing evaluation and return `(deterministic_payload, timings_payload)`."""
     if split not in ("dev", "test", "all"):
@@ -873,6 +888,11 @@ def run_routing_evaluation(
     if semantic_mode not in VALID_SEMANTIC_MODES:
         raise ValueError(
             f"Invalid semantic_mode: {semantic_mode!r}; expected one of {VALID_SEMANTIC_MODES}"
+        )
+    if semantic_scorer not in VALID_SEMANTIC_SCORERS:
+        raise ValueError(
+            f"Invalid semantic_scorer: {semantic_scorer!r}; "
+            f"expected one of {VALID_SEMANTIC_SCORERS}"
         )
     if clarify not in VALID_CLARIFY_MODES:
         raise ValueError(f"Invalid clarify: {clarify!r}; expected one of {VALID_CLARIFY_MODES}")
@@ -908,6 +928,9 @@ def run_routing_evaluation(
         semantic_mode=semantic_mode,
         clarify_mode=clarify,
         embedding_provider=embedding_provider,
+        semantic_scorer=semantic_scorer,
+        head_version=head_version,
+        disabled_rules=disabled_rules,
     ) as budget:
         (
             summaries,
@@ -955,6 +978,9 @@ def run_routing_evaluation(
         "mode": "routing_timings",
         "llm": llm_mode,
         "semantic_mode": semantic_mode,
+        "semantic_scorer": semantic_scorer,
+        "head_version": head_version.strip(),
+        "disabled_rules": disabled_rules.strip(),
         "clarify_enabled": clarify_enabled,
         "embedding_provider": embedding_provider,
         "seed": int(seed),
@@ -1027,6 +1053,25 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Embedding provider override applied when --semantic-mode != off (default: auto).",
     )
     parser.add_argument(
+        "--semantic-scorer",
+        type=str,
+        default="knn",
+        choices=list(VALID_SEMANTIC_SCORERS),
+        help="Tier 1.5 semantic scorer strategy (default: knn).",
+    )
+    parser.add_argument(
+        "--head-version",
+        type=str,
+        default="",
+        help="Classifier head version override (e.g., v1; empty disables head).",
+    )
+    parser.add_argument(
+        "--disabled-rules",
+        type=str,
+        default="",
+        help="Comma-separated Tier 1B rule names to disable during evaluation.",
+    )
+    parser.add_argument(
         "--max-llm-calls",
         type=int,
         default=40,
@@ -1065,6 +1110,9 @@ def main() -> None:
         semantic_mode=args.semantic_mode,
         clarify=args.clarify,
         embedding_provider=args.embedding_provider,
+        semantic_scorer=args.semantic_scorer,
+        head_version=args.head_version,
+        disabled_rules=args.disabled_rules,
     )
 
     out_path.parent.mkdir(parents=True, exist_ok=True)

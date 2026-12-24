@@ -22,6 +22,7 @@ from backend.core.http_pool import close_if_not_pooled
 from backend.core.llm import get_router_llm
 from backend.core.metrics import record_routing_event
 from backend.core.resilience import async_retry_with_backoff
+from backend.core.telemetry_store import enqueue_hard_case
 from backend.graph.routing.semantic_router import (
     DEFAULT_CLARIFY_OPTIONS,
     SemanticDecision,
@@ -62,6 +63,94 @@ VALID_TOOL_HINTS = (
 
 MAX_CONTEXT_TURNS = 6
 MAX_CONTEXT_MESSAGES = MAX_CONTEXT_TURNS * 2
+
+# ---------------------------------------------------------------------------
+# Tier 1B Rule Slimming Registry & Protected Path Immunity
+# ---------------------------------------------------------------------------
+
+PROTECTED_RULE_NAMES: frozenset[str] = frozenset(
+    {
+        "input_guard",
+        "tier0_override",
+        "slash_command",
+        "data_source_directive",
+        "slot_clarification",
+        "approval_threshold_veto",
+        "approval_intent",
+    }
+)
+
+AUDITABLE_TIER1B_RULES: tuple[str, ...] = (
+    "pure_chitchat",
+    "general_chat_utility",
+    "compound_intent",
+    "multi_tool_agent",
+    "tool_generic_cmd",
+    "tool_compound_ticket",
+    "tool_apply_leave",
+    "tool_attendance_correction",
+    "tool_hr_workflow",
+    "tool_request_it_asset",
+    "tool_finance_special",
+    "tool_procurement_service",
+    "tool_security_compliance",
+    "tool_customer_refund",
+    "tool_create_ticket",
+    "tool_send_email",
+    "tool_query_employee",
+    "tool_query_inventory",
+    "tool_grant_permission",
+    "tool_submit_reimbursement",
+    "purchase_without_amount",
+    "symptom_only_fault",
+    "elliptical_borrow",
+    "explicit_policy_inquiry",
+)
+_AUDITABLE_RULE_SET: frozenset[str] = frozenset(AUDITABLE_TIER1B_RULES)
+_WARNED_DISABLED_RULES: set[str] = set()
+
+
+def parse_disabled_rules(raw_value: Optional[str] = None) -> frozenset[str]:
+    """Parse ``ROUTER_RULES_DISABLED`` CSV while strictly shielding protected rules."""
+    text = (
+        str(getattr(settings, "ROUTER_RULES_DISABLED", "") or "")
+        if raw_value is None
+        else str(raw_value or "")
+    )
+    if not text.strip():
+        return frozenset()
+    active: set[str] = set()
+    for part in text.split(","):
+        name = part.strip()
+        if not name:
+            continue
+        if name in PROTECTED_RULE_NAMES:
+            if name not in _WARNED_DISABLED_RULES:
+                _WARNED_DISABLED_RULES.add(name)
+                logger.warning(
+                    "[RouterNode] Refused to disable protected rule %r in ROUTER_RULES_DISABLED.",
+                    name,
+                )
+            continue
+        if name not in _AUDITABLE_RULE_SET:
+            if name not in _WARNED_DISABLED_RULES:
+                _WARNED_DISABLED_RULES.add(name)
+                logger.warning(
+                    "[RouterNode] Ignored unknown rule name %r in ROUTER_RULES_DISABLED.",
+                    name,
+                )
+            continue
+        active.add(name)
+    return frozenset(active)
+
+
+def _canonical_route_label(intent: Optional[str], tool_hint: Optional[str]) -> Optional[str]:
+    clean_intent = str(intent or "").strip()
+    if not clean_intent:
+        return None
+    if clean_intent == "tool" and tool_hint:
+        return f"tool:{str(tool_hint).strip()}"
+    return clean_intent
 
 # ---------------------------------------------------------------------------
 # Lexical & Domain Dictionaries
@@ -493,17 +582,26 @@ def _extract_data_source(query: str, metadata: Dict[str, Any]) -> Tuple[Optional
     return "kb_all", cleaned_query
 
 
-def _detect_tool_intent(q_lower: str, query: str) -> Tuple[bool, Optional[str], bool]:
+def _detect_tool_intent(
+    q_lower: str,
+    query: str,
+    *,
+    disabled_rules: Optional[frozenset[str]] = None,
+) -> Tuple[bool, Optional[str], bool]:
     """Detects operational tool intent and returns (matched, tool_hint, high_confidence)."""
+    disabled = disabled_rules or frozenset()
     is_policy = _is_policy_inquiry(q_lower)
 
     # 1. Explicit generic tool call command
-    if any(kw in q_lower for kw in ("调用工具", "执行工具", "execute_tool")):
+    if "tool_generic_cmd" not in disabled and any(
+        kw in q_lower for kw in ("调用工具", "执行工具", "execute_tool")
+    ):
         return True, None, True
 
     # 1.5. Compound IT / multi-department ticket requests (e.g. "借用一台并申请修复工位网络")
     is_compound_ticket = (
-        not is_policy
+        "tool_compound_ticket" not in disabled
+        and not is_policy
         and not _has_policy_question_cue(q_lower)
         and any(c in q_lower for c in ("并且", "而且", "另外", "同时", "+", "＋", ";", "；"))
         and any(r in q_lower for r in ("修复", "维修", "报修", "报障", "掉线", "蓝屏", "黑屏", "工牌", "在职证明"))
@@ -523,12 +621,16 @@ def _detect_tool_intent(q_lower: str, query: str) -> Tuple[bool, Optional[str], 
     )
     if not is_policy and not _has_policy_question_cue(q_lower):
         # 2A-1. apply_leave (HR-02/04/05/06)
-        if "apply_leave" in q_lower:
+        if "tool_apply_leave" not in disabled and "apply_leave" in q_lower:
             return True, "apply_leave", True
         _leave_nouns = ("年假", "病假", "事假", "婚假", "产假", "陪产假", "育儿假", "调休")
         _is_leave_cashout = any(k in q_lower for k in ("折薪", "折算工资", "未休年假折", "300%"))
         _is_general_hr_ticket = any(k in q_lower for k in ("行政人事工单", "人事工单", "在职证明", "收入证明", "离职证明", "工牌"))
-        if not _is_leave_cashout and not _is_general_hr_ticket:
+        if (
+            "tool_apply_leave" not in disabled
+            and not _is_leave_cashout
+            and not _is_general_hr_ticket
+        ):
             has_leave_action = (
                 "请假" in q_lower
                 or "休假" in q_lower
@@ -551,42 +653,46 @@ def _detect_tool_intent(q_lower: str, query: str) -> Tuple[bool, Optional[str], 
                 return True, "apply_leave", True
 
         # 2A-2. apply_attendance_correction (HR-01)
-        if "apply_attendance_correction" in q_lower:
-            return True, "apply_attendance_correction", True
-        if (
-            any(k in q_lower for k in ("补打卡", "补卡", "考勤补卡", "考勤修正", "漏打卡"))
-            and not _is_general_hr_ticket
-        ):
-            return True, "apply_attendance_correction", True
+        if "tool_attendance_correction" not in disabled:
+            if "apply_attendance_correction" in q_lower:
+                return True, "apply_attendance_correction", True
+            if (
+                any(k in q_lower for k in ("补打卡", "补卡", "考勤补卡", "考勤修正", "漏打卡"))
+                and not _is_general_hr_ticket
+            ):
+                return True, "apply_attendance_correction", True
 
         # 2A-3. apply_hr_workflow (HR-03/07/08/09)
-        if "apply_hr_workflow" in q_lower:
-            return True, "apply_hr_workflow", True
-        if has_action_verb and any(
-            k in q_lower
-            for k in (
-                "年假折薪", "未休年假折", "折算工资", "300%折薪",
-                "pip", "绩效改进", "晋升答辩", "职级晋升", "晋升申报", "申请晋升", "申报晋升",
-                "体检预约", "员工体检", "家属体检", "团建费", "团建经费", "团建划拨", "福利申请",
-            )
-        ):
-            return True, "apply_hr_workflow", True
+        if "tool_hr_workflow" not in disabled:
+            if "apply_hr_workflow" in q_lower:
+                return True, "apply_hr_workflow", True
+            if has_action_verb and any(
+                k in q_lower
+                for k in (
+                    "年假折薪", "未休年假折", "折算工资", "300%折薪",
+                    "pip", "绩效改进", "晋升答辩", "职级晋升", "晋升申报", "申请晋升", "申报晋升",
+                    "体检预约", "员工体检", "家属体检", "团建费", "团建经费", "团建划拨", "福利申请",
+                )
+            ):
+                return True, "apply_hr_workflow", True
 
         # 2A-4. request_it_asset (IT-02/03)
-        if "request_it_asset" in q_lower:
+        if "tool_request_it_asset" not in disabled and "request_it_asset" in q_lower:
             return True, "request_it_asset", True
         _has_it_asset_noun = any(
             d in q_lower
             for d in ("备用机", "测试机", "电脑", "笔记本", "macbook", "thinkpad", "ipad", "显示器", "设备", "投影仪", "绘图板")
         )
         if (
-            _has_it_asset_noun
+            "tool_request_it_asset" not in disabled
+            and _has_it_asset_noun
             and any(b in q_lower for b in ("借用", "租借", "外借", "续借", "归还", "退还", "借一台", "借个", "借"))
             and not any(s in q_lower for s in (*_STOCK_QUERY_GUARD_WORDS, "采购", "购买", "申购", "买"))
         ):
             return True, "request_it_asset", True
         if (
-            not any(s in q_lower for s in (*_STOCK_QUERY_GUARD_WORDS, "看看", "购置", "购买", "采购", "买"))
+            "tool_request_it_asset" not in disabled
+            and not any(s in q_lower for s in (*_STOCK_QUERY_GUARD_WORDS, "看看", "购置", "购买", "采购", "买"))
             and "工单" not in q_lower
             and (
                 (
@@ -605,44 +711,46 @@ def _detect_tool_intent(q_lower: str, query: str) -> Tuple[bool, Optional[str], 
             return True, "request_it_asset", True
 
         # 2A-5. apply_finance_special_request (FIN-02/03/04)
-        if "apply_finance_special_request" in q_lower:
-            return True, "apply_finance_special_request", True
-        if (
-            any(
-                k in q_lower
-                for k in ("商务招待", "客户招待", "招待事前", "超标住宿", "住宿超标", "酒店超标", "超标准住宿", "超期报销", "逾期报销", "住宿特批")
-            )
-            or (any(o in q_lower for o in ("超期", "逾期")) and "报销" in q_lower)
-        ) and (has_action_verb or any(w in q_lower for w in ("特批", "超出", "天前", "超期", "逾期", "预算", "元"))) and "工单" not in q_lower:
-            return True, "apply_finance_special_request", True
-
-        # 2A-6. submit_procurement_service (PROC-02~07)
-        if "submit_procurement_service" in q_lower:
-            return True, "submit_procurement_service", True
-        if (
-            (
+        if "tool_finance_special" not in disabled:
+            if "apply_finance_special_request" in q_lower:
+                return True, "apply_finance_special_request", True
+            if (
                 any(
                     k in q_lower
-                    for k in (
-                        "供应商准入", "新供应商入库", "非标合同", "合同审查", "合同法务",
-                        "到货验收", "开箱验收", "采购验收", "资产入库", "固定资产入库",
-                        "三方对账", "三单匹配", "采购划款", "采购付款",
-                        "紧急采购补签", "24小时补签", "廉洁举报", "采购举报", "围标", "串标",
+                    for k in ("商务招待", "客户招待", "招待事前", "超标住宿", "住宿超标", "酒店超标", "超标准住宿", "超期报销", "逾期报销", "住宿特批")
+                )
+                or (any(o in q_lower for o in ("超期", "逾期")) and "报销" in q_lower)
+            ) and (has_action_verb or any(w in q_lower for w in ("特批", "超出", "天前", "超期", "逾期", "预算", "元"))) and "工单" not in q_lower:
+                return True, "apply_finance_special_request", True
+
+        # 2A-6. submit_procurement_service (PROC-02~07)
+        if "tool_procurement_service" not in disabled:
+            if "submit_procurement_service" in q_lower:
+                return True, "submit_procurement_service", True
+            if (
+                (
+                    any(
+                        k in q_lower
+                        for k in (
+                            "供应商准入", "新供应商入库", "非标合同", "合同审查", "合同法务",
+                            "到货验收", "开箱验收", "采购验收", "资产入库", "固定资产入库",
+                            "三方对账", "三单匹配", "采购划款", "采购付款",
+                            "紧急采购补签", "24小时补签", "廉洁举报", "采购举报", "围标", "串标",
+                        )
+                    )
+                    or ("到货" in q_lower and "验收" in q_lower)
+                    or (
+                        "举报" in q_lower
+                        and any(k in q_lower for k in ("回扣", "贪腐", "贿赂", "廉洁", "违规", "围标", "串标", "采购"))
                     )
                 )
-                or ("到货" in q_lower and "验收" in q_lower)
-                or (
-                    "举报" in q_lower
-                    and any(k in q_lower for k in ("回扣", "贪腐", "贿赂", "廉洁", "违规", "围标", "串标", "采购"))
-                )
-            )
-            and (has_action_verb or any(w in q_lower for w in ("审查", "验收", "入库", "准入", "举报", "补签", "划款", "对账")))
-            and "工单" not in q_lower
-        ):
-            return True, "submit_procurement_service", True
+                and (has_action_verb or any(w in q_lower for w in ("审查", "验收", "入库", "准入", "举报", "补签", "划款", "对账")))
+                and "工单" not in q_lower
+            ):
+                return True, "submit_procurement_service", True
 
         # 2A-7. submit_security_compliance (SEC-01/02/03, IT-07)
-        if "submit_security_compliance" in q_lower:
+        if "tool_security_compliance" not in disabled and "submit_security_compliance" in q_lower:
             return True, "submit_security_compliance", True
         _has_sec_topic = any(
             k in q_lower
@@ -660,14 +768,15 @@ def _detect_tool_intent(q_lower: str, query: str) -> Tuple[bool, Optional[str], 
             and any(w in q_lower for w in ("协议", "商用", "审查", "评估"))
         )
         if (
-            _has_sec_topic
+            "tool_security_compliance" not in disabled
+            and _has_sec_topic
             and (has_action_verb or any(w in q_lower for w in ("评估", "审查", "报备", "导出", "泄露", "申请", "审批")))
             and "工单" not in q_lower
         ):
             return True, "submit_security_compliance", True
 
         # 2A-8. apply_customer_refund (CS-02)
-        if "apply_customer_refund" in q_lower:
+        if "tool_customer_refund" not in disabled and "apply_customer_refund" in q_lower:
             return True, "apply_customer_refund", True
         _has_refund_phrase = any(
             k in q_lower
@@ -677,23 +786,25 @@ def _detect_tool_intent(q_lower: str, query: str) -> Tuple[bool, Optional[str], 
             and any(r in q_lower for r in ("退款", "赔付", "赔偿", "补偿"))
         )
         if (
-            _has_refund_phrase
+            "tool_customer_refund" not in disabled
+            and _has_refund_phrase
             and (has_action_verb or "要求" in q_lower or bool(re.search(r"\d+(?:\.\d+)?\s*(?:元|块)", q_lower)))
             and "工单" not in q_lower
         ):
             return True, "apply_customer_refund", True
 
     # 2B. Ticket creation / incident reporting / general 6-department service & IT-04/06/CS-01 requests
-    if any(kw in q_lower for kw in TICKET_EXPLICIT_PHRASES):
-        if not (is_policy and not any(v in q_lower for v in ("帮我", "请", "创建", "新建", "提交", "提个", "提一个", "开个", "拉个", "报修"))):
-            if not _has_policy_question_cue(q_lower):
-                return True, "create_ticket", True
+    if "tool_create_ticket" not in disabled:
+        if any(kw in q_lower for kw in TICKET_EXPLICIT_PHRASES):
+            if not (is_policy and not any(v in q_lower for v in ("帮我", "请", "创建", "新建", "提交", "提个", "提一个", "开个", "拉个", "报修"))):
+                if not _has_policy_question_cue(q_lower):
+                    return True, "create_ticket", True
 
-    if _TICKET_WITH_MODIFIER_RE.search(q_lower) and not _has_policy_question_cue(q_lower):
+    if "tool_create_ticket" not in disabled and _TICKET_WITH_MODIFIER_RE.search(q_lower) and not _has_policy_question_cue(q_lower):
         if any(v in q_lower for v in ("帮我", "我要", "我想", "请", "申请", "提交", "发起", "创建", "新建", "提个", "提一个", "开个", "拉个", "建个", "登记")):
             return True, "create_ticket", True
 
-    if not is_policy and not _has_policy_question_cue(q_lower):
+    if "tool_create_ticket" not in disabled and not is_policy and not _has_policy_question_cue(q_lower):
         # 2B-1. IT-04 password reset / MFA & IT-06 software install license -> create_ticket
         if any(
             k in q_lower
@@ -746,12 +857,12 @@ def _detect_tool_intent(q_lower: str, query: str) -> Tuple[bool, Optional[str], 
         ):
             return True, "create_ticket", True
 
-    if not is_policy and not _has_policy_question_cue(q_lower) and any(sym in q_lower for sym in INCIDENT_SYMPTOM_WORDS):
+    if "tool_create_ticket" not in disabled and not is_policy and not _has_policy_question_cue(q_lower) and any(sym in q_lower for sym in INCIDENT_SYMPTOM_WORDS):
         if any(act in q_lower for act in INCIDENT_ACTION_CUES):
             high_conf = any(cue in q_lower for cue in _EXPLICIT_REPORT_CUES)
             return True, "create_ticket", high_conf
 
-    if not is_policy and not any(
+    if "tool_create_ticket" not in disabled and not is_policy and not any(
         pol_w in q_lower for pol_w in ("出差", "请假", "年假", "病假", "婚假", "产假", "离职", "加班", "报销", "采购")
     ):
         if re.match(
@@ -761,44 +872,47 @@ def _detect_tool_intent(q_lower: str, query: str) -> Tuple[bool, Optional[str], 
             return True, "create_ticket", True
 
     # 3. Email sending
-    if any(kw in q_lower for kw in EMAIL_ACTION_PHRASES):
-        if not (is_policy and "规范" in q_lower):
+    if "tool_send_email" not in disabled:
+        if any(kw in q_lower for kw in EMAIL_ACTION_PHRASES):
+            if not (is_policy and "规范" in q_lower):
+                return True, "send_email", True
+        if not is_policy and re.search(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}", query) and any(
+            w in q_lower for w in ("发", "转发", "通知", "抄送", "邮件")
+        ):
             return True, "send_email", True
-    if not is_policy and re.search(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}", query) and any(
-        w in q_lower for w in ("发", "转发", "通知", "抄送", "邮件")
-    ):
-        return True, "send_email", True
 
     # 4. Employee query (explicit or natural person + contact/profile attribute)
-    has_emp_word = any(w in q_lower for w in ("员工", "employee", "同事"))
-    has_emp_attr = any(attr in q_lower for attr in EMPLOYEE_CONTACT_ATTRS)
-    if has_emp_word and (has_emp_attr or any(v in q_lower for v in ("查", "找", "看看"))):
-        if not is_policy:
-            return True, "query_employee", True
+    if "tool_query_employee" not in disabled:
+        has_emp_word = any(w in q_lower for w in ("员工", "employee", "同事"))
+        has_emp_attr = any(attr in q_lower for attr in EMPLOYEE_CONTACT_ATTRS)
+        if has_emp_word and (has_emp_attr or any(v in q_lower for v in ("查", "找", "看看"))):
+            if not is_policy:
+                return True, "query_employee", True
 
-    if not is_policy:
-        person_match = _PERSON_NAME_ATTR_RE.search(query)
-        if person_match:
-            matched_text = person_match.group(0)
-            if not any(matched_text.startswith(np) for np in _NON_PERSON_PREFIXES):
-                return True, "query_employee", False
+        if not is_policy:
+            person_match = _PERSON_NAME_ATTR_RE.search(query)
+            if person_match:
+                matched_text = person_match.group(0)
+                if not any(matched_text.startswith(np) for np in _NON_PERSON_PREFIXES):
+                    return True, "query_employee", False
 
     # 5. Inventory lookup (explicit or natural item + stock availability)
-    has_stock_word = any(w in q_lower for w in ("库存", "inventory", "余量", "现货", "备货"))
-    if has_stock_word and not is_policy:
-        return True, "query_inventory", True
+    if "tool_query_inventory" not in disabled:
+        has_stock_word = any(w in q_lower for w in ("库存", "inventory", "余量", "现货", "备货"))
+        if has_stock_word and not is_policy:
+            return True, "query_inventory", True
 
-    has_item = any(item in q_lower for item in INVENTORY_ITEM_WORDS)
-    has_avail = any(p in q_lower for p in INVENTORY_STOCK_PHRASES)
-    if has_item and has_avail and not is_policy:
-        # Exclude pure borrowing duration/rule questions ("借用备用机期限是多久")
-        if not any(w in q_lower for w in ("借用", "借机", "期限", "多久", "几天", "归还")):
-            return True, "query_inventory", False
+        has_item = any(item in q_lower for item in INVENTORY_ITEM_WORDS)
+        has_avail = any(p in q_lower for p in INVENTORY_STOCK_PHRASES)
+        if has_item and has_avail and not is_policy:
+            # Exclude pure borrowing duration/rule questions ("借用备用机期限是多久")
+            if not any(w in q_lower for w in ("借用", "借机", "期限", "多久", "几天", "归还")):
+                return True, "query_inventory", False
 
     # 6. System permission grant (grant_system_permission)
-    if "grant_system_permission" in q_lower:
+    if "tool_grant_permission" not in disabled and "grant_system_permission" in q_lower:
         return True, "grant_system_permission", True
-    if not is_policy and not _has_policy_question_cue(q_lower):
+    if "tool_grant_permission" not in disabled and not is_policy and not _has_policy_question_cue(q_lower):
         has_perm_verb = any(
             v in q_lower for v in ("申请", "帮我", "我要", "我想", "提交", "发起", "开通", "授予", "授权", "配置", "给")
         )
@@ -829,9 +943,9 @@ def _detect_tool_intent(q_lower: str, query: str) -> Tuple[bool, Optional[str], 
             return True, "grant_system_permission", True
 
     # 7. Employee reimbursement submission (submit_reimbursement)
-    if "submit_reimbursement" in q_lower:
+    if "tool_submit_reimbursement" not in disabled and "submit_reimbursement" in q_lower:
         return True, "submit_reimbursement", True
-    if not is_policy and not _has_policy_question_cue(q_lower):
+    if "tool_submit_reimbursement" not in disabled and not is_policy and not _has_policy_question_cue(q_lower):
         is_special_ticket = any(x in q_lower for x in ("特批", "超标", "超期", "逾期", "商务招待", "工单", "报销标准", "怎么报销", "如何报销"))
         has_reimb_phrase = any(
             k in q_lower
@@ -1755,6 +1869,7 @@ def _build_route_result(
         "semantic_decision",
         "clarify_route",
         "clarify_candidates",
+        "_hard_case_events",
     ):
         updated_meta.pop(stale_key, None)
     for dynamic_key in [k for k in updated_meta.keys() if str(k).startswith("ticket_confirm_")]:
@@ -1864,6 +1979,11 @@ async def _router_node_core(state: AgentState) -> Dict[str, Any]:
     eff_query = str(out_meta.get("normalized_query") or raw_query).strip()
     eff_q_lower = eff_query.lower()
 
+    raw_hard_cases = out_meta.pop("_hard_case_events", None)
+    pending_hard_cases: List[Dict[str, Any]] = (
+        list(raw_hard_cases) if isinstance(raw_hard_cases, list) else []
+    )
+
     if routing_method not in ("explicit_state_intent", "metadata_override", "slot_clarification_resume", "empty_query_guard"):
         history = _extract_recent_history(messages, max_turns=MAX_CONTEXT_TURNS)
         is_symptom = bool(out_meta.get("symptom_only_fault")) or (
@@ -1895,7 +2015,40 @@ async def _router_node_core(state: AgentState) -> Dict[str, Any]:
             out_meta["drift_reason"] = d_reason
         else:
             out_meta.pop("drift_reason", None)
+        if d_reason in ("slot_clarification_escape", "slot_clarification_cancelled"):
+            pending_hard_cases.append(
+                {
+                    "query": eff_query or raw_query,
+                    "signal_type": "slot_clarification_escape_or_cancelled",
+                    "predicted_label": _canonical_route_label(
+                        str(route_out.get("intent") or ""),
+                        out_meta.get("tool_hint"),
+                    ),
+                    "predicted_method": routing_method,
+                    "confidence": out_meta.get("routing_confidence"),
+                }
+            )
         route_out["metadata"] = out_meta
+    elif "_hard_case_events" in out_meta:
+        route_out["metadata"] = out_meta
+
+    if pending_hard_cases:
+        in_meta = state.get("metadata") or {}
+        sess_id = str(in_meta.get("session_id") or out_meta.get("session_id") or "").strip() or None
+        msg_id = str(in_meta.get("message_id") or out_meta.get("message_id") or "").strip() or None
+        for ev in pending_hard_cases:
+            try:
+                enqueue_hard_case(
+                    query=str(ev.get("query") or eff_query or raw_query),
+                    signal_type=str(ev.get("signal_type") or ""),
+                    predicted_label=ev.get("predicted_label"),
+                    predicted_method=ev.get("predicted_method"),
+                    confidence=ev.get("confidence"),
+                    session_id=sess_id,
+                    message_id=msg_id,
+                )
+            except Exception as exc:
+                logger.debug("[RouterNode] Hard-case enqueue skipped cleanly: %s", exc)
     return route_out
 
 
@@ -2242,7 +2395,9 @@ async def _router_node_dispatch(state: AgentState) -> Dict[str, Any]:
     # ------------------------------------------------------------------
     # Tier 1B: Fast Deterministic Guardrails for Unambiguous Cases (0ms)
     # ------------------------------------------------------------------
-    if _is_pure_chitchat(query):
+    disabled_rules = parse_disabled_rules()
+
+    if "pure_chitchat" not in disabled_rules and _is_pure_chitchat(query):
         return _build_route_result(
             "chat",
             metadata,
@@ -2252,7 +2407,7 @@ async def _router_node_dispatch(state: AgentState) -> Dict[str, Any]:
             normalized_query=query,
         )
 
-    if _is_general_chat_utility(q_lower):
+    if "general_chat_utility" not in disabled_rules and _is_general_chat_utility(q_lower):
         return _build_route_result(
             "chat",
             metadata,
@@ -2263,22 +2418,23 @@ async def _router_node_dispatch(state: AgentState) -> Dict[str, Any]:
         )
 
     # Compound explicit two-step intent (e.g. "核对采购制度标准，并提交审批")
-    comp_primary, comp_secondary, comp_tool = _detect_compound_intent(q_lower, query, amount)
-    if comp_primary and comp_secondary:
-        return _build_route_result(
-            comp_primary,
-            metadata,
-            secondary_intent=comp_secondary,
-            routing_method="deterministic_guard",
-            confidence=0.95,
-            reason=f"compound_{comp_primary}_{comp_secondary}",
-            tool_hint=comp_tool,
-            normalized_query=query,
-            parsed_amount=amount,
-        )
+    if "compound_intent" not in disabled_rules:
+        comp_primary, comp_secondary, comp_tool = _detect_compound_intent(q_lower, query, amount)
+        if comp_primary and comp_secondary:
+            return _build_route_result(
+                comp_primary,
+                metadata,
+                secondary_intent=comp_secondary,
+                routing_method="deterministic_guard",
+                confidence=0.95,
+                reason=f"compound_{comp_primary}_{comp_secondary}",
+                tool_hint=comp_tool,
+                normalized_query=query,
+                parsed_amount=amount,
+            )
 
     # Composite multi-tool ReAct agent requests (e.g. "先查一下张伟的邮箱，再查一下MacBook库存")
-    if _detect_multi_tool_agent_intent(q_lower, query):
+    if "multi_tool_agent" not in disabled_rules and _detect_multi_tool_agent_intent(q_lower, query):
         return _build_route_result(
             "agent",
             metadata,
@@ -2290,7 +2446,11 @@ async def _router_node_dispatch(state: AgentState) -> Dict[str, Any]:
         )
 
     # High-confidence explicit tool commands (e.g. "创建工单", "发邮件", "查询员工张伟")
-    tool_matched, tool_hint, tool_high_conf = _detect_tool_intent(q_lower, query)
+    tool_matched, tool_hint, tool_high_conf = _detect_tool_intent(
+        q_lower,
+        query,
+        disabled_rules=disabled_rules,
+    )
     if tool_matched and tool_high_conf:
         return _build_route_result(
             "tool",
@@ -2304,6 +2464,7 @@ async def _router_node_dispatch(state: AgentState) -> Dict[str, Any]:
         )
 
     # High-confidence explicit high-value purchase approval (> 5,000 RMB or explicit approval trigger)
+    # Protected: approval_intent & approval_threshold_veto cannot be disabled.
     approval_matched, approval_high_conf = _detect_approval_intent(q_lower, query, amount)
     if approval_matched and approval_high_conf:
         return _build_route_result(
@@ -2317,7 +2478,7 @@ async def _router_node_dispatch(state: AgentState) -> Dict[str, Any]:
         )
 
     # Explicit purchase request without price/budget -> route to create_purchase for polite slot clarification
-    if amount is None and _detect_purchase_without_amount(q_lower):
+    if "purchase_without_amount" not in disabled_rules and amount is None and _detect_purchase_without_amount(q_lower):
         return _build_route_result(
             "tool",
             metadata,
@@ -2329,7 +2490,7 @@ async def _router_node_dispatch(state: AgentState) -> Dict[str, Any]:
         )
 
     # Symptom-only personal hardware/network fault -> empathetic chat (no auto retrieve/inventory)
-    if _is_symptom_only_hardware_fault(q_lower):
+    if "symptom_only_fault" not in disabled_rules and _is_symptom_only_hardware_fault(q_lower):
         return _build_route_result(
             "chat",
             metadata,
@@ -2341,7 +2502,7 @@ async def _router_node_dispatch(state: AgentState) -> Dict[str, Any]:
         )
 
     # Elliptical borrow request following a recent device/fault turn -> create_ticket
-    if _is_elliptical_borrow_request(q_lower, history):
+    if "elliptical_borrow" not in disabled_rules and _is_elliptical_borrow_request(q_lower, history):
         return _build_route_result(
             "tool",
             metadata,
@@ -2355,7 +2516,11 @@ async def _router_node_dispatch(state: AgentState) -> Dict[str, Any]:
     llm_enabled = bool(getattr(settings, "ROUTER_LLM_ENABLED", True))
 
     # High-confidence unambiguous SOP / enterprise policy inquiry (0ms deterministic shortcut)
-    if _is_policy_inquiry(q_lower) and not _has_explicit_action_submission(q_lower):
+    if (
+        "explicit_policy_inquiry" not in disabled_rules
+        and _is_policy_inquiry(q_lower)
+        and not _has_explicit_action_submission(q_lower)
+    ):
         if any(kw in q_lower for kw in ENTERPRISE_KNOWLEDGE_KEYWORDS):
             return _build_route_result(
                 "retrieve",
@@ -2376,11 +2541,22 @@ async def _router_node_dispatch(state: AgentState) -> Dict[str, Any]:
     semantic_decision_payload: Optional[Dict[str, Any]] = None
     semantic_top3_zh: Optional[List[str]] = None
     llm_semantic_top3_hint: Optional[List[str]] = None
+    hard_case_events: List[Dict[str, Any]] = []
 
     if bool(getattr(settings, "SEMANTIC_ROUTER_ENABLED", False)):
         sem_decision = await aroute_semantic(query)
         shadow_mode = bool(getattr(settings, "SEMANTIC_ROUTER_SHADOW", True))
         if sem_decision is not None:
+            if sem_decision.status in ("ambiguous", "miss"):
+                hard_case_events.append(
+                    {
+                        "query": query,
+                        "signal_type": "semantic_ambiguous_or_miss",
+                        "predicted_label": sem_decision.label,
+                        "predicted_method": f"semantic_{sem_decision.scorer}",
+                        "confidence": sem_decision.calibrated_confidence,
+                    }
+                )
             if shadow_mode:
                 # Shadow mode records telemetry only and never alters routing or LLM input.
                 semantic_shadow_payload = sem_decision.to_shadow_dict()
@@ -2459,7 +2635,26 @@ async def _router_node_dispatch(state: AgentState) -> Dict[str, Any]:
         semantic_top3_labels=llm_semantic_top3_hint,
     )
     if llm_status == "ok" and llm_decision is not None:
-        return _build_route_result(
+        llm_canon = _canonical_route_label(
+            llm_decision["intent"],
+            llm_decision["tool_hint"],
+        )
+        if (
+            sem_decision is not None
+            and sem_decision.head_label
+            and llm_canon is not None
+            and llm_canon != sem_decision.head_label
+        ):
+            hard_case_events.append(
+                {
+                    "query": query,
+                    "signal_type": "llm_head_disagreement",
+                    "predicted_label": llm_canon,
+                    "predicted_method": "llm_contextual",
+                    "confidence": llm_decision["confidence"],
+                }
+            )
+        llm_res = _build_route_result(
             llm_decision["intent"],
             metadata,
             secondary_intent=llm_decision["secondary_intent"],
@@ -2475,6 +2670,9 @@ async def _router_node_dispatch(state: AgentState) -> Dict[str, Any]:
             semantic_shadow=semantic_shadow_payload,
             semantic_decision=semantic_decision_payload,
         )
+        if hard_case_events:
+            llm_res["metadata"]["_hard_case_events"] = hard_case_events
+        return llm_res
 
     if (
         llm_status in ("parse_error", "low_confidence")
@@ -2486,7 +2684,7 @@ async def _router_node_dispatch(state: AgentState) -> Dict[str, Any]:
         else:
             clarify_candidates = list(DEFAULT_CLARIFY_OPTIONS)
         clarify_conf = float(llm_decision["confidence"]) if llm_decision is not None else 0.0
-        return _build_route_result(
+        clarify_res = _build_route_result(
             "chat",
             metadata,
             routing_method="llm_clarify_route",
@@ -2502,6 +2700,9 @@ async def _router_node_dispatch(state: AgentState) -> Dict[str, Any]:
             clarify_route=True,
             clarify_candidates=clarify_candidates,
         )
+        if hard_case_events:
+            clarify_res["metadata"]["_hard_case_events"] = hard_case_events
+        return clarify_res
 
     # ------------------------------------------------------------------
     # Tier 3: Enhanced Multi-Turn Deterministic Contextual Fallback
@@ -2512,7 +2713,7 @@ async def _router_node_dispatch(state: AgentState) -> Dict[str, Any]:
         history=history,
         amount=amount,
     )
-    return _build_route_result(
+    fb_res = _build_route_result(
         fb_intent,
         metadata,
         secondary_intent=fb_secondary,
@@ -2528,3 +2729,6 @@ async def _router_node_dispatch(state: AgentState) -> Dict[str, Any]:
         semantic_shadow=semantic_shadow_payload,
         semantic_decision=semantic_decision_payload,
     )
+    if hard_case_events:
+        fb_res["metadata"]["_hard_case_events"] = hard_case_events
+    return fb_res

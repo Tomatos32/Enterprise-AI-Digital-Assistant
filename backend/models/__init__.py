@@ -17,6 +17,7 @@ from backend.models.telemetry import (
     TelemetryEvent,
     TraceRecord,
 )
+from backend.models.route_hard_case import RouteHardCase
 
 __all__ = [
     "User",
@@ -33,4 +34,5 @@ __all__ = [
     "TelemetryEvent",
     "TraceRecord",
     "KnowledgeTaskRecord",
+    "RouteHardCase",
 ]

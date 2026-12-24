@@ -78,6 +78,10 @@ class Settings(BaseSettings):
     SEMANTIC_ROUTER_SHADOW: bool = True
     ROUTER_CLARIFY_ENABLED: bool = False
     ROUTER_CLARIFY_CONFIDENCE_THRESHOLD: float = 0.5
+    ROUTER_HEAD_VERSION: str = ""
+    ROUTER_RULES_DISABLED: str = ""
+    ROUTER_SEMANTIC_SCORER: str = "knn"  # 'knn', 'head', 'blend'
+    ROUTER_HARD_CASE_CAPTURE_ENABLED: bool = True
     QUERY_REWRITER_LLM_ENABLED: bool = True
     QUERY_REWRITER_LLM_TIMEOUT: float = 5.0
     SLOT_EXTRACTOR_LLM_ENABLED: bool = True
