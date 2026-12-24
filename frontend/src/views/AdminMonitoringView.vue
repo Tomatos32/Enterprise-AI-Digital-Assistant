@@ -15,22 +15,27 @@
               <h1 class="text-base sm:text-lg font-semibold text-text-main tracking-tight">系统监控与 SLA 看板</h1>
               <span class="px-2 py-0.5 rounded-md text-[10px] font-medium bg-bg-surface text-text-secondary border border-border-subtle inline-flex items-center gap-1">
                 <ShieldCheck class="w-3 h-3" />
-                <span>管理员专属</span>
+                <span>管理员</span>
               </span>
               <StatusMark
                 :status="overallHealthMarkStatus"
                 :label="overallHealthLabel"
               />
             </div>
-            <p class="text-xs text-text-muted mt-0.5">
-              服务健康度、首字延迟分布、工具调用审计与工单 SLA 履约追踪
-            </p>
           </div>
         </div>
 
-        <div class="flex flex-wrap items-center gap-2">
-          <div class="flex items-center gap-2">
-            <span class="text-[11px] font-medium text-text-muted">自动轮询</span>
+        <div class="flex flex-wrap items-center gap-2.5">
+          <div class="flex items-center gap-1.5">
+            <span class="text-[11px] font-medium text-text-muted">窗口</span>
+            <RubberSegment
+              v-model="selectedWindow"
+              :options="windowOptions"
+            />
+          </div>
+
+          <div class="flex items-center gap-1.5">
+            <span class="text-[11px] font-medium text-text-muted">轮询</span>
             <RubberSegment
               v-model="pollingIntervalMs"
               :options="pollingOptions"
@@ -49,7 +54,7 @@
                 class="w-3.5 h-3.5 text-text-secondary"
                 :class="{ 'animate-spin': isSilentRefreshing }"
               />
-              <span>{{ isManualRefreshing ? '刷新中...' : '手动刷新' }}</span>
+              <span>{{ isManualRefreshing ? '刷新中' : '刷新' }}</span>
             </span>
           </FuseButton>
 
@@ -67,14 +72,21 @@
       <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-text-muted">
         <div class="flex items-center gap-2">
           <Clock class="w-3.5 h-3.5" />
-          <span>最近采样:</span>
+          <span>更新于</span>
           <span class="tabular-nums font-medium text-text-secondary">{{ formattedGeneratedAt }}</span>
-          <span v-if="isSilentRefreshing" class="text-text-main font-medium">正在同步...</span>
+          <span
+            class="px-1.5 py-0.5 rounded bg-bg-surface border border-border-subtle text-[10px] font-medium text-text-secondary inline-flex items-center gap-1"
+            :title="persistenceBadgeTitle"
+          >
+            <Database class="w-3 h-3" />
+            <span>{{ persistenceBadgeLabel }}</span>
+          </span>
+          <span v-if="isSilentRefreshing" class="text-text-main font-medium">同步中</span>
         </div>
         <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
-          <span>推理引擎: <strong class="text-text-secondary">{{ llmEngineMeta.model || '-' }}</strong></span>
-          <span>向量点位: <strong class="tabular-nums text-text-secondary">{{ formatInteger(qdrantMeta.points_count) }}</strong></span>
-          <span>入库任务: <strong class="tabular-nums text-text-secondary">{{ formatInteger(systemHealth.active_ingestion_tasks) }}</strong></span>
+          <span>模型 <strong class="text-text-secondary">{{ llmEngineMeta.model || '-' }}</strong></span>
+          <span>向量 <strong class="tabular-nums text-text-secondary">{{ formatInteger(qdrantMeta.points_count) }}</strong></span>
+          <span>入库 <strong class="tabular-nums text-text-secondary">{{ formatInteger(systemHealth.active_ingestion_tasks) }}</strong></span>
         </div>
       </div>
 
@@ -117,7 +129,7 @@
                 <span class="text-xs font-semibold text-text-main truncate">{{ comp.name }}</span>
               </div>
               <div class="text-[11px] text-text-secondary truncate" :title="comp.detail">{{ comp.detail }}</div>
-              <div class="text-[10px] text-text-muted">模式: {{ comp.mode }}</div>
+              <div class="text-[10px] text-text-muted">{{ comp.mode }}</div>
             </div>
             <span
               class="px-2 py-0.5 rounded-md text-[10px] font-medium border inline-flex items-center gap-1 shrink-0"
@@ -125,7 +137,7 @@
             >
               <span
                 class="w-1.5 h-1.5 rounded-full shrink-0"
-                :class="comp.status === 'UP' || comp.status === 'READY' ? 'bg-status-success' : 'bg-status-approval'"
+                :class="isHealthyStatus(comp.status) ? 'bg-status-success' : 'bg-status-approval'"
               ></span>
               <span>{{ healthText(comp.status) }}</span>
             </span>
@@ -136,39 +148,49 @@
         <section class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
           <!-- KPI 1: WebSocket & Chat Throughput -->
           <div class="rounded-xl bg-bg-card border border-border-card p-5 space-y-2.5">
-            <div class="flex items-center justify-between">
-              <span class="text-xs font-medium text-text-secondary">实时 WebSocket 连接</span>
-              <Radio class="w-4 h-4 text-text-muted" />
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-1.5 min-w-0">
+                <span class="text-xs font-medium text-text-secondary truncate">WebSocket 连接</span>
+                <span class="px-1.5 py-0.5 rounded text-[9px] font-medium bg-bg-surface border border-border-subtle text-text-muted shrink-0">实时</span>
+              </div>
+              <Radio class="w-4 h-4 text-text-muted shrink-0" />
             </div>
             <div class="flex items-baseline gap-2">
               <span class="kpi-value text-3xl font-semibold text-text-main tracking-tight">
                 {{ formatInteger(telemetry.active_websocket_connections) }}
               </span>
-              <span class="text-xs text-text-muted">在线通道</span>
+              <span class="text-xs text-text-muted tabular-nums">
+                队列 {{ formatInteger(telemetry.celery_queue_depth) }}
+              </span>
             </div>
-            <div class="text-[11px] text-text-muted flex flex-wrap gap-x-3 gap-y-0.5 tabular-nums">
-              <span>会话 {{ formatInteger(business.chat.active_sessions) }}</span>
-              <span>消息 {{ formatInteger(business.chat.total_messages) }}</span>
-              <span>思考 {{ business.chat.avg_thinking_seconds }}s</span>
+            <div class="text-[11px] text-text-muted flex flex-wrap gap-x-2.5 gap-y-0.5 tabular-nums">
+              <span>会话 {{ formatInteger(business.chat.active_sessions) }}/{{ formatInteger(business.chat.total_sessions) }}</span>
+              <span>消息 {{ formatInteger(business.chat.user_messages) }}+{{ formatInteger(business.chat.assistant_messages) }}</span>
+              <span>均耗 {{ business.chat.avg_thinking_seconds }}s</span>
             </div>
           </div>
 
           <!-- KPI 2: Cumulative Token Consumption (Input vs Output) -->
           <div class="rounded-xl bg-bg-card border border-border-card p-5 space-y-2.5">
-            <div class="flex items-center justify-between">
-              <span class="text-xs font-medium text-text-secondary">累计 Token 消耗</span>
-              <Coins class="w-4 h-4 text-text-muted" />
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-1.5 min-w-0">
+                <span class="text-xs font-medium text-text-secondary truncate">Token 消耗</span>
+                <span class="px-1.5 py-0.5 rounded text-[9px] font-medium bg-bg-surface border border-border-subtle text-text-muted shrink-0">累计</span>
+              </div>
+              <Coins class="w-4 h-4 text-text-muted shrink-0" />
             </div>
             <div class="flex items-baseline gap-2" :title="`总计 ${formatInteger(telemetry.tokens.total_tokens)} tokens`">
               <span class="kpi-value text-3xl font-semibold text-text-main tracking-tight">
                 {{ formatCompactNumber(telemetry.tokens.total_tokens) }}
               </span>
-              <span class="text-xs text-text-muted">Tokens</span>
+              <span class="text-xs text-text-muted tabular-nums">
+                缓存 {{ formatCompactNumber(telemetry.tokens.cached_tokens) }}
+              </span>
             </div>
             <div class="space-y-1.5">
               <div class="flex items-center justify-between text-[11px] text-text-muted tabular-nums">
-                <span>输入 {{ formatCompactNumber(telemetry.tokens.input_tokens) }}</span>
-                <span>输出 {{ formatCompactNumber(telemetry.tokens.output_tokens) }}</span>
+                <span>输入 {{ formatCompactNumber(telemetry.tokens.input_tokens) }} · 输出 {{ formatCompactNumber(telemetry.tokens.output_tokens) }}</span>
+                <span>前缀 {{ tokenPrefixHitRate }}%</span>
               </div>
               <!-- Thin proportional segmented bar with 2px surface gap -->
               <div class="h-2 w-full rounded-full overflow-hidden flex bg-bg-surface">
@@ -195,35 +217,45 @@
 
           <!-- KPI 3: Prompt Cache Hit Rate -->
           <div class="rounded-xl bg-bg-card border border-border-card p-5 space-y-2.5">
-            <div class="flex items-center justify-between">
-              <span class="text-xs font-medium text-text-secondary">提示词缓存命中率</span>
-              <Zap class="w-4 h-4 text-text-muted" />
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-1.5 min-w-0">
+                <span class="text-xs font-medium text-text-secondary truncate">缓存命中</span>
+                <span class="px-1.5 py-0.5 rounded text-[9px] font-medium bg-bg-surface border border-border-subtle text-text-muted shrink-0">累计</span>
+              </div>
+              <Zap class="w-4 h-4 text-text-muted shrink-0" />
             </div>
             <div class="flex items-baseline gap-2">
               <span class="kpi-value text-3xl font-semibold text-text-main tracking-tight">
                 {{ telemetry.prompt_cache.total_lookups > 0 ? `${telemetry.prompt_cache.hit_rate_percent}%` : '0%' }}
               </span>
-              <span class="text-xs text-text-muted">
-                {{ telemetry.prompt_cache.total_lookups > 0 ? '命中效率' : '待查询' }}
+              <span class="text-xs text-text-muted tabular-nums">
+                前缀 {{ promptPrefixCacheRate }}%
               </span>
             </div>
-            <div class="text-[11px] text-text-muted tabular-nums">
-              命中 {{ formatInteger(telemetry.prompt_cache.hits) }} · 未命中 {{ formatInteger(telemetry.prompt_cache.misses) }}
+            <div class="text-[11px] text-text-muted tabular-nums flex flex-wrap gap-x-2.5 gap-y-0.5">
+              <span>命中 {{ formatInteger(telemetry.prompt_cache.hits) }}</span>
+              <span>未命中 {{ formatInteger(telemetry.prompt_cache.misses) }}</span>
+              <span v-if="Number(telemetry.prompt_cache.cached_tokens || 0) > 0">
+                Token {{ formatCompactNumber(telemetry.prompt_cache.cached_tokens) }}
+              </span>
             </div>
           </div>
 
           <!-- KPI 4: Approval Closure -->
           <div class="rounded-xl bg-bg-card border border-border-card p-5 space-y-2.5">
-            <div class="flex items-center justify-between">
-              <span class="text-xs font-medium text-text-secondary">审批闭环率</span>
-              <ClipboardCheck class="w-4 h-4 text-text-muted" />
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-1.5 min-w-0">
+                <span class="text-xs font-medium text-text-secondary truncate">审批闭环</span>
+                <span class="px-1.5 py-0.5 rounded text-[9px] font-medium bg-bg-surface border border-border-subtle text-text-muted shrink-0">累计</span>
+              </div>
+              <ClipboardCheck class="w-4 h-4 text-text-muted shrink-0" />
             </div>
             <div class="flex items-baseline gap-2">
               <span class="kpi-value text-3xl font-semibold text-text-main tracking-tight">
                 {{ business.approvals.total_count > 0 ? `${business.approvals.closure_rate_percent}%` : '0%' }}
               </span>
               <span class="text-xs text-text-muted tabular-nums">
-                待办 {{ formatInteger(business.approvals.pending_count) }} 项
+                待办 {{ formatInteger(business.approvals.pending_count) }}
               </span>
             </div>
             <div class="text-[11px] text-text-muted tabular-nums">
@@ -238,9 +270,9 @@
           <div class="lg:col-span-6 rounded-xl bg-bg-card border border-border-card p-5 sm:p-6 space-y-4 flex flex-col">
             <div class="flex flex-wrap items-start justify-between gap-3">
               <div>
-                <h2 class="text-sm font-semibold text-text-main">首字响应延迟分布</h2>
+                <h2 class="text-sm font-semibold text-text-main">首字延迟分布</h2>
                 <p class="text-[11px] text-text-muted mt-0.5 tabular-nums">
-                  非累积五档分桶样本 {{ formatInteger(telemetry.ttft.total_observations) }} 次 · 均值 {{ telemetry.ttft.avg_ms }} ms
+                  样本 {{ formatInteger(telemetry.ttft.total_observations) }} · 均值 {{ telemetry.ttft.avg_ms }} ms
                 </p>
               </div>
               <div class="inline-flex p-0.5 rounded-lg bg-bg-surface border border-border-subtle">
@@ -389,14 +421,7 @@
                   v-else-if="telemetry.ttft.total_observations === 0"
                   class="mt-2 px-3 py-2 rounded-xl border border-dashed border-border-subtle text-[11px] text-text-muted text-center"
                 >
-                  当前暂无首字延迟样本；发起对话流后将自动记录五档耗时分布。
-                </div>
-                <div
-                  v-else
-                  class="mt-2 px-3 py-2 rounded-xl border border-border-subtle/60 text-[11px] text-text-muted flex items-center justify-between"
-                >
-                  <span>悬停或键盘聚焦柱条查看各档精确样本与占比</span>
-                  <span class="tabular-nums">总观测 {{ telemetry.ttft.total_observations }} 次</span>
+                  暂无样本
                 </div>
               </div>
             </div>
@@ -429,10 +454,10 @@
           <div class="lg:col-span-6 rounded-xl bg-bg-card border border-border-card p-5 sm:p-6 space-y-4 flex flex-col">
             <div class="flex flex-wrap items-start justify-between gap-3">
               <div>
-                <h2 class="text-sm font-semibold text-text-main">业务与检索工具调用分布</h2>
+                <h2 class="text-sm font-semibold text-text-main">工具调用分布</h2>
                 <p class="text-[11px] text-text-muted mt-0.5 tabular-nums">
-                  已注册工具 {{ telemetry.tools.registered_count }} 个 · 累计调用 {{ formatInteger(telemetry.tools.total_calls) }} 次 · 成功率
-                  {{ telemetry.tools.total_calls > 0 ? `${telemetry.tools.success_rate_percent}%` : '暂无调用' }}
+                  工具 {{ telemetry.tools.registered_count }} · 调用 {{ formatInteger(telemetry.tools.total_calls) }} · 成功率
+                  {{ telemetry.tools.total_calls > 0 ? `${telemetry.tools.success_rate_percent}%` : '—' }}
                 </p>
               </div>
               <div class="inline-flex p-0.5 rounded-lg bg-bg-surface border border-border-subtle">
@@ -461,11 +486,11 @@
             <div class="flex items-center space-x-5 text-[11px] text-text-secondary">
               <div class="inline-flex items-center space-x-1.5">
                 <span class="w-3 h-2.5 rounded-sm inline-block" style="background-color: var(--viz-series-1);"></span>
-                <span>成功调用</span>
+                <span>成功</span>
               </div>
               <div class="inline-flex items-center space-x-1.5">
                 <span class="w-3 h-2.5 rounded-sm inline-block" style="background-color: var(--viz-series-2);"></span>
-                <span>异常调用</span>
+                <span>异常</span>
               </div>
             </div>
 
@@ -475,7 +500,7 @@
                 v-if="toolChartRows.length === 0"
                 class="flex-1 min-h-[180px] rounded-2xl border border-dashed border-border-subtle flex items-center justify-center text-xs text-text-muted px-4 text-center"
               >
-                当前暂未注册或触发任何业务工具；智能体绑定工具后将在此展示调用分布。
+                暂无调用
               </div>
               <svg
                 v-else
@@ -615,13 +640,6 @@
                   <span class="text-text-muted">均耗 {{ activeToolRow.avg_latency_ms }} ms</span>
                 </div>
               </div>
-              <div
-                v-else
-                class="mt-2 px-3 py-2 rounded-xl border border-border-subtle/60 text-[11px] text-text-muted flex items-center justify-between"
-              >
-                <span>悬停或键盘聚焦工具行查看成功/异常次数与平均延迟</span>
-                <span class="tabular-nums">共 {{ toolChartRows.length }} 项工具</span>
-              </div>
             </div>
 
             <!-- Table Twin View for Tools -->
@@ -629,17 +647,17 @@
               <table class="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr class="bg-slate-100/90 dark:bg-slate-900/90 text-[11px] text-text-secondary border-b border-border-subtle">
-                    <th class="py-2.5 px-3 font-semibold">工具名称</th>
+                    <th class="py-2.5 px-3 font-semibold">工具</th>
                     <th class="py-2.5 px-3 font-semibold text-right">成功</th>
                     <th class="py-2.5 px-3 font-semibold text-right">异常</th>
                     <th class="py-2.5 px-3 font-semibold text-right">成功率</th>
-                    <th class="py-2.5 px-3 font-semibold text-right">平均耗时</th>
+                    <th class="py-2.5 px-3 font-semibold text-right">均耗</th>
                   </tr>
                 </thead>
                 <tbody class="divide-y divide-border-subtle/70">
                   <tr v-if="!telemetry.tools.by_tool || telemetry.tools.by_tool.length === 0">
                     <td colspan="5" class="py-8 text-center text-text-muted">
-                      当前暂未注册或触发任何业务工具。
+                      暂无调用
                     </td>
                   </tr>
                   <tr v-for="row in telemetry.tools.by_tool" :key="`tool-tbl-${row.tool_name}`">
@@ -670,25 +688,22 @@
                 <GitBranch class="w-4 h-4" />
               </div>
               <div>
-                <h2 class="text-sm font-semibold text-text-main">认知路由、改写与 HyDE 诊断</h2>
-                <p class="text-[11px] text-text-muted">
-                  意图路由分布、多轮语境改写降级统计、语义槽位提取完整率、假设文档增强与近期脱敏样本
-                </p>
+                <h2 class="text-sm font-semibold text-text-main">认知路由与增强</h2>
               </div>
             </div>
 
             <div class="flex flex-wrap items-center gap-2 text-xs">
               <span class="px-2.5 py-1 rounded-md bg-bg-surface border border-border-subtle text-text-secondary tabular-nums">
-                累计路由 <strong class="text-text-main">{{ formatInteger(cognitiveRouting.total_routed) }}</strong>
+                路由 <strong class="text-text-main">{{ formatInteger(cognitiveRouting.total_routed) }}</strong>
               </span>
               <span class="px-2.5 py-1 rounded-md bg-bg-surface border border-border-subtle text-text-secondary tabular-nums">
-                复合意图 <strong class="text-text-main">{{ formatInteger(cognitiveRouting.compound_count) }}</strong>
+                复合 <strong class="text-text-main">{{ formatInteger(cognitiveRouting.compound_count) }}</strong>
               </span>
               <span class="px-2.5 py-1 rounded-md bg-bg-surface border border-border-subtle text-text-secondary tabular-nums">
-                路由降级 <strong class="text-text-main">{{ formatInteger(cognitiveRouting.llm_fallback_count) }}</strong>
+                降级 <strong class="text-text-main">{{ formatInteger(cognitiveRouting.llm_fallback_count) }}</strong>
               </span>
               <span class="px-2.5 py-1 rounded-md bg-bg-surface border border-border-subtle text-text-secondary tabular-nums">
-                HyDE 增强 <strong class="text-text-main">{{ formatInteger(cognitiveHyde.total_generations) }}</strong>
+                HyDE <strong class="text-text-main">{{ formatInteger(cognitiveHyde.total_generations) }}</strong>
               </span>
             </div>
           </div>
@@ -697,23 +712,23 @@
           <div class="rounded-lg bg-bg-surface border border-border-subtle px-4 py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
             <div class="flex items-center gap-2 min-w-0">
               <BookOpen class="w-4 h-4 text-text-secondary shrink-0" />
-              <span class="text-xs font-semibold text-text-main">动态知识库目录摘要</span>
+              <span class="text-xs font-semibold text-text-main">知识库目录</span>
               <span class="px-2 py-0.5 rounded-md bg-bg-card border border-border-subtle text-[10px] font-mono tabular-nums text-text-secondary">
-                目录版本 v{{ formatInteger(cognitiveCatalog.version) }}
+                v{{ formatInteger(cognitiveCatalog.version) }}
               </span>
             </div>
             <div class="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-text-secondary tabular-nums">
               <span>
-                文档总数 <strong class="text-text-main">{{ formatInteger(cognitiveCatalog.doc_count) }}</strong>
+                文档 <strong class="text-text-main">{{ formatInteger(cognitiveCatalog.doc_count) }}</strong>
               </span>
               <span>
-                内置/上传数 <strong class="text-text-main">{{ formatInteger(cognitiveCatalog.builtin_count) }} / {{ formatInteger(cognitiveCatalog.uploaded_count) }}</strong>
+                内置/上传 <strong class="text-text-main">{{ formatInteger(cognitiveCatalog.builtin_count) }} / {{ formatInteger(cognitiveCatalog.uploaded_count) }}</strong>
               </span>
               <span>
-                估算 Token <strong class="text-text-main">{{ formatInteger(cognitiveCatalog.estimated_tokens) }}</strong>
+                Token <strong class="text-text-main">{{ formatInteger(cognitiveCatalog.estimated_tokens) }}</strong>
               </span>
               <span class="text-text-muted">
-                目录更新 {{ formatIsoTime(cognitiveCatalog.updated_at) }}
+                更新 {{ formatIsoTime(cognitiveCatalog.updated_at) }}
               </span>
             </div>
           </div>
@@ -723,9 +738,9 @@
             <!-- Rewriting Summary -->
             <div class="rounded-lg bg-bg-surface border border-border-subtle p-4 space-y-2">
               <div class="flex items-center justify-between text-[11px] text-text-secondary">
-                <span class="font-medium">多轮查询改写</span>
+                <span class="font-medium">查询改写</span>
                 <span class="tabular-nums text-text-muted">
-                  均值 {{ Number(cognitiveRewriting.avg_latency_ms || 0).toFixed(1) }} ms
+                  {{ Number(cognitiveRewriting.avg_latency_ms || 0).toFixed(1) }} ms
                 </span>
               </div>
               <div class="flex items-baseline justify-between gap-2">
@@ -733,18 +748,18 @@
                   {{ formatInteger(cognitiveRewriting.total_rewrites) }}
                 </span>
                 <span class="text-[11px] text-text-secondary tabular-nums">
-                  单次融合命中 {{ formatInteger(cognitiveRewriting.unified_pass_count) }} ({{ rewriteUnifiedPassRate }}%)
+                  融合 {{ formatInteger(cognitiveRewriting.unified_pass_count) }} ({{ rewriteUnifiedPassRate }}%)
                 </span>
               </div>
               <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-text-secondary tabular-nums">
-                <span>LLM 命中率 {{ rewriteLlmHitRate }}%</span>
+                <span>LLM {{ rewriteLlmHitRate }}%</span>
                 <span class="text-text-muted">/</span>
-                <span>规则回退率 {{ rewriteFallbackRate }}%</span>
+                <span>回退 {{ rewriteFallbackRate }}%</span>
               </div>
               <div class="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-text-muted tabular-nums pt-1 border-t border-border-subtle/60">
                 <span>LLM {{ formatInteger(cognitiveRewriting.llm_rewrite_count) }}</span>
                 <span>规则 {{ formatInteger(cognitiveRewriting.deterministic_count) }}</span>
-                <span>指代消解 {{ formatInteger(cognitiveRewriting.coreference_resolved_count) }}</span>
+                <span>指代 {{ formatInteger(cognitiveRewriting.coreference_resolved_count) }}</span>
                 <span>回退 {{ formatInteger(cognitiveRewriting.fallback_count) }}</span>
               </div>
             </div>
@@ -752,9 +767,9 @@
             <!-- Slot Extraction Summary -->
             <div class="rounded-lg bg-bg-surface border border-border-subtle p-4 space-y-2">
               <div class="flex items-center justify-between text-[11px] text-text-secondary">
-                <span class="font-medium">语义槽位提取</span>
+                <span class="font-medium">槽位提取</span>
                 <span class="tabular-nums text-text-muted">
-                  完整率 {{ cognitiveSlots.total_extractions > 0 ? `${slotCompletionRate}%` : '暂无数据' }}
+                  完整率 {{ cognitiveSlots.total_extractions > 0 ? `${slotCompletionRate}%` : '—' }}
                 </span>
               </div>
               <div class="flex items-baseline gap-2">
@@ -774,9 +789,9 @@
             <!-- Domain Coverage Summary -->
             <div class="rounded-lg bg-bg-surface border border-border-subtle p-4 space-y-2">
               <div class="flex items-center justify-between text-[11px] text-text-secondary">
-                <span class="font-medium">跨领域检索命中分布</span>
+                <span class="font-medium">领域分布</span>
                 <span class="tabular-nums text-text-muted">
-                  {{ (cognitiveRewriting.by_domain || []).length }} 个领域
+                  {{ (cognitiveRewriting.by_domain || []).length }} 领域
                 </span>
               </div>
               <div
@@ -792,16 +807,16 @@
                 </span>
               </div>
               <div v-else class="text-xs text-text-muted pt-1">
-                暂无跨领域改写记录
+                暂无记录
               </div>
             </div>
 
             <!-- HyDE Enhancement Summary -->
             <div class="rounded-lg bg-bg-surface border border-border-subtle p-4 space-y-2">
               <div class="flex items-center justify-between text-[11px] text-text-secondary">
-                <span class="font-medium">假设文档增强 (HyDE)</span>
+                <span class="font-medium">HyDE 增强</span>
                 <span class="tabular-nums text-text-muted">
-                  均值 {{ Number(cognitiveHyde.avg_latency_ms || 0).toFixed(1) }} ms
+                  {{ Number(cognitiveHyde.avg_latency_ms || 0).toFixed(1) }} ms
                 </span>
               </div>
               <div class="flex items-baseline justify-between gap-2">
@@ -809,20 +824,20 @@
                   {{ formatInteger(cognitiveHyde.total_generations) }}
                 </span>
                 <span class="text-[11px] text-text-secondary tabular-nums">
-                  单次融合命中 {{ formatInteger(cognitiveHyde.unified_pass_count) }} ({{ hydeUnifiedPassRate }}%)
+                  融合 {{ formatInteger(cognitiveHyde.unified_pass_count) }} ({{ hydeUnifiedPassRate }}%)
                 </span>
               </div>
               <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-text-secondary tabular-nums">
-                <span>LLM 命中率 {{ hydeLlmHitRate }}%</span>
+                <span>LLM {{ hydeLlmHitRate }}%</span>
                 <span class="text-text-muted">/</span>
-                <span>规则回退率 {{ hydeFallbackRate }}%</span>
+                <span>回退 {{ hydeFallbackRate }}%</span>
                 <span class="text-text-muted">·</span>
                 <span>缓存 {{ hydeCacheHitRate }}%</span>
               </div>
               <div class="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-text-muted tabular-nums pt-1 border-t border-border-subtle/60">
                 <span>LLM {{ formatInteger(cognitiveHyde.llm_count) }}</span>
                 <span>规则 {{ formatInteger(cognitiveHyde.deterministic_count) }}</span>
-                <span>缓存命中 {{ formatInteger(cognitiveHyde.cache_hit_count) }}</span>
+                <span>缓存 {{ formatInteger(cognitiveHyde.cache_hit_count) }}</span>
                 <span>回退 {{ formatInteger(cognitiveHyde.fallback_count) }}</span>
                 <span v-if="Number(cognitiveHyde.disabled_count || 0) > 0">
                   停用 {{ formatInteger(cognitiveHyde.disabled_count) }}
@@ -836,9 +851,9 @@
             <!-- By Intent -->
             <div class="rounded-lg bg-bg-surface border border-border-subtle p-4 space-y-3">
               <div class="flex items-center justify-between">
-                <h3 class="text-xs font-semibold text-text-main">路由意图分布</h3>
+                <h3 class="text-xs font-semibold text-text-main">路由意图</h3>
                 <span class="text-[11px] text-text-muted tabular-nums">
-                  共 {{ formatInteger(cognitiveRouting.total_routed) }} 次
+                  {{ formatInteger(cognitiveRouting.total_routed) }} 次
                 </span>
               </div>
               <div
@@ -865,16 +880,16 @@
                 </div>
               </div>
               <div v-else class="py-5 text-center text-xs text-text-muted">
-                暂无路由意图统计数据
+                暂无记录
               </div>
             </div>
 
             <!-- By Tier -->
             <div class="rounded-lg bg-bg-surface border border-border-subtle p-4 space-y-3">
               <div class="flex items-center justify-between">
-                <h3 class="text-xs font-semibold text-text-main">路由决策层级分布</h3>
+                <h3 class="text-xs font-semibold text-text-main">路由层级</h3>
                 <span class="text-[11px] text-text-muted tabular-nums">
-                  {{ (cognitiveRouting.by_tier || []).length }} 个层级
+                  {{ (cognitiveRouting.by_tier || []).length }} 层
                 </span>
               </div>
               <div
@@ -887,21 +902,30 @@
                   class="space-y-1"
                 >
                   <div class="flex items-center justify-between text-[11px]">
-                    <span class="font-medium text-text-main">{{ item.label || item.tier }}</span>
+                    <span class="font-medium text-text-main inline-flex items-center gap-1.5">
+                      <span>{{ routingTierLabel(item) }}</span>
+                      <span
+                        v-if="item.tier === 'tier_historical'"
+                        class="px-1 py-0 rounded text-[9px] bg-bg-card border border-border-subtle text-text-muted"
+                      >
+                        DB
+                      </span>
+                    </span>
                     <span class="tabular-nums text-text-secondary">
                       {{ formatInteger(item.count) }} ({{ Number(item.share_percent || 0).toFixed(1) }}%)
                     </span>
                   </div>
                   <div class="h-1.5 rounded-full bg-bg-hover overflow-hidden">
                     <div
-                      class="h-full rounded-full bg-text-secondary transition-[width] duration-300"
+                      class="h-full rounded-full transition-[width] duration-300"
+                      :class="item.tier === 'tier_historical' ? 'bg-text-muted' : 'bg-text-secondary'"
                       :style="{ width: `${Math.min(100, Math.max(0, Number(item.share_percent || 0)))}%` }"
                     ></div>
                   </div>
                 </div>
               </div>
               <div v-else class="py-5 text-center text-xs text-text-muted">
-                暂无路由层级统计数据
+                暂无记录
               </div>
             </div>
           </div>
@@ -909,9 +933,9 @@
           <!-- Recent Redacted Before/After Rewrite Samples -->
           <div class="space-y-2.5">
             <div class="flex items-center justify-between">
-              <h3 class="text-xs font-semibold text-text-main">近期脱敏查询改写样本</h3>
+              <h3 class="text-xs font-semibold text-text-main">近期改写</h3>
               <span class="text-[11px] text-text-muted tabular-nums">
-                最近 {{ (cognitiveRewriting.recent_samples || []).length }} 条
+                {{ (cognitiveRewriting.recent_samples || []).length }} 条
               </span>
             </div>
 
@@ -919,18 +943,18 @@
               <table class="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr class="bg-bg-surface text-[11px] text-text-secondary border-b border-border-subtle">
-                    <th class="py-2.5 px-3.5 font-semibold">样本编号</th>
-                    <th class="py-2.5 px-3 font-semibold">原始问句（脱敏）</th>
-                    <th class="py-2.5 px-3 font-semibold">改写后独立问句</th>
-                    <th class="py-2.5 px-3 font-semibold">改写方式</th>
+                    <th class="py-2.5 px-3.5 font-semibold">编号</th>
+                    <th class="py-2.5 px-3 font-semibold">原问句</th>
+                    <th class="py-2.5 px-3 font-semibold">改写问句</th>
+                    <th class="py-2.5 px-3 font-semibold">方式</th>
                     <th class="py-2.5 px-3 font-semibold text-right">耗时 (ms)</th>
-                    <th class="py-2.5 px-3 font-semibold text-right">记录时间</th>
+                    <th class="py-2.5 px-3 font-semibold text-right">时间</th>
                   </tr>
                 </thead>
                 <tbody class="divide-y divide-border-subtle">
                   <tr v-if="!cognitiveRewriting.recent_samples || cognitiveRewriting.recent_samples.length === 0">
                     <td colspan="6" class="py-8 text-center text-text-muted">
-                      暂无近期查询改写样本记录
+                      暂无记录
                     </td>
                   </tr>
                   <tr
@@ -987,7 +1011,7 @@
           <!-- HyDE Domain Coverage & Recent Redacted Samples -->
           <div class="space-y-2.5">
             <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <h3 class="text-xs font-semibold text-text-main">HyDE 领域触发与近期脱敏样本</h3>
+              <h3 class="text-xs font-semibold text-text-main">近期 HyDE</h3>
               <div class="flex flex-wrap items-center gap-1.5">
                 <span
                   v-for="dom in hydeActiveDomains"
@@ -997,7 +1021,7 @@
                   {{ dom.domain }} · {{ formatInteger(dom.count) }}
                 </span>
                 <span class="text-[11px] text-text-muted tabular-nums">
-                  最近 {{ (cognitiveHyde.recent_samples || []).length }} 条
+                  {{ (cognitiveHyde.recent_samples || []).length }} 条
                 </span>
               </div>
             </div>
@@ -1006,19 +1030,19 @@
               <table class="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr class="bg-bg-surface text-[11px] text-text-secondary border-b border-border-subtle">
-                    <th class="py-2.5 px-3.5 font-semibold">样本编号</th>
-                    <th class="py-2.5 px-3 font-semibold">原始问句（脱敏）</th>
-                    <th class="py-2.5 px-3 font-semibold">假设文档摘要（仅检索）</th>
+                    <th class="py-2.5 px-3.5 font-semibold">编号</th>
+                    <th class="py-2.5 px-3 font-semibold">原问句</th>
+                    <th class="py-2.5 px-3 font-semibold">假设摘要</th>
                     <th class="py-2.5 px-3 font-semibold">领域</th>
-                    <th class="py-2.5 px-3 font-semibold">生成方式</th>
+                    <th class="py-2.5 px-3 font-semibold">方式</th>
                     <th class="py-2.5 px-3 font-semibold text-right">耗时 (ms)</th>
-                    <th class="py-2.5 px-3 font-semibold text-right">记录时间</th>
+                    <th class="py-2.5 px-3 font-semibold text-right">时间</th>
                   </tr>
                 </thead>
                 <tbody class="divide-y divide-border-subtle">
                   <tr v-if="!cognitiveHyde.recent_samples || cognitiveHyde.recent_samples.length === 0">
                     <td colspan="7" class="py-6 text-center text-text-muted">
-                      暂无近期 HyDE 假设文档增强样本记录
+                      暂无记录
                     </td>
                   </tr>
                   <tr
@@ -1089,10 +1113,7 @@
                 <Workflow class="w-4 h-4" />
               </div>
               <div>
-                <h2 class="text-sm font-semibold text-text-main">全链路追踪与在线忠实度质检</h2>
-                <p class="text-[11px] text-text-muted">
-                  OTel / Langfuse 双栈链路追踪状态、节点重排与缓存摘要及流后异步忠实度低分告警
-                </p>
+                <h2 class="text-sm font-semibold text-text-main">链路追踪与质检</h2>
               </div>
             </div>
 
@@ -1108,7 +1129,7 @@
                 <strong class="text-text-main">{{ langfuseStatusLabel }}</strong>
               </span>
               <span class="px-2.5 py-1 rounded-md bg-bg-surface border border-border-subtle text-text-secondary tabular-nums">
-                抽样率 <strong class="text-text-main">{{ Math.round(Number(telemetryFaithfulness.sampling_rate || 0) * 100) }}%</strong>
+                抽样 <strong class="text-text-main">{{ Math.round(Number(telemetryFaithfulness.sampling_rate || 0) * 100) }}%</strong>
                 · 阈值 <strong class="text-text-main">&lt; {{ Number(telemetryFaithfulness.alert_threshold ?? 0.7).toFixed(2) }}</strong>
               </span>
             </div>
@@ -1118,37 +1139,37 @@
           <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
             <div class="rounded-lg bg-bg-surface border border-border-subtle p-4 space-y-1.5">
               <div class="flex items-center justify-between text-[11px] text-text-secondary">
-                <span class="font-medium">追踪链路总量</span>
-                <span class="tabular-nums text-text-muted">近 {{ (telemetryTracing.recent_traces || []).length }} 条缓存</span>
+                <span class="font-medium">链路总量</span>
+                <span class="tabular-nums text-text-muted">近 {{ (telemetryTracing.recent_traces || []).length }} 条</span>
               </div>
               <div class="text-xl font-semibold tabular-nums text-text-main">
                 {{ formatInteger(telemetryTracing.total_traces) }}
               </div>
-              <div class="text-[11px] text-text-muted truncate" :title="telemetryTracing.langfuse_host || ''">
-                {{ telemetryTracing.langfuse_host ? `目标端点 ${truncateLabel(telemetryTracing.langfuse_host, 30)}` : '本地脱敏环缓存就绪' }}
+              <div v-if="telemetryTracing.langfuse_host" class="text-[11px] text-text-muted truncate" :title="telemetryTracing.langfuse_host">
+                {{ truncateLabel(telemetryTracing.langfuse_host, 30) }}
               </div>
             </div>
 
             <div class="rounded-lg bg-bg-surface border border-border-subtle p-4 space-y-1.5">
               <div class="flex items-center justify-between text-[11px] text-text-secondary">
-                <span class="font-medium">在线忠实度抽样</span>
+                <span class="font-medium">忠实度抽样</span>
                 <span class="tabular-nums text-text-muted">
-                  {{ telemetryFaithfulness.sampling_enabled ? '流后异步开启' : '抽样已停用' }}
+                  {{ telemetryFaithfulness.sampling_enabled ? '异步' : '停用' }}
                 </span>
               </div>
               <div class="text-xl font-semibold tabular-nums text-text-main">
                 {{ formatInteger(telemetryFaithfulness.total_sampled) }}
               </div>
               <div class="text-[11px] text-text-muted tabular-nums">
-                零阻塞首字输出 · 采样率 {{ Math.round(Number(telemetryFaithfulness.sampling_rate || 0) * 100) }}%
+                采样率 {{ Math.round(Number(telemetryFaithfulness.sampling_rate || 0) * 100) }}%
               </div>
             </div>
 
             <div class="rounded-lg bg-bg-surface border border-border-subtle p-4 space-y-1.5">
               <div class="flex items-center justify-between text-[11px] text-text-secondary">
-                <span class="font-medium">平均忠实度得分</span>
+                <span class="font-medium">平均忠实度</span>
                 <span class="tabular-nums text-text-muted">
-                  目标 &ge; {{ Number(telemetryFaithfulness.alert_threshold ?? 0.7).toFixed(2) }}
+                  &ge; {{ Number(telemetryFaithfulness.alert_threshold ?? 0.7).toFixed(2) }}
                 </span>
               </div>
               <div class="text-xl font-semibold tabular-nums text-text-main">
@@ -1167,7 +1188,7 @@
 
             <div class="rounded-lg bg-bg-surface border border-border-subtle p-4 space-y-1.5">
               <div class="flex items-center justify-between text-[11px] text-text-secondary">
-                <span class="font-medium">低分告警次数</span>
+                <span class="font-medium">低分告警</span>
                 <ShieldAlert
                   class="w-3.5 h-3.5"
                   :class="Number(telemetryFaithfulness.low_score_alerts || 0) > 0 ? 'text-status-danger' : 'text-text-muted'"
@@ -1180,7 +1201,7 @@
                 {{ formatInteger(telemetryFaithfulness.low_score_alerts) }}
               </div>
               <div class="text-[11px] text-text-muted tabular-nums">
-                低分告警占比 {{ Number(telemetryFaithfulness.alert_rate_percent || 0).toFixed(1) }}%
+                占比 {{ Number(telemetryFaithfulness.alert_rate_percent || 0).toFixed(1) }}%
               </div>
             </div>
           </div>
@@ -1190,9 +1211,9 @@
             <!-- Recent Desensitized Traces -->
             <div class="space-y-2.5">
               <div class="flex items-center justify-between">
-                <h3 class="text-xs font-semibold text-text-main">近期脱敏链路追踪摘要</h3>
+                <h3 class="text-xs font-semibold text-text-main">近期链路</h3>
                 <span class="text-[11px] text-text-muted tabular-nums">
-                  共 {{ (telemetryTracing.recent_traces || []).length }} 条
+                  {{ (telemetryTracing.recent_traces || []).length }} 条
                 </span>
               </div>
 
@@ -1210,7 +1231,7 @@
                   <tbody class="divide-y divide-border-subtle">
                     <tr v-if="!telemetryTracing.recent_traces || telemetryTracing.recent_traces.length === 0">
                       <td colspan="5" class="py-8 text-center text-text-muted">
-                        暂无近期链路追踪记录
+                        暂无记录
                       </td>
                     </tr>
                     <tr
@@ -1269,21 +1290,21 @@
             <!-- Online Faithfulness Sampling & Low-Score Alert Feed -->
             <div class="space-y-2.5">
               <div class="flex items-center justify-between gap-2">
-                <h3 class="text-xs font-semibold text-text-main">在线忠实度抽样与低分告警清单</h3>
+                <h3 class="text-xs font-semibold text-text-main">忠实度抽样</h3>
                 <div class="flex items-center gap-1 text-[11px]">
                   <button
                     v-for="tab in faithfulnessFilters"
                     :key="tab.value"
                     type="button"
                     @click="faithfulnessFilter = tab.value"
-                    class="btn-pressable px-2 py-0.5 rounded-md border font-medium cursor-pointer"
+                    class="btn-pressable px-2 py-0.5 rounded-md border font-medium cursor-pointer tabular-nums"
                     :class="
                       faithfulnessFilter === tab.value
                         ? 'bg-action-primary text-action-primary-fg border-action-primary'
                         : 'bg-bg-surface text-text-secondary border-border-subtle hover:text-text-main hover:border-border-card'
                     "
                   >
-                    {{ tab.label }}
+                    {{ tab.value === 'ALERT' && faithfulnessAlertCount > 0 ? `${tab.label} ${faithfulnessAlertCount}` : tab.label }}
                   </button>
                 </div>
               </div>
@@ -1292,16 +1313,16 @@
                 <table class="w-full text-left border-collapse text-xs">
                   <thead>
                     <tr class="bg-bg-surface text-[11px] text-text-secondary border-b border-border-subtle">
-                      <th class="py-2.5 px-3 font-semibold">脱敏提问摘要</th>
+                      <th class="py-2.5 px-3 font-semibold">提问摘要</th>
                       <th class="py-2.5 px-3 font-semibold text-right">得分</th>
-                      <th class="py-2.5 px-3 font-semibold">质检结论</th>
-                      <th class="py-2.5 px-3 font-semibold text-right">判定 / 时间</th>
+                      <th class="py-2.5 px-3 font-semibold">结论</th>
+                      <th class="py-2.5 px-3 font-semibold text-right">来源 / 时间</th>
                     </tr>
                   </thead>
                   <tbody class="divide-y divide-border-subtle">
                     <tr v-if="filteredFaithfulnessSamples.length === 0">
                       <td colspan="4" class="py-8 text-center text-text-muted">
-                        {{ faithfulnessFilter === 'ALERT' ? '暂无低分告警样本' : '暂无在线忠实度抽样记录' }}
+                        暂无记录
                       </td>
                     </tr>
                     <tr
@@ -1356,8 +1377,7 @@
                 <Wrench class="w-4 h-4" />
               </div>
               <div>
-                <h2 class="text-sm font-semibold text-text-main">工具调用安全审计流水</h2>
-                <p class="text-[11px] text-text-muted">全链路参数脱敏记录与耗时追踪</p>
+                <h2 class="text-sm font-semibold text-text-main">工具审计</h2>
               </div>
             </div>
 
@@ -1383,18 +1403,18 @@
             <table class="w-full text-left border-collapse text-xs">
               <thead>
                 <tr class="bg-bg-surface text-[11px] text-text-secondary border-b border-border-subtle">
-                  <th class="py-2.5 px-3.5 font-semibold">审计流水号</th>
-                  <th class="py-2.5 px-3 font-semibold">工具名称</th>
-                  <th class="py-2.5 px-3 font-semibold">执行状态</th>
+                  <th class="py-2.5 px-3.5 font-semibold">流水号</th>
+                  <th class="py-2.5 px-3 font-semibold">工具</th>
+                  <th class="py-2.5 px-3 font-semibold">状态</th>
                   <th class="py-2.5 px-3 font-semibold text-right">耗时 (ms)</th>
-                  <th class="py-2.5 px-3 font-semibold">脱敏执行摘要</th>
-                  <th class="py-2.5 px-3 font-semibold text-right">调用时间</th>
+                  <th class="py-2.5 px-3 font-semibold">摘要</th>
+                  <th class="py-2.5 px-3 font-semibold text-right">时间</th>
                 </tr>
               </thead>
               <tbody class="divide-y divide-border-subtle">
                 <tr v-if="filteredToolAudits.length === 0">
                   <td colspan="6" class="py-8 text-center text-text-muted">
-                    暂无匹配的近期工具调用审计记录
+                    暂无记录
                   </td>
                 </tr>
                 <tr
@@ -1417,12 +1437,12 @@
                         class="w-1.5 h-1.5 rounded-full shrink-0"
                         :class="audit.status === 'success' ? 'bg-status-success' : 'bg-status-danger'"
                       ></span>
-                      <span>{{ audit.status === 'success' ? '调用成功' : '调用异常' }}</span>
+                      <span>{{ audit.status === 'success' ? '成功' : '异常' }}</span>
                     </span>
                   </td>
                   <td class="py-2.5 px-3 text-right tabular-nums text-text-main whitespace-nowrap">{{ audit.duration_ms }}</td>
                   <td class="py-2.5 px-3 text-text-secondary max-w-[340px] truncate" :title="audit.summary">
-                    {{ audit.summary || '已完成执行' }}
+                    {{ audit.summary || '—' }}
                   </td>
                   <td class="py-2.5 px-3 text-right tabular-nums text-text-muted whitespace-nowrap">
                     {{ formatIsoTime(audit.timestamp) }}
@@ -1441,10 +1461,7 @@
                 <ShieldCheck class="w-4 h-4" />
               </div>
               <div>
-                <h2 class="text-sm font-semibold text-text-main">企业工单与 P0~P4 SLA 履约追踪</h2>
-                <p class="text-[11px] text-text-muted">
-                  核验服务响应与解决时效，实时标识履约与超期风险
-                </p>
+                <h2 class="text-sm font-semibold text-text-main">工单 SLA</h2>
               </div>
             </div>
 
@@ -1459,6 +1476,12 @@
                 已闭环 <strong class="text-text-main">{{ business.sla.closed_tickets }}</strong>
               </span>
               <span
+                v-if="Number(business.sla.cancelled_tickets || 0) > 0"
+                class="px-2.5 py-1 rounded-md bg-bg-surface border border-border-subtle text-text-muted tabular-nums"
+              >
+                已取消 <strong class="text-text-secondary">{{ business.sla.cancelled_tickets }}</strong>
+              </span>
+              <span
                 class="px-2.5 py-1 rounded-md border inline-flex items-center gap-1.5 font-medium tabular-nums bg-bg-surface"
                 :class="
                   business.sla.breached_tickets > 0
@@ -1470,7 +1493,7 @@
                   class="w-1.5 h-1.5 rounded-full shrink-0"
                   :class="business.sla.breached_tickets > 0 ? 'bg-status-danger' : 'bg-status-success'"
                 ></span>
-                <span>整体 SLA 履约率 {{ business.sla.overall_compliance_percent }}%</span>
+                <span>履约率 {{ business.sla.overall_compliance_percent }}%</span>
               </span>
             </div>
           </div>
@@ -1480,13 +1503,13 @@
             <table class="w-full text-left border-collapse text-xs">
               <thead>
                 <tr class="bg-bg-surface text-[11px] text-text-secondary border-b border-border-subtle">
-                  <th class="py-2.5 px-3.5 font-semibold">故障级别</th>
-                  <th class="py-2.5 px-3 font-semibold">响应 SLA</th>
-                  <th class="py-2.5 px-3 font-semibold">解决 SLA</th>
-                  <th class="py-2.5 px-3 font-semibold text-right">工单总量</th>
+                  <th class="py-2.5 px-3.5 font-semibold">级别</th>
+                  <th class="py-2.5 px-3 font-semibold">响应</th>
+                  <th class="py-2.5 px-3 font-semibold">解决</th>
+                  <th class="py-2.5 px-3 font-semibold text-right">总量</th>
                   <th class="py-2.5 px-3 font-semibold text-right">待办 / 闭环 / 超期</th>
-                  <th class="py-2.5 px-3 font-semibold">SLA 履约率</th>
-                  <th class="py-2.5 px-3 font-semibold">默认处置策略</th>
+                  <th class="py-2.5 px-3 font-semibold">履约率</th>
+                  <th class="py-2.5 px-3 font-semibold">处置策略</th>
                 </tr>
               </thead>
               <tbody class="divide-y divide-border-subtle">
@@ -1543,27 +1566,27 @@
           <!-- Recent Tickets Ledger -->
           <div class="space-y-2.5">
             <div class="flex items-center justify-between">
-              <h3 class="text-xs font-semibold text-text-main">近期企业服务工单台账</h3>
-              <span class="text-[11px] text-text-muted tabular-nums">最近 {{ business.sla.recent_tickets.length }} 条</span>
+              <h3 class="text-xs font-semibold text-text-main">近期工单</h3>
+              <span class="text-[11px] text-text-muted tabular-nums">{{ business.sla.recent_tickets.length }} 条</span>
             </div>
 
             <div class="overflow-x-auto rounded-lg border border-border-subtle">
               <table class="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr class="bg-bg-surface text-[11px] text-text-secondary border-b border-border-subtle">
-                    <th class="py-2.5 px-3.5 font-semibold">工单编号</th>
+                    <th class="py-2.5 px-3.5 font-semibold">编号</th>
                     <th class="py-2.5 px-3 font-semibold">级别</th>
-                    <th class="py-2.5 px-3 font-semibold">工单标题</th>
+                    <th class="py-2.5 px-3 font-semibold">标题</th>
                     <th class="py-2.5 px-3 font-semibold">受理部门</th>
                     <th class="py-2.5 px-3 font-semibold">SLA 状态</th>
-                    <th class="py-2.5 px-3 font-semibold">承诺时效</th>
+                    <th class="py-2.5 px-3 font-semibold">时效</th>
                     <th class="py-2.5 px-3 font-semibold text-right">创建时间</th>
                   </tr>
                 </thead>
                 <tbody class="divide-y divide-border-subtle">
                   <tr v-if="business.sla.recent_tickets.length === 0">
                     <td colspan="7" class="py-8 text-center text-text-muted">
-                      暂无服务工单记录
+                      暂无记录
                     </td>
                   </tr>
                   <tr
@@ -1583,7 +1606,7 @@
                     <td class="py-2.5 px-3 font-medium text-text-main max-w-[260px] truncate" :title="ticket.title">
                       {{ ticket.title }}
                     </td>
-                    <td class="py-2.5 px-3 text-text-secondary whitespace-nowrap">{{ ticket.department }}</td>
+                    <td class="py-2.5 px-3 text-text-secondary whitespace-nowrap">{{ ticket.department_name || ticket.department }}</td>
                     <td class="py-2.5 px-3 whitespace-nowrap">
                       <span
                         class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[10px] font-medium border"
@@ -1591,6 +1614,10 @@
                       >
                         <CheckCircle2 v-if="ticket.sla_state === '已闭环'" class="w-3 h-3" />
                         <Clock v-else-if="ticket.sla_state === '履约中'" class="w-3 h-3" />
+                        <span
+                          v-else-if="ticket.sla_state === '已取消'"
+                          class="w-1.5 h-1.5 rounded-full bg-text-muted shrink-0"
+                        ></span>
                         <span v-else class="w-1.5 h-1.5 rounded-full bg-status-danger shrink-0"></span>
                         <span>{{ ticket.sla_state }}</span>
                       </span>
@@ -1654,6 +1681,13 @@ const preferencesStore = usePreferencesStore();
 const TTFT_ORDINAL_LIGHT = ['#86b6ef', '#5598e7', '#2a78d6', '#1c5cab', '#0d366b'];
 const TTFT_ORDINAL_DARK = ['#184f95', '#256abf', '#3987e5', '#6da7ec', '#9ec5f4'];
 
+const windowOptions = [
+  { value: '24h', label: '24h' },
+  { value: '7d', label: '7d' },
+  { value: '30d', label: '30d' },
+  { value: 'all', label: '全部' },
+];
+
 const pollingOptions = [
   { value: 0, label: '关闭' },
   { value: 15000, label: '15s' },
@@ -1661,16 +1695,17 @@ const pollingOptions = [
 ];
 
 const auditStatusFilters = [
-  { value: 'ALL', label: '全部流水' },
-  { value: 'success', label: '仅成功' },
-  { value: 'error', label: '仅异常' },
+  { value: 'ALL', label: '全部' },
+  { value: 'success', label: '成功' },
+  { value: 'error', label: '异常' },
 ];
 
 const faithfulnessFilters = [
-  { value: 'ALL', label: '全部抽样' },
-  { value: 'ALERT', label: '仅告警' },
+  { value: 'ALL', label: '全部' },
+  { value: 'ALERT', label: '告警' },
 ];
 
+const selectedWindow = ref('all');
 const pollingIntervalMs = ref(0);
 const isManualRefreshing = ref(false);
 const isSilentRefreshing = ref(false);
@@ -1710,12 +1745,23 @@ const overview = reactive({
     active_ingestion_tasks: 0,
   },
   telemetry: {
+    persistence: {
+      backend: 'memory',
+      window: 'all',
+      window_start: null,
+      event_count: 0,
+      trace_count: 0,
+      backfilled_event_count: 0,
+      last_event_at: null,
+    },
     active_websocket_connections: 0,
     celery_queue_depth: 0,
     tokens: {
       input_tokens: 0,
       output_tokens: 0,
+      cached_tokens: 0,
       total_tokens: 0,
+      prefix_cache_hit_rate_percent: 0,
       by_model: [],
     },
     prompt_cache: {
@@ -1723,6 +1769,8 @@ const overview = reactive({
       misses: 0,
       total_lookups: 0,
       hit_rate_percent: 0,
+      cached_tokens: 0,
+      prefix_cache_rate_percent: 0,
     },
     ttft: {
       total_observations: 0,
@@ -1817,6 +1865,7 @@ const overview = reactive({
       alert_rate_percent: 0,
       avg_score: null,
       recent_samples: [],
+      recent_alerts: [],
     },
   },
   business: {
@@ -1840,6 +1889,7 @@ const overview = reactive({
       total_tickets: 0,
       open_tickets: 0,
       closed_tickets: 0,
+      cancelled_tickets: 0,
       breached_tickets: 0,
       overall_compliance_percent: 100,
       tiers: [],
@@ -1851,6 +1901,50 @@ const overview = reactive({
 const systemHealth = computed(() => overview.system_health);
 const telemetry = computed(() => overview.telemetry);
 const business = computed(() => overview.business);
+const telemetryPersistence = computed(() => telemetry.value.persistence || {
+  backend: 'memory',
+  window: selectedWindow.value,
+  window_start: null,
+  event_count: 0,
+  trace_count: 0,
+  backfilled_event_count: 0,
+  last_event_at: null,
+});
+const persistenceBadgeLabel = computed(() => {
+  const backend = String(telemetryPersistence.value.backend || 'memory').toLowerCase();
+  if (backend === 'mysql') return 'MySQL';
+  if (backend === 'sqlite') return 'SQLite';
+  return '内存';
+});
+const persistenceBadgeTitle = computed(() => {
+  const p = telemetryPersistence.value;
+  const parts = [
+    `数据源: ${persistenceBadgeLabel.value}`,
+    `事件 ${formatInteger(p.event_count)}`,
+    `链路 ${formatInteger(p.trace_count)}`,
+  ];
+  const backfilled = Number(p.backfilled_event_count || 0);
+  if (backfilled > 0) {
+    parts.push(`含历史回溯 ${formatInteger(backfilled)} 条`);
+  }
+  return parts.join(' · ');
+});
+const tokenPrefixHitRate = computed(() => {
+  const explicit = telemetry.value.tokens?.prefix_cache_hit_rate_percent;
+  if (explicit !== undefined && explicit !== null) {
+    return Number(explicit).toFixed(1);
+  }
+  const inp = Number(telemetry.value.tokens?.input_tokens || 0);
+  const cached = Number(telemetry.value.tokens?.cached_tokens || 0);
+  return inp > 0 ? ((cached / inp) * 100).toFixed(1) : '0.0';
+});
+const promptPrefixCacheRate = computed(() => {
+  const explicit = telemetry.value.prompt_cache?.prefix_cache_rate_percent;
+  if (explicit !== undefined && explicit !== null) {
+    return Number(explicit).toFixed(1);
+  }
+  return tokenPrefixHitRate.value;
+});
 const cognitiveRouting = computed(() => telemetry.value.cognitive?.routing || {
   total_routed: 0,
   compound_count: 0,
@@ -1922,6 +2016,7 @@ const telemetryFaithfulness = computed(() => telemetry.value.faithfulness || {
   alert_rate_percent: 0,
   avg_score: null,
   recent_samples: [],
+  recent_alerts: [],
 });
 const otelStatusLabel = computed(() => {
   if (!telemetryTracing.value.otel_enabled) return '未启用';
@@ -1941,13 +2036,36 @@ const avgFaithfulnessPercent = computed(() => {
   if (avg === null || avg === undefined || Number.isNaN(Number(avg))) return 0;
   return Math.min(100, Math.max(0, Number(avg) * 100));
 });
-const filteredFaithfulnessSamples = computed(() => {
+const mergedFaithfulnessAlerts = computed(() => {
   const samples = telemetryFaithfulness.value.recent_samples || [];
-  if (faithfulnessFilter.value === 'ALERT') {
-    return samples.filter((s) => Boolean(s?.alert_triggered));
+  const alerts = telemetryFaithfulness.value.recent_alerts || [];
+  const seen = new Set();
+  const combined = [];
+  for (const item of [...alerts, ...samples.filter((s) => Boolean(s?.alert_triggered))]) {
+    const key = item?.sample_id || `${item?.trace_id || ''}-${item?.timestamp || ''}-${item?.question || ''}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    combined.push(item);
   }
-  return samples;
+  return combined;
 });
+const faithfulnessAlertCount = computed(() => {
+  return Math.max(
+    Number(telemetryFaithfulness.value.low_score_alerts || 0),
+    mergedFaithfulnessAlerts.value.length,
+  );
+});
+const filteredFaithfulnessSamples = computed(() => {
+  if (faithfulnessFilter.value === 'ALERT') {
+    return mergedFaithfulnessAlerts.value;
+  }
+  return telemetryFaithfulness.value.recent_samples || [];
+});
+const routingTierLabel = (item) => {
+  if (item?.label) return item.label;
+  if (item?.tier === 'tier_historical') return '历史回溯';
+  return item?.tier || '未知';
+};
 const faithfulnessProvenanceLabel = (provenance) => {
   if (provenance === 'llm') return 'LLM 裁判';
   if (provenance === 'local_fallback') return '词法兜底';
@@ -2028,11 +2146,11 @@ const overallHealthMarkStatus = computed(() => {
 });
 
 const overallHealthLabel = computed(() => {
-  return systemHealth.value.overall_status === 'HEALTHY' ? '全组件运行健康' : '部分组件降级容灾';
+  return systemHealth.value.overall_status === 'HEALTHY' ? '正常' : '降级';
 });
 
 const formattedGeneratedAt = computed(() => {
-  if (!overview.generated_at) return '等待采集';
+  if (!overview.generated_at) return '—';
   return formatIsoTime(overview.generated_at);
 });
 
@@ -2264,23 +2382,28 @@ const resolveComponentIcon = (key) => {
   return Cpu;
 };
 
+const isHealthyStatus = (status) => {
+  return status === 'UP' || status === 'READY' || status === 'HEALTHY';
+};
+
 const healthBadgeClass = (status) => {
-  if (status === 'UP' || status === 'READY') {
-    return 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30';
+  if (isHealthyStatus(status)) {
+    return 'bg-emerald-500/10 text-emerald-800 dark:text-emerald-300 border-emerald-500/30';
   }
-  return 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30';
+  return 'bg-amber-500/10 text-amber-800 dark:text-amber-300 border-amber-500/30';
 };
 
 const healthText = (status) => {
   if (status === 'UP') return '在线';
-  if (status === 'READY') return '就绪';
-  return '降级容灾';
+  if (status === 'READY' || status === 'HEALTHY') return '就绪';
+  if (status === 'FALLBACK') return '离线兜底';
+  return '降级';
 };
 
 const priorityBadgeClass = (priority) => {
-  if (priority === 'P0') return 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30';
-  if (priority === 'P1') return 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30';
-  if (priority === 'P2') return 'bg-blue-500/15 text-blue-700 dark:text-blue-300 border-blue-500/30';
+  if (priority === 'P0') return 'bg-rose-500/15 text-rose-800 dark:text-rose-300 border-rose-500/30';
+  if (priority === 'P1') return 'bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/30';
+  if (priority === 'P2') return 'bg-blue-500/15 text-blue-800 dark:text-blue-300 border-blue-500/30';
   return 'bg-slate-200/70 dark:bg-slate-800 text-text-secondary border-border-subtle';
 };
 
@@ -2297,9 +2420,10 @@ const slaMeterTrackColor = (rate) => {
 };
 
 const ticketSlaBadgeClass = (slaState) => {
-  if (slaState === '已闭环') return 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30';
-  if (slaState === '履约中') return 'bg-blue-500/10 text-blue-700 dark:text-blue-300 border-blue-500/30';
-  return 'bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/30';
+  if (slaState === '已闭环') return 'bg-emerald-500/10 text-emerald-800 dark:text-emerald-300 border-emerald-500/30';
+  if (slaState === '履约中') return 'bg-blue-500/10 text-blue-800 dark:text-blue-300 border-blue-500/30';
+  if (slaState === '已取消') return 'bg-bg-surface text-text-muted border-border-subtle';
+  return 'bg-rose-500/10 text-rose-800 dark:text-rose-300 border-rose-500/30';
 };
 
 const handleAuthFailure = (status, message) => {
@@ -2309,7 +2433,7 @@ const handleAuthFailure = (status, message) => {
     return true;
   }
   if (status === 403) {
-    authStore.setPermissionNotice(message || '权限不足：系统监控与 SLA 看板仅限系统管理员访问。');
+    authStore.setPermissionNotice(message || '仅限系统管理员访问');
     router.replace('/');
     return true;
   }
@@ -2334,7 +2458,8 @@ const loadOverview = async (silent = false) => {
   activeAbortController = controller;
 
   try {
-    const resp = await fetch('/api/v1/admin/monitoring/overview', {
+    const query = new URLSearchParams({ window: selectedWindow.value });
+    const resp = await fetch(`/api/v1/admin/monitoring/overview?${query.toString()}`, {
       headers: authStore.getAuthHeaders(),
       signal: controller.signal,
     });
@@ -2342,7 +2467,7 @@ const loadOverview = async (silent = false) => {
     if (isUnmounted || controller.signal.aborted) return;
     if (!resp.ok) {
       if (handleAuthFailure(resp.status, json.message)) return;
-      throw new Error(json.message || '加载系统监控数据失败');
+      throw new Error(json.message || '加载失败');
     }
     if (json.data) {
       overview.generated_at = json.data.generated_at || '';
@@ -2351,12 +2476,49 @@ const loadOverview = async (silent = false) => {
       }
       if (json.data.telemetry) {
         const {
+          persistence: incomingPersistence,
+          tokens: incomingTokens,
+          prompt_cache: incomingPromptCache,
           cognitive: incomingCognitive,
           tracing: incomingTracing,
           faithfulness: incomingFaithfulness,
           ...restTelemetry
         } = json.data.telemetry;
         Object.assign(overview.telemetry, restTelemetry);
+        if (incomingPersistence && typeof incomingPersistence === 'object') {
+          Object.assign(overview.telemetry.persistence, {
+            backend: 'memory',
+            window: selectedWindow.value,
+            window_start: null,
+            event_count: 0,
+            trace_count: 0,
+            backfilled_event_count: 0,
+            last_event_at: null,
+            ...incomingPersistence,
+          });
+        }
+        if (incomingTokens && typeof incomingTokens === 'object') {
+          Object.assign(overview.telemetry.tokens, {
+            input_tokens: 0,
+            output_tokens: 0,
+            cached_tokens: 0,
+            total_tokens: 0,
+            prefix_cache_hit_rate_percent: 0,
+            by_model: [],
+            ...incomingTokens,
+          });
+        }
+        if (incomingPromptCache && typeof incomingPromptCache === 'object') {
+          Object.assign(overview.telemetry.prompt_cache, {
+            hits: 0,
+            misses: 0,
+            total_lookups: 0,
+            hit_rate_percent: 0,
+            cached_tokens: 0,
+            prefix_cache_rate_percent: 0,
+            ...incomingPromptCache,
+          });
+        }
         if (incomingTracing && typeof incomingTracing === 'object') {
           Object.assign(overview.telemetry.tracing, {
             otel_enabled: false,
@@ -2379,6 +2541,7 @@ const loadOverview = async (silent = false) => {
             alert_rate_percent: 0,
             avg_score: null,
             recent_samples: [],
+            recent_alerts: [],
             ...incomingFaithfulness,
           });
         }
@@ -2422,14 +2585,28 @@ const loadOverview = async (silent = false) => {
         }
       }
       if (json.data.business) {
-        Object.assign(overview.business, json.data.business);
+        const { sla: incomingSla, ...restBusiness } = json.data.business;
+        Object.assign(overview.business, restBusiness);
+        if (incomingSla && typeof incomingSla === 'object') {
+          Object.assign(overview.business.sla, {
+            total_tickets: 0,
+            open_tickets: 0,
+            closed_tickets: 0,
+            cancelled_tickets: 0,
+            breached_tickets: 0,
+            overall_compliance_percent: 100,
+            tiers: [],
+            recent_tickets: [],
+            ...incomingSla,
+          });
+        }
       }
       hasLoadedOnce.value = true;
     }
   } catch (err) {
     if (err?.name === 'AbortError' || isUnmounted) return;
     if (!silent) {
-      errorMessage.value = err.message || '网络请求失败，请检查后端服务状态';
+      errorMessage.value = err.message || '网络异常，请检查后端服务';
     }
   } finally {
     if (activeAbortController === controller) {
@@ -2457,6 +2634,10 @@ const restartPolling = (intervalMs) => {
     }, intervalMs);
   }
 };
+
+watch(selectedWindow, () => {
+  loadOverview(false);
+});
 
 watch(pollingIntervalMs, (nextVal) => {
   restartPolling(Number(nextVal || 0));

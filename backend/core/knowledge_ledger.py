@@ -5,11 +5,12 @@ import json
 import logging
 from pathlib import Path
 import threading
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
-LEDGER_PATH = Path("logs/knowledge_tasks_ledger.json")
+_DEFAULT_LEDGER_PATH = Path("logs/knowledge_tasks_ledger.json")
+LEDGER_PATH = _DEFAULT_LEDGER_PATH
 ALLOWED_KNOWLEDGE_EXTENSIONS = {".md", ".pdf", ".docx", ".xlsx", ".xls", ".txt"}
 MAX_UPLOAD_SIZE_BYTES = 20 * 1024 * 1024  # 20 MB per file
 MAX_TASKS_HISTORY = 80
@@ -39,6 +40,58 @@ _ledger_cache: Dict[str, Any] = {"tasks": [], "documents": {}}
 def _utc_now_iso() -> str:
     """Returns current UTC timestamp in ISO-8601 format."""
     return datetime.now(timezone.utc).isoformat()
+
+
+def _get_db_session_factory() -> Optional[Callable[[], Any]]:
+    """Returns active SQLAlchemy session factory when DB ledger mode is enabled."""
+    if LEDGER_PATH != _DEFAULT_LEDGER_PATH:
+        return None
+    from backend.core.telemetry_store import get_active_session_factory
+
+    return get_active_session_factory()
+
+
+def _format_utc_naive_iso(dt: Optional[datetime]) -> str:
+    if dt is None:
+        return _utc_now_iso()
+    if dt.tzinfo is not None:
+        return dt.astimezone(timezone.utc).isoformat()
+    return dt.replace(tzinfo=timezone.utc).isoformat()
+
+
+def _row_to_task_dict(row: Any) -> Dict[str, Any]:
+    status_val = str(row.status or "PENDING")
+    stage_val = str(row.stage or "QUEUED")
+    parsed_result: Any = None
+    if row.result_json:
+        try:
+            parsed_result = json.loads(row.result_json)
+        except (TypeError, ValueError):
+            parsed_result = None
+    return {
+        "task_id": row.task_id,
+        "task_type": row.task_type,
+        "filename": row.filename,
+        "filepath": row.filepath,
+        "size_bytes": int(row.size_bytes or 0),
+        "category": row.category,
+        "execution_mode": row.execution_mode,
+        "fallback_reason": row.fallback_reason,
+        "uploader": row.uploader,
+        "status": status_val,
+        "stage": stage_val,
+        "stage_label": row.stage_label or STAGE_LABEL_MAP.get(stage_val, row.message or ""),
+        "progress": {"current": int(row.progress_current or 0), "total": 100},
+        "message": row.message or "",
+        "ready": status_val in ("SUCCESS", "FAILURE"),
+        "successful": status_val == "SUCCESS",
+        "result": parsed_result,
+        "error": row.error,
+        "failed_stage": row.failed_stage,
+        "created_at": _format_utc_naive_iso(row.created_at),
+        "updated_at": _format_utc_naive_iso(row.updated_at),
+        "steps": build_pipeline_steps(stage_val, status_val, failed_stage=row.failed_stage),
+    }
 
 
 def _ensure_loaded_locked() -> None:
@@ -215,6 +268,64 @@ def record_task_created(
     }
     record["steps"] = build_pipeline_steps(stage, status)
 
+    sf = _get_db_session_factory()
+    if sf is not None:
+        try:
+            from sqlalchemy import select
+            from backend.core.telemetry_store import to_naive_utc
+            from backend.db.session import session_scope
+            from backend.models.telemetry import KnowledgeTaskRecord
+
+            with session_scope(sf) as db:
+                existing = db.scalar(
+                    select(KnowledgeTaskRecord).where(KnowledgeTaskRecord.task_id == task_id)
+                )
+                now_naive = to_naive_utc(now)
+                if existing is not None:
+                    existing.task_type = task_type
+                    existing.filename = filename
+                    existing.filepath = filepath
+                    existing.size_bytes = size_bytes
+                    existing.category = category
+                    existing.execution_mode = execution_mode
+                    existing.fallback_reason = fallback_reason
+                    existing.uploader = uploader
+                    existing.status = status
+                    existing.stage = stage
+                    existing.stage_label = record["stage_label"]
+                    existing.progress_current = int(progress_current)
+                    existing.message = message
+                    existing.updated_at = now_naive
+                    row = existing
+                else:
+                    row = KnowledgeTaskRecord(
+                        task_id=task_id,
+                        task_type=task_type[:32],
+                        filename=filename[:255],
+                        filepath=(filepath[:512] if filepath else None),
+                        size_bytes=max(0, int(size_bytes)),
+                        category=(category[:64] if category else None),
+                        execution_mode=execution_mode[:32],
+                        fallback_reason=(fallback_reason[:512] if fallback_reason else None),
+                        uploader=uploader[:64],
+                        status=status[:32],
+                        stage=stage[:32],
+                        stage_label=str(record["stage_label"])[:128],
+                        progress_current=max(0, min(100, int(progress_current))),
+                        message=str(message)[:512],
+                        result_json=None,
+                        error=None,
+                        failed_stage=None,
+                        created_at=now_naive,
+                        updated_at=now_naive,
+                    )
+                    db.add(row)
+                db.commit()
+                db.refresh(row)
+                return _row_to_task_dict(row)
+        except Exception as exc:
+            logger.warning("DB knowledge ledger insert failed, falling back to JSON: %s", exc)
+
     with _ledger_lock:
         _ensure_loaded_locked()
         tasks: List[Dict[str, Any]] = [
@@ -239,6 +350,42 @@ def update_task_record(
     failed_stage: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """Updates an existing task record's stage, progress, and outcome."""
+    sf = _get_db_session_factory()
+    if sf is not None:
+        try:
+            from sqlalchemy import select
+            from backend.core.telemetry_store import to_naive_utc
+            from backend.db.session import session_scope
+            from backend.models.telemetry import KnowledgeTaskRecord
+
+            with session_scope(sf) as db:
+                row = db.scalar(
+                    select(KnowledgeTaskRecord).where(KnowledgeTaskRecord.task_id == task_id)
+                )
+                if row is None:
+                    return None
+                if status is not None:
+                    row.status = status[:32]
+                if stage is not None:
+                    row.stage = stage[:32]
+                    row.stage_label = STAGE_LABEL_MAP.get(stage, row.stage_label or "")[:128]
+                if progress_current is not None:
+                    row.progress_current = max(0, min(100, int(progress_current)))
+                if message is not None:
+                    row.message = str(message)[:512]
+                if result is not None:
+                    row.result_json = json.dumps(result, ensure_ascii=False)
+                if error is not None:
+                    row.error = str(error)
+                if failed_stage is not None:
+                    row.failed_stage = failed_stage[:32]
+                row.updated_at = to_naive_utc()
+                db.commit()
+                db.refresh(row)
+                return _row_to_task_dict(row)
+        except Exception as exc:
+            logger.warning("DB knowledge ledger update failed, falling back to JSON: %s", exc)
+
     with _ledger_lock:
         _ensure_loaded_locked()
         target: Optional[Dict[str, Any]] = None
@@ -282,6 +429,21 @@ def update_task_record(
 
 def get_task_record(task_id: str) -> Optional[Dict[str, Any]]:
     """Returns a copy of a stored task record by task_id if present."""
+    sf = _get_db_session_factory()
+    if sf is not None:
+        try:
+            from sqlalchemy import select
+            from backend.db.session import session_scope
+            from backend.models.telemetry import KnowledgeTaskRecord
+
+            with session_scope(sf) as db:
+                row = db.scalar(
+                    select(KnowledgeTaskRecord).where(KnowledgeTaskRecord.task_id == task_id)
+                )
+                return _row_to_task_dict(row) if row is not None else None
+        except Exception as exc:
+            logger.warning("DB knowledge ledger get failed, falling back to JSON: %s", exc)
+
     with _ledger_lock:
         _ensure_loaded_locked()
         for item in _ledger_cache["tasks"]:
@@ -298,6 +460,23 @@ def get_task_record(task_id: str) -> Optional[Dict[str, Any]]:
 
 def list_task_records(limit: int = 30) -> List[Dict[str, Any]]:
     """Lists recent ingestion and synchronization tasks."""
+    sf = _get_db_session_factory()
+    if sf is not None:
+        try:
+            from sqlalchemy import select
+            from backend.db.session import session_scope
+            from backend.models.telemetry import KnowledgeTaskRecord
+
+            with session_scope(sf) as db:
+                rows = db.scalars(
+                    select(KnowledgeTaskRecord)
+                    .order_by(KnowledgeTaskRecord.created_at.desc(), KnowledgeTaskRecord.id.desc())
+                    .limit(max(1, int(limit)))
+                ).all()
+                return [_row_to_task_dict(row) for row in rows]
+        except Exception as exc:
+            logger.warning("DB knowledge ledger list failed, falling back to JSON: %s", exc)
+
     with _ledger_lock:
         _ensure_loaded_locked()
         items: List[Dict[str, Any]] = []
@@ -337,6 +516,35 @@ def record_uploaded_document(
         "status": status,
         "updated_at": _utc_now_iso(),
     }
+    sf = _get_db_session_factory()
+    if sf is not None:
+        try:
+            from sqlalchemy import select
+            from backend.db.session import session_scope
+            from backend.models.telemetry import KnowledgeTaskRecord
+
+            with session_scope(sf) as db:
+                row = db.scalar(
+                    select(KnowledgeTaskRecord).where(KnowledgeTaskRecord.task_id == last_task_id)
+                )
+                if row is not None:
+                    merged_res: Dict[str, Any] = {}
+                    if row.result_json:
+                        try:
+                            parsed = json.loads(row.result_json)
+                            if isinstance(parsed, dict):
+                                merged_res = parsed
+                        except (TypeError, ValueError):
+                            merged_res = {}
+                    merged_res.setdefault("chunks_indexed", chunks_indexed)
+                    merged_res["format"] = file_format
+                    row.category = category[:64] if category else row.category
+                    row.size_bytes = max(0, int(size_bytes))
+                    row.result_json = json.dumps(merged_res, ensure_ascii=False)
+                    db.commit()
+        except Exception as exc:
+            logger.warning("DB uploaded document metadata update skipped: %s", exc)
+
     with _ledger_lock:
         _ensure_loaded_locked()
         _ledger_cache["documents"][filename] = entry
@@ -346,6 +554,55 @@ def record_uploaded_document(
 
 def get_uploaded_documents_map() -> Dict[str, Dict[str, Any]]:
     """Returns a shallow copy map of recorded uploaded document metadata keyed by filename."""
+    docs: Dict[str, Dict[str, Any]] = {}
     with _ledger_lock:
         _ensure_loaded_locked()
-        return {k: dict(v) for k, v in _ledger_cache["documents"].items()}
+        docs = {k: dict(v) for k, v in _ledger_cache["documents"].items()}
+
+    sf = _get_db_session_factory()
+    if sf is not None:
+        try:
+            from sqlalchemy import select
+            from backend.db.session import session_scope
+            from backend.models.telemetry import KnowledgeTaskRecord
+
+            with session_scope(sf) as db:
+                rows = db.scalars(
+                    select(KnowledgeTaskRecord)
+                    .where(
+                        KnowledgeTaskRecord.task_type == "upload",
+                        KnowledgeTaskRecord.status == "SUCCESS",
+                    )
+                    .order_by(KnowledgeTaskRecord.updated_at.asc(), KnowledgeTaskRecord.id.asc())
+                ).all()
+                for row in rows:
+                    chunks_indexed = 0
+                    file_fmt = Path(row.filename).suffix.lower() or ""
+                    if row.result_json:
+                        try:
+                            parsed = json.loads(row.result_json)
+                            if isinstance(parsed, dict):
+                                chunks_indexed = int(
+                                    parsed.get("chunks_indexed")
+                                    or parsed.get("indexed_chunks")
+                                    or 0
+                                )
+                                if parsed.get("format"):
+                                    file_fmt = str(parsed["format"])
+                        except (TypeError, ValueError):
+                            pass
+                    docs[row.filename] = {
+                        "filename": row.filename,
+                        "category": row.category or "GENERAL",
+                        "format": file_fmt,
+                        "size_bytes": int(row.size_bytes or 0),
+                        "chunks_indexed": chunks_indexed,
+                        "last_task_id": row.task_id,
+                        "execution_mode": row.execution_mode,
+                        "uploader": row.uploader,
+                        "status": "INDEXED",
+                        "updated_at": _format_utc_naive_iso(row.updated_at),
+                    }
+        except Exception as exc:
+            logger.warning("DB uploaded documents query failed, falling back to JSON: %s", exc)
+    return docs

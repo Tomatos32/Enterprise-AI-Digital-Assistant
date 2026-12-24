@@ -12,6 +12,11 @@ from backend.models.checkpoint import (
     LangGraphCheckpointBlob,
     LangGraphCheckpointWrite,
 )
+from backend.models.telemetry import (
+    KnowledgeTaskRecord,
+    TelemetryEvent,
+    TraceRecord,
+)
 
 __all__ = [
     "User",
@@ -25,4 +30,7 @@ __all__ = [
     "LangGraphCheckpoint",
     "LangGraphCheckpointBlob",
     "LangGraphCheckpointWrite",
+    "TelemetryEvent",
+    "TraceRecord",
+    "KnowledgeTaskRecord",
 ]

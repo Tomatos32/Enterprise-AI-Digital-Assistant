@@ -524,9 +524,27 @@
           "Admin Control Plane"
         ],
         "summary": "Get Monitoring Overview",
-        "description": "Returns structured real-time system health, Prometheus telemetry, tool audits, and P0-P4 SLA stats.",
+        "description": "Returns DB-persisted telemetry, tool audits, system health, and aligned P0-P4 SLA stats.",
         "operationId": "get_monitoring_overview_api_v1_admin_monitoring_overview_get",
         "parameters": [
+          {
+            "name": "window",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "all",
+                "24h",
+                "7d",
+                "30d"
+              ],
+              "type": "string",
+              "description": "统计时间窗口 (all/24h/7d/30d)",
+              "default": "all",
+              "title": "Window"
+            },
+            "description": "统计时间窗口 (all/24h/7d/30d)"
+          },
           {
             "name": "audit_limit",
             "in": "query",

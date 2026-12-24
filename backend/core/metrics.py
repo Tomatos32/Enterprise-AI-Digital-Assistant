@@ -21,6 +21,8 @@ from prometheus_client import (
     REGISTRY,
 )
 
+from backend.core.telemetry_store import enqueue_event
+
 # 1. LLM Token Usage Counter
 llm_token_total = Counter(
     "llm_token_total",
@@ -142,29 +144,66 @@ def record_llm_tokens(model: str, token_type: str, count: Union[int, float] = 1)
     """Record LLM token consumption by model and type (input/output)."""
     if count <= 0:
         return
-    llm_token_total.labels(model=model, type=token_type).inc(count)
+    norm_type = "output" if str(token_type).lower() == "output" else "input"
+    norm_model = str(model or "unknown")
+    llm_token_total.labels(model=norm_model, type=norm_type).inc(count)
+    enqueue_event(
+        category="llm_tokens",
+        name=norm_model,
+        status=norm_type,
+        metric_value=float(count),
+    )
 
 
 def record_llm_cached_tokens(model: str, count: Union[int, float] = 0) -> None:
     """Record provider-reported KV prefix cached input tokens by model."""
     if not count or count <= 0:
         return
-    llm_cached_tokens_total.labels(model=model or "unknown").inc(count)
+    norm_model = str(model or "unknown")
+    llm_cached_tokens_total.labels(model=norm_model).inc(count)
+    enqueue_event(
+        category="llm_tokens",
+        name=norm_model,
+        status="cached",
+        metric_value=float(count),
+    )
 
 
 def record_ttft(seconds: float) -> None:
     """Record Time to First Token (TTFT) in seconds."""
-    llm_time_to_first_token_seconds.observe(max(0.0, float(seconds)))
+    safe_sec = max(0.0, float(seconds))
+    llm_time_to_first_token_seconds.observe(safe_sec)
+    enqueue_event(
+        category="ttft",
+        name="runtime",
+        status="ok",
+        metric_value=safe_sec,
+        latency_ms=round(safe_sec * 1000.0, 2),
+    )
 
 
 def record_cache_hit(count: int = 1) -> None:
     """Increment prompt cache hit counter."""
     prompt_cache_hits_total.inc(count)
+    if count > 0:
+        enqueue_event(
+            category="prompt_cache",
+            name="prompt_cache",
+            status="hit",
+            metric_value=float(count),
+        )
 
 
 def record_cache_miss(count: int = 1) -> None:
     """Increment prompt cache miss counter."""
     prompt_cache_misses_total.inc(count)
+    if count > 0:
+        enqueue_event(
+            category="prompt_cache",
+            name="prompt_cache",
+            status="miss",
+            metric_value=float(count),
+        )
 
 
 def set_active_ws_connections(count: int) -> None:
@@ -210,6 +249,16 @@ def record_tool_execution(
     }
     with _TOOL_AUDIT_LOCK:
         _RECENT_TOOL_AUDITS.append(audit_entry)
+    enqueue_event(
+        event_uid=audit_entry["audit_id"],
+        category="tool_call",
+        name=tool_name,
+        status=normalized_status,
+        metric_value=elapsed,
+        latency_ms=audit_entry["duration_ms"],
+        summary=audit_entry["summary"],
+        occurred_at=audit_entry["timestamp"],
+    )
 
 
 record_tool_audit = record_tool_execution
@@ -293,6 +342,22 @@ def record_faithfulness_sample(
             _RECENT_FAITHFULNESS_ALERTS.append(entry)
         _RECENT_FAITHFULNESS_SAMPLES.append(entry)
 
+    enqueue_event(
+        event_uid=entry["sample_id"],
+        category="faithfulness",
+        name=raw_prov,
+        status=status_label,
+        trace_id=entry["trace_id"] or None,
+        session_id=entry["session_id"],
+        metric_value=bounded_score,
+        summary=entry["question"],
+        payload={
+            "threshold": bounded_thresh,
+            "alert_tag": effective_alert_tag,
+            "reason": entry["reason"],
+        },
+        occurred_at=entry["timestamp"],
+    )
     return dict(entry)
 
 
@@ -377,6 +442,7 @@ _TIER_LABELS: List[Tuple[str, str]] = [
     ("tier_1_guard", "确定性规则护栏"),
     ("tier_2_llm", "轻量认知分类器"),
     ("tier_3_fallback", "多轮规则降级兜底"),
+    ("tier_historical", "历史回溯"),
 ]
 
 _DEFAULT_DOMAINS: Tuple[str, ...] = ("IT", "HR", "FINANCE", "ADMIN")
@@ -476,6 +542,20 @@ def record_routing_event(
         _ROUTING_STATS["by_intent"][norm_intent] = _ROUTING_STATS["by_intent"].get(norm_intent, 0) + 1
         _ROUTING_STATS["by_tier"][norm_tier] = _ROUTING_STATS["by_tier"].get(norm_tier, 0) + 1
         _RECENT_ROUTING_DECISIONS.append(entry)
+    enqueue_event(
+        event_uid=entry["decision_id"],
+        category="routing",
+        name=norm_intent,
+        status=norm_tier,
+        metric_value=safe_conf,
+        summary=norm_method,
+        payload={
+            "secondary_intent": norm_secondary,
+            "fallback_triggered": bool(fallback_triggered),
+            "routing_method": norm_method,
+        },
+        occurred_at=entry["timestamp"],
+    )
 
 
 def record_rewrite_event(
@@ -535,6 +615,23 @@ def record_rewrite_event(
         for dom in safe_domains:
             _REWRITE_STATS["by_domain"][dom] = _REWRITE_STATS["by_domain"].get(dom, 0) + 1
         _RECENT_REWRITE_SAMPLES.append(sample)
+    enqueue_event(
+        event_uid=sample["rewrite_id"],
+        category="rewrite",
+        name=norm_method,
+        status="fallback" if fallback_triggered else "ok",
+        latency_ms=safe_latency,
+        summary=sample["original_query"],
+        payload={
+            "standalone_query": sample["standalone_query"],
+            "sub_queries": safe_sub_queries,
+            "domains": safe_domains,
+            "coreference_resolved": bool(coreference_resolved),
+            "fallback_triggered": bool(fallback_triggered),
+            "unified_pass": bool(unified_pass),
+        },
+        occurred_at=sample["timestamp"],
+    )
 
 
 def record_slot_extraction_event(
@@ -555,6 +652,12 @@ def record_slot_extraction_event(
             _SLOT_STATS["hybrid_llm_count"] += 1
         if merged_from_history:
             _SLOT_STATS["multi_turn_merge_count"] += 1
+    enqueue_event(
+        category="slot_extraction",
+        name=norm_method,
+        status="complete" if is_complete else "clarification",
+        payload={"merged_from_history": bool(merged_from_history)},
+    )
 
 
 def record_hyde_event(
@@ -611,6 +714,21 @@ def record_hyde_event(
         _HYDE_STATS["total_latency_ms"] += safe_latency
         _HYDE_STATS["by_domain"][norm_domain] = _HYDE_STATS["by_domain"].get(norm_domain, 0) + 1
         _RECENT_HYDE_SAMPLES.append(sample)
+    enqueue_event(
+        event_uid=sample["hyde_id"],
+        category="hyde",
+        name=norm_domain,
+        status=norm_method,
+        latency_ms=safe_latency,
+        summary=sample["query"],
+        payload={
+            "hyde_excerpt": sample["hyde_excerpt"],
+            "cache_hit": bool(cache_hit),
+            "fallback_triggered": bool(fallback_triggered),
+            "unified_pass": bool(unified_pass),
+        },
+        occurred_at=sample["timestamp"],
+    )
 
 
 def get_cognitive_telemetry_snapshot(limit: int = 20) -> Dict[str, Any]:

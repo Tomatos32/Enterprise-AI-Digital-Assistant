@@ -927,8 +927,9 @@
 
 #### 2.9.1 获取系统遥测、工具审计与 P0~P4 SLA 监控全景
 - **接口路径**：`GET /admin/monitoring/overview`
-- **功能描述**：聚合实时组件健康探针（关系型数据库、Redis、Qdrant 向量库、当前活跃大模型引擎）、Prometheus 运行态指标（活跃 WebSocket 连接、Celery 队列深度、按模型拆分的输入/输出/Prefix Cache 命中 `cached_tokens` 与 `prefix_cache_hit_rate_percent`、Redis `SemanticPromptCache` 命中率及叠加 `prefix_cache_rate_percent`、非累积 5 档 TTFT 首字延迟分桶）、`ToolRegistry` 工具调用统计与近期脱敏审计流水、认知链路遥测 `telemetry.cognitive`（路由意图/层级分布与决策样本、多轮改写模式/融合单次调用率 `unified_pass_count`/`unified_pass_rate_percent`/LLM 命中与回退率 `llm_hit_rate_percent`/`fallback_rate_percent` 及脱敏前后对照样本、语义抽槽完整率与多轮补槽计数、HyDE 假设文档增强调用/融合单次命中/缓存命中/领域分布与脱敏样本，以及动态知识库目录状态 `catalog`，样本文本对 `sk-*`/`Bearer *` 凭据脱敏并截断至 `<= 160` 字符）、全链路白盒追踪摘要 `telemetry.tracing`（OTel/Langfuse 启用与配置状态、脱敏 `langfuse_host`、追踪总量及近期脱敏轮次摘要）与流后异步在线忠实度质检摘要 `telemetry.faithfulness`（抽样率、低分告警阈值 `< 0.7`、抽样总次数、低分告警次数与告警率、平均得分及近期脱敏样本/告警流水，严禁返回任何明文 `LANGFUSE_SECRET_KEY`），以及数据库会话/消息、审批闭环率与 P0~P4 企业服务工单 SLA 履约全景。
+- **功能描述**：在读取前执行轻量非阻塞队列刷盘（`flush_telemetry_queue(0.15)`），基于 MySQL 8.4 持久化遥测表（`telemetry_events`、`trace_records`、`knowledge_task_records`）与业务 ORM 表按域优先聚合系统全景指标（防与 Prometheus 计数器重复累加；仅当指定域在 DB 为 `0` 行且 `window == "all"` 时回退内存/Prometheus 快照；`active_websocket_connections`、`celery_queue_depth`、`system_health` 与 `cognitive.catalog` 始终读取实时态）。包含：实时组件健康探针（`llm_engine.status` 在远程/Ollama 就绪时返回 `"READY"`，在 `LocalEnterpriseChatModel` 兜底态如实返回 `"FALLBACK"`，不改变 `overall_status = mysql_ok and redis_ok and qdrant_ok` 规则）、持久化状态元数据 `telemetry.persistence`、Token 与 Prefix Cache 命中率、Redis `SemanticPromptCache` 命中率、5 档 TTFT 分桶、`ToolRegistry` 工具审计、认知链路遥测 `telemetry.cognitive`（含历史回溯层级 `tier_historical` -> `"历史回溯"`）、白盒追踪 `telemetry.tracing`、忠实度质检 `telemetry.faithfulness`（含 `recent_alerts`）以及严格对齐 `departments.py` 口径（`extract_latest_transfer_at` 转单重置锚点、`resolved_at`/`closed_at` 闭环履约判定、单列 `cancelled_tickets` / `sla_state="已取消"`）的 P0~P4 工单 SLA 统计。
 - **请求 Query 参数**:
+  - `window`: 枚举字符串（`all` | `24h` | `7d` | `30d`，默认 `all`），对 `telemetry_events`、`trace_records`、`ChatSession`、`ChatMessage`、`Approval` 与 `Ticket` 统一执行时间窗口切片过滤
   - `audit_limit`: 整数（1~100，默认 `20`），控制返回的近期工具调用安全审计流水与认知决策/改写样本条数
   - `ticket_limit`: 整数（1~100，默认 `20`），控制返回的近期企业服务工单台账条数
 - **响应 Data**:
@@ -937,7 +938,7 @@
     "code": 200,
     "message": "系统遥测、工具审计与 SLA 监控全景已加载",
     "data": {
-      "generated_at": "2026-12-01T10:44:45+00:00",
+      "generated_at": "2026-12-23T08:00:00+00:00",
       "operator": {
         "username": "admin",
         "display_name": "周明辉",
@@ -951,6 +952,7 @@
           "provider": "ollama",
           "model": "qwen3.5:2b",
           "active_engine": "NativeOllamaChatModel",
+          "status": "READY",
           "thinking": false,
           "has_api_key": true,
           "api_key_masked": "**** (已配置)",
@@ -960,14 +962,23 @@
           "status": "healthy",
           "client_mode": "local_storage",
           "collection_name": "enterprise_knowledge",
-          "points_count": 61,
-          "vector_size": 512,
+          "points_count": 82,
+          "vector_size": 1024,
           "dimension_aligned": true,
-          "embedding_fingerprint": "fastembed:BAAI/bge-small-zh-v1.5:512"
+          "embedding_fingerprint": "siliconflow:BAAI/bge-m3:1024"
         },
         "active_ingestion_tasks": 0
       },
       "telemetry": {
+        "persistence": {
+          "backend": "mysql",
+          "window": "all",
+          "window_start": null,
+          "event_count": 45,
+          "trace_count": 24,
+          "backfilled_event_count": 44,
+          "last_event_at": "2026-12-23T07:55:59+00:00"
+        },
         "active_websocket_connections": 0,
         "celery_queue_depth": 0,
         "tokens": {
@@ -994,7 +1005,9 @@
             "compound_count": 0,
             "llm_fallback_count": 0,
             "by_intent": [],
-            "by_tier": [],
+            "by_tier": [
+              { "tier": "tier_historical", "label": "历史回溯", "count": 22 }
+            ],
             "recent_decisions": []
           },
           "rewriting": {
@@ -1089,7 +1102,7 @@
       "business": {
         "chat": { "active_sessions": 0, "total_sessions": 0, "total_messages": 0, "user_messages": 0, "assistant_messages": 0, "avg_thinking_seconds": 0.0 },
         "approvals": { "pending_count": 0, "approved_count": 0, "rejected_count": 0, "closed_count": 0, "total_count": 0, "closure_rate_percent": 0.0 },
-        "sla": { "total_tickets": 0, "open_tickets": 0, "closed_tickets": 0, "breached_tickets": 0, "overall_compliance_percent": 100.0, "tiers": [], "recent_tickets": [] }
+        "sla": { "total_tickets": 0, "open_tickets": 0, "closed_tickets": 0, "cancelled_tickets": 0, "breached_tickets": 0, "overall_compliance_percent": 100.0, "tiers": [], "recent_tickets": [] }
       }
     }
   }

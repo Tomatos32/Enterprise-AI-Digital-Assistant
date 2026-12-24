@@ -1,13 +1,13 @@
 # Auto-Generated Database Schema Snapshot
 
-> **Source of Truth**: `backend/models/*.py` (`Base.metadata`), `backend/migrations/versions/20261203_0001_initial_mysql_baseline.py`, `backend/migrations/versions/20261206_0002_add_langgraph_checkpointer_tables.py` & `backend/migrations/versions/20261206_0003_add_user_auth_columns.py`
+> **Source of Truth**: `backend/models/*.py` (`Base.metadata`), `backend/migrations/versions/20261203_0001_initial_mysql_baseline.py`, `backend/migrations/versions/20261206_0002_add_langgraph_checkpointer_tables.py`, `backend/migrations/versions/20261206_0003_add_user_auth_columns.py` & `backend/migrations/versions/20261223_0004_add_telemetry_persistence_tables.py`
 > **Target Engine**: MySQL 8.4 (`InnoDB`, `utf8mb4`, `utf8mb4_unicode_ci`)
-> **Alembic Head**: `20261206_0003`
-> **Generated On**: `2026-12-07` (`Issue-0075`)
+> **Alembic Head**: `20261223_0004`
+> **Generated On**: `2026-12-23` (`Issue-0098`)
 
 ---
 
-## 1. Table Inventory (11 ORM Tables)
+## 1. Table Inventory (14 ORM Tables)
 
 | # | Table Name | ORM Class | Columns | Primary Key | Foreign Keys | Composite & Secondary Indexes |
 | :---: | :--- | :--- | :---: | :--- | :--- | :--- |
@@ -22,8 +22,11 @@
 | 9 | `lg_checkpoints` | `LangGraphCheckpoint` | 8 | `(`thread_id`, `checkpoint_ns`, `checkpoint_id`)` | - | `ix_lg_checkpoints_thread_ns` (`thread_id`, `checkpoint_ns`), `ix_lg_checkpoints_parent_id` (`parent_checkpoint_id`) |
 | 10 | `lg_checkpoint_blobs` | `LangGraphCheckpointBlob` | 6 | `(`thread_id`, `checkpoint_ns`, `channel`, `version`)` | - | `ix_lg_checkpoint_blobs_thread_ns` (`thread_id`, `checkpoint_ns`) |
 | 11 | `lg_checkpoint_writes` | `LangGraphCheckpointWrite` | 9 | `(`thread_id`, `checkpoint_ns`, `checkpoint_id`, `task_id`, `idx`)` | - | `ix_lg_checkpoint_writes_thread_ns_ckpt` (`thread_id`, `checkpoint_ns`, `checkpoint_id`) |
+| 12 | `telemetry_events` | `TelemetryEvent` | 13 | `id` | - | `uq_telemetry_events_event_uid` (UK), `ix_telemetry_events_cat_time` (`category`, `occurred_at`), `ix_telemetry_events_cat_name_time` (`category`, `name`, `occurred_at`), `ix_telemetry_events_trace_id` (`trace_id`), `ix_telemetry_events_session_id` (`session_id`), `ix_telemetry_events_occurred_at` (`occurred_at`) |
+| 13 | `trace_records` | `TraceRecord` | 17 | `id` | - | `uq_trace_records_trace_id` (UK), `ix_trace_records_occurred_at` (`occurred_at`), `ix_trace_records_session_id` (`session_id`), `ix_trace_records_intent_time` (`intent`, `occurred_at`) |
+| 14 | `knowledge_task_records` | `KnowledgeTaskRecord` | 20 | `id` | - | `uq_knowledge_task_records_task_id` (UK), `ix_knowledge_task_records_status_created` (`status`, `created_at`), `ix_knowledge_task_records_filename` (`filename`) |
 
-*(Plus `alembic_version` migration metadata table = 12 MySQL tables total.)*
+*(Plus `alembic_version` migration metadata table = 15 MySQL tables total.)*
 
 ---
 
@@ -33,7 +36,9 @@
   - `20261203_0001`: `users`, `inventories`, `chat_sessions` -> `tickets` -> `purchases` -> `approvals`, `chat_messages`, `feedback_records`
   - `20261206_0002`: `lg_checkpoints`, `lg_checkpoint_blobs`, `lg_checkpoint_writes`
   - `20261206_0003`: `users` (`username`, `hashed_password`, `role`, `role_label`, `department_code`, `ix_users_username`)
+  - `20261223_0004`: `telemetry_events`, `trace_records`, `knowledge_task_records`
 - **Downgrade (Reverse Incremental / Child -> Parent)**:
+  - `20261223_0004 -> 20261206_0003`: drop indexes and tables `knowledge_task_records`, `trace_records`, `telemetry_events`
   - `20261206_0003 -> 20261206_0002`: drop `ix_users_username`, `department_code`, `role_label`, `role`, `hashed_password`, `username` from `users`
   - `20261206_0002 -> 20261203_0001`: `lg_checkpoint_writes`, `lg_checkpoint_blobs`, `lg_checkpoints`
   - `20261203_0001 -> base`: `feedback_records`, `chat_messages`, `approvals`, `purchases`, `tickets`, `chat_sessions`, `inventories`, `users`

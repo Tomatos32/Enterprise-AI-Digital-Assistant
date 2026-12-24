@@ -693,3 +693,39 @@ async def test_monitoring_cognitive_telemetry_aggregation_sanitization_and_rbac(
         assert get_cognitive_telemetry_snapshot()["hyde"]["total_generations"] == 0
     finally:
         clear_cognitive_telemetry()
+
+
+def test_monitoring_overview_persistence_metadata_and_llm_fallback_status(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies persistence metadata, recent_alerts presence, and honest FALLBACK status."""
+
+    async def _redis_up() -> bool:
+        return True
+
+    monkeypatch.setattr(monitoring_api, "check_redis_health", _redis_up)
+    monkeypatch.setattr(monitoring_api, "check_mysql_health", lambda: True)
+    monkeypatch.setattr(monitoring_api, "check_qdrant_health", lambda: True)
+    runtime_config_module.update_runtime_config(
+        {"llm_provider": "local_fallback", "llm_model": "local-enterprise-agent-v1"},
+        updated_by="monitoring_test",
+    )
+
+    admin_headers = _auth_header_for(client, "admin")
+    resp = client.get("/api/v1/admin/monitoring/overview", headers=admin_headers)
+    assert resp.status_code == 200
+    data = resp.json()["data"]
+
+    assert data["system_health"]["overall_status"] == "HEALTHY"
+    assert data["system_health"]["llm_engine"]["status"] == "FALLBACK"
+    llm_comp = next(c for c in data["system_health"]["components"] if c["key"] == "llm_engine")
+    assert llm_comp["status"] == "FALLBACK"
+
+    persistence = data["telemetry"]["persistence"]
+    assert persistence["window"] == "all"
+    assert persistence["backend"] == "memory"
+    assert persistence["event_count"] == 0
+    assert persistence["trace_count"] == 0
+    assert "recent_alerts" in data["telemetry"]["faithfulness"]
+    assert data["business"]["sla"]["cancelled_tickets"] == 0

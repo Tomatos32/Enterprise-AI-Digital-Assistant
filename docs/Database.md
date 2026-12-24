@@ -6,7 +6,7 @@
 ## 1. 数据库总体设计
 
 企业数字员工平台采用 **关系型数据库 (MySQL 8.4)** 与 **向量数据库 (Qdrant)** 双引擎架构（配合 Redis 作为异步任务队列与状态缓存）：
-- **MySQL 8.4 (`InnoDB` / `utf8mb4_unicode_ci`)**：作为唯一结构化关系存储底座（`enterprise_ai` 库），承载 11 张核心 SQLAlchemy 2.0 ORM 表（8 张业务表：`users`、`inventories`、`chat_sessions`、`tickets`、`purchases`、`approvals`、`chat_messages`、`feedback_records`；3 张 LangGraph 持久化 Checkpointer 状态表：`lg_checkpoints`、`lg_checkpoint_blobs`、`lg_checkpoint_writes`）及 Alembic 版本控制表 `alembic_version`（共 12 张物理表）。
+- **MySQL 8.4 (`InnoDB` / `utf8mb4_unicode_ci`)**：作为唯一结构化关系存储底座（`enterprise_ai` 库），承载 14 张核心 SQLAlchemy 2.0 ORM 表（8 张业务表：`users`、`inventories`、`chat_sessions`、`tickets`、`purchases`、`approvals`、`chat_messages`、`feedback_records`；3 张 LangGraph 持久化 Checkpointer 状态表：`lg_checkpoints`、`lg_checkpoint_blobs`、`lg_checkpoint_writes`；3 张监控遥测、追踪与知识任务持久化表：`telemetry_events`、`trace_records`、`knowledge_task_records`）及 Alembic 版本控制表 `alembic_version`（共 15 张物理表）。
 - **Redis（可选 L1 热缓存与异步队列）**：除 Celery 异步任务队列外，`Issue-0073` 起为 `SQLAlchemyCheckpointSaver` 提供可选的 L1 检查点热缓存（由 `CHECKPOINT_REDIS_CACHE_ENABLED` 与 `CHECKPOINT_REDIS_TTL_SECONDS` 控制，Redis 异常或离线时自动非致命降级至 MySQL L2 存储）。
 - **Qdrant (`enterprise_knowledge`)**：负责企业知识库文档切片的 1024 维稠密向量（Embedding）及元数据 Payload 的本地持久化检索与过滤。
 
@@ -27,20 +27,22 @@
 ### 2.2 Alembic 标准迁移架构（替代 `ensure_schema_columns()`）
 历史版本 `backend/db/session.py` 中的手写 DDL 白名单补丁 `_SCHEMA_COLUMN_MIGRATIONS` 与 `ensure_schema_columns()` 已正式退役，所有表结构演进均由 **Alembic** 统一接管：
 - **根目录配置**：`alembic.ini`（`script_location = backend/migrations`、`prepend_sys_path = .`、`path_separator = os`，不硬编码任何明文数据库密码）。
-- **迁移环境 (`backend/migrations/env.py`)**：加载 `backend.models` 注册全部 11 张 ORM 表至 `Base.metadata`，通过 `_get_migration_url()` 读取显式 `sqlalchemy.url` 或 `settings.SQLALCHEMY_DATABASE_URI` 并直传 `create_engine`（规避 `ConfigParser` 对 URL 编码 `%` 的插值解析异常），开启 `compare_type=True`、`compare_server_default=True` 与 SQLite `render_as_batch=True`。
+- **迁移环境 (`backend/migrations/env.py`)**：加载 `backend.models` 注册全部 14 张 ORM 表至 `Base.metadata`，通过 `_get_migration_url()` 读取显式 `sqlalchemy.url` 或 `settings.SQLALCHEMY_DATABASE_URI` 并直传 `create_engine`（规避 `ConfigParser` 对 URL 编码 `%` 的插值解析异常），开启 `compare_type=True`、`compare_server_default=True` 与 SQLite `render_as_batch=True`。
 - **基线版本 (`backend/migrations/versions/20261203_0001_initial_mysql_baseline.py`)**：
   - `upgrade()` 按严格父表到子表拓扑顺序创建 8 张 `InnoDB / utf8mb4_unicode_ci` 业务表与外键、复合索引：`users`, `inventories`, `chat_sessions` -> `tickets` -> `purchases` -> `approvals`, `chat_messages`, `feedback_records`。
   - `downgrade()` 按严格子表到父表逆序删除表对象（`feedback_records` -> `chat_messages` -> `approvals` -> `purchases` -> `tickets` -> `chat_sessions` -> `inventories` -> `users`），防止 MySQL 8.4 InnoDB 触发外键引用约束报错（`ERROR 3730`）。
 - **Checkpointer 增量迁移 (`backend/migrations/versions/20261206_0002_add_langgraph_checkpointer_tables.py`)**：
   - `down_revision = "20261203_0001"`，为 `Issue-0073` 持久化状态机创建 `lg_checkpoints`、`lg_checkpoint_blobs`、`lg_checkpoint_writes` 三张 `InnoDB / utf8mb4_unicode_ci` 表（二进制字段使用 `LONGBLOB` 变体，复合主键与索引总宽 `<= 1544` 字节，远低于 `3072` 字节限制），并在 `downgrade()` 按逆序完整清理索引与表。
-- **用户认证列增量迁移 (`backend/migrations/versions/20261206_0003_add_user_auth_columns.py`, `head`)**：
+- **用户认证列增量迁移 (`backend/migrations/versions/20261206_0003_add_user_auth_columns.py`)**：
   - `down_revision = "20261206_0002"`，为 `Issue-0075` 用户目录与认证去 Mock 在 `users` 表增量添加 5 个可空认证/RBAC 列（`username`、`hashed_password`、`role`、`role_label`、`department_code`）及唯一索引 `ix_users_username`（兼容 `batch_alter_table` 与 MySQL 8.4 DDL），并在 `downgrade()` 逆序移除索引与列。
+- **监控遥测与知识任务持久化迁移 (`backend/migrations/versions/20261223_0004_add_telemetry_persistence_tables.py`, `head`)**：
+  - `down_revision = "20261206_0003"`，为 `Issue-0098` 创建 `telemetry_events`、`trace_records` 与 `knowledge_task_records` 三张 `InnoDB / utf8mb4_unicode_ci` 持久化表及其唯一/复合时间索引（所有索引均 `<= 1020` 字节，远低于 `3072` 字节上限），并在 `downgrade()` 按逆序清理索引与表。
 - **幂等建库与初始化 CLI (`backend/scripts/init_db.py`)**：
   - 自动执行 `CREATE DATABASE IF NOT EXISTS <MYSQL_DB> CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci` -> `alembic upgrade head` -> `verify_mysql_connection()` -> `seed_initial_data(db)`（幂等写入 10 名默认员工——含 9 个带 `username`/`hashed_password` 的演示账号与 1 个目录专属员工 `EMP-1003`——以及 5 类 IT 资产库存）-> 可选 `--verify` 全业务表增删改查与外键关联冒烟校验。
 
 ---
 
-## 3. 关系型数据库 (MySQL 8.4) 11 表结构规范
+## 3. 关系型数据库 (MySQL 8.4) 14 表结构规范
 
 ### 3.1 物理实体关系图 (ER Diagram)
 
@@ -194,6 +196,65 @@ erDiagram
         longblob blob
         varchar task_path
     }
+
+    telemetry_events {
+        int id PK
+        varchar event_uid UK
+        varchar category
+        varchar name
+        varchar status
+        varchar trace_id
+        varchar session_id
+        float metric_value
+        float latency_ms
+        varchar summary
+        text payload_json
+        varchar source
+        datetime occurred_at
+    }
+
+    trace_records {
+        int id PK
+        varchar trace_id UK
+        varchar session_id
+        varchar thread_id
+        varchar message_id
+        varchar intent
+        float total_latency_ms
+        float top_rerank_score
+        int input_tokens
+        int output_tokens
+        int cached_tokens
+        boolean cache_hit
+        int node_count
+        float faithfulness_score
+        boolean faithfulness_alert
+        varchar source
+        datetime occurred_at
+    }
+
+    knowledge_task_records {
+        int id PK
+        varchar task_id UK
+        varchar task_type
+        varchar filename
+        varchar filepath
+        int size_bytes
+        varchar category
+        varchar execution_mode
+        varchar fallback_reason
+        varchar uploader
+        varchar status
+        varchar stage
+        varchar stage_label
+        int progress_current
+        varchar message
+        text result_json
+        text error
+        varchar failed_stage
+        datetime created_at
+        datetime updated_at
+    }
 ```
 
 > **外键兼容性契约**：
@@ -203,7 +264,7 @@ erDiagram
 
 ---
 
-### 3.2 数据表结构清单 (11 张 ORM 表)
+### 3.2 数据表结构清单 (14 张 ORM 表)
 
 #### 3.2.1 员工目录与认证表 (`users` · 14 列)
 对应 `backend/models/user.py` (`User`)，存储企业员工档案、RBAC 认证凭据与种子目录（默认 10 条记录：9 个可登录演示账号 + `EMP-1003` 目录专属员工）。
@@ -444,6 +505,86 @@ erDiagram
 | `task_path` | `VARCHAR(255)` | NOT NULL | `''` | 任务图路径 |
 
 - **索引**：复合主键 `(thread_id, checkpoint_ns, checkpoint_id, task_id, idx)`、`ix_lg_checkpoint_writes_thread_ns_ckpt` (`thread_id`, `checkpoint_ns`, `checkpoint_id`)。
+
+---
+
+#### 3.2.12 遥测事件持久化表 (`telemetry_events` · 13 列)
+对应 `backend/models/telemetry.py` (`TelemetryEvent`)，持久化工具调用审计、认知路由/改写/槽位/HyDE、TTFT、Token 消耗、Prompt Cache 与忠实度质检事件（由 `backend/core/telemetry_store.py` 异步批量写入及启动幂等历史回溯）。
+
+| 字段名 | 数据类型 | 约束 | 默认值 | 说明 |
+| :--- | :--- | :--- | :--- | :--- |
+| `id` | `INT` | PRIMARY KEY, AUTO_INCREMENT | - | 内部自增主键 |
+| `event_uid` | `VARCHAR(64)` | UNIQUE (`uq_telemetry_events_event_uid`), NOT NULL | - | 幂等事件唯一标识（如 `bf_msg_ttft_<id>` / `bf_msg_route_<id>`） |
+| `category` | `VARCHAR(32)` | NOT NULL | - | 事件类别：`ttft` \| `llm_tokens` \| `prompt_cache` \| `tool_call` \| `routing` \| `rewrite` \| `slot_extraction` \| `hyde` \| `faithfulness` |
+| `name` | `VARCHAR(120)` | NULL | `NULL` | 细分名称（模型名 / 工具名 / 意图 / 方法 / 裁判来源） |
+| `status` | `VARCHAR(32)` | NULL | `NULL` | 状态或层级（`success`/`error`/`tier_historical`/`hit`/`miss`/`ok`/`alert` 等） |
+| `trace_id` | `VARCHAR(64)` | INDEX, NULL | `NULL` | 关联全链路 Trace ID |
+| `session_id` | `VARCHAR(64)` | INDEX, NULL | `NULL` | 关联会话 ID |
+| `metric_value` | `FLOAT` | NULL | `NULL` | 数值指标（TTFT 秒数 / 置信度 / 忠实度得分 / 缓存计数） |
+| `latency_ms` | `FLOAT` | NULL | `NULL` | 耗时（毫秒） |
+| `summary` | `VARCHAR(255)` | NULL | `NULL` | 脱敏后摘要文本（已清除凭据与 PII） |
+| `payload_json` | `TEXT` | NULL | `NULL` | 脱敏后扩展 JSON 载荷 |
+| `source` | `VARCHAR(32)` | NOT NULL | `'runtime'` | 来源标记：`'runtime'` \| `'backfill_chat_messages'` |
+| `occurred_at` | `DATETIME` | INDEX, NOT NULL | `datetime.utcnow` | 事件发生时间（naive UTC） |
+
+- **索引**：`uq_telemetry_events_event_uid` (UNIQUE)、`ix_telemetry_events_cat_time` (`category`, `occurred_at`)、`ix_telemetry_events_cat_name_time` (`category`, `name`, `occurred_at`)、`ix_telemetry_events_trace_id` (`trace_id`)、`ix_telemetry_events_session_id` (`session_id`)、`ix_telemetry_events_occurred_at` (`occurred_at`)。
+
+---
+
+#### 3.2.13 轮次全链路追踪表 (`trace_records` · 17 列)
+对应 `backend/models/telemetry.py` (`TraceRecord`)，持久化每次对话轮次的链路追踪摘要与流后异步无参考忠实度评测结果。
+
+| 字段名 | 数据类型 | 约束 | 默认值 | 说明 |
+| :--- | :--- | :--- | :--- | :--- |
+| `id` | `INT` | PRIMARY KEY, AUTO_INCREMENT | - | 内部自增主键 |
+| `trace_id` | `VARCHAR(64)` | UNIQUE (`uq_trace_records_trace_id`), NOT NULL | - | 唯一轮次 Trace ID（回溯为 `bf_msg_<id>`） |
+| `session_id` | `VARCHAR(64)` | INDEX, NULL | `NULL` | 关联会话 ID |
+| `thread_id` | `VARCHAR(128)` | NULL | `NULL` | LangGraph Thread ID |
+| `message_id` | `VARCHAR(64)` | NULL | `NULL` | 关联助手消息标识（如 `db_msg_<id>`） |
+| `intent` | `VARCHAR(32)` | NULL | `NULL` | 识别意图分类 |
+| `total_latency_ms` | `FLOAT` | NOT NULL | `0.0` | 轮次总耗时（毫秒） |
+| `top_rerank_score` | `FLOAT` | NULL | `NULL` | 最高 Rerank 分数 |
+| `input_tokens` | `INT` | NOT NULL | `0` | 输入 Token 数 |
+| `output_tokens` | `INT` | NOT NULL | `0` | 输出 Token 数 |
+| `cached_tokens` | `INT` | NOT NULL | `0` | Prefix Cache 命中 Token 数 |
+| `cache_hit` | `BOOLEAN` | NOT NULL | `0` (`False`) | 语义缓存是否命中 |
+| `node_count` | `INT` | NOT NULL | `0` | 执行节点/步骤数 |
+| `faithfulness_score` | `FLOAT` | NULL | `NULL` | 在线忠实度质检得分 |
+| `faithfulness_alert` | `BOOLEAN` | NOT NULL | `0` (`False`) | 低分告警标志（`< 0.7`） |
+| `source` | `VARCHAR(32)` | NOT NULL | `'runtime'` | 来源标记：`'runtime'` \| `'backfill_chat_messages'` |
+| `occurred_at` | `DATETIME` | INDEX, NOT NULL | `datetime.utcnow` | 发生时间（naive UTC） |
+
+- **索引**：`uq_trace_records_trace_id` (UNIQUE)、`ix_trace_records_occurred_at` (`occurred_at`)、`ix_trace_records_session_id` (`session_id`)、`ix_trace_records_intent_time` (`intent`, `occurred_at`)。
+
+---
+
+#### 3.2.14 知识库入库任务台账表 (`knowledge_task_records` · 20 列)
+对应 `backend/models/telemetry.py` (`KnowledgeTaskRecord`)，取代易失文件台账，持久化文档上传、同步解析与入库任务状态（`TESTING=1` / 离线时保留 JSON 回退兼容）。
+
+| 字段名 | 数据类型 | 约束 | 默认值 | 说明 |
+| :--- | :--- | :--- | :--- | :--- |
+| `id` | `INT` | PRIMARY KEY, AUTO_INCREMENT | - | 内部自增主键 |
+| `task_id` | `VARCHAR(128)` | UNIQUE (`uq_knowledge_task_records_task_id`), NOT NULL | - | 任务唯一 ID |
+| `task_type` | `VARCHAR(32)` | NOT NULL | `'upload'` | 任务类型（`upload` / `sync`） |
+| `filename` | `VARCHAR(255)` | INDEX, NOT NULL | - | 文档文件名 |
+| `filepath` | `VARCHAR(512)` | NULL | `NULL` | 存储路径 |
+| `size_bytes` | `INT` | NOT NULL | `0` | 文件字节数 |
+| `category` | `VARCHAR(64)` | NULL | `NULL` | 制度域分类 |
+| `execution_mode` | `VARCHAR(32)` | NOT NULL | `'sync'` | 执行模式（`sync` / `celery` / `async_fallback`） |
+| `fallback_reason` | `VARCHAR(512)` | NULL | `NULL` | 降级原因说明 |
+| `uploader` | `VARCHAR(64)` | NOT NULL | `'admin'` | 上传操作人账号 |
+| `status` | `VARCHAR(32)` | NOT NULL | `'PENDING'` | 任务状态（`PENDING`/`PROGRESS`/`SUCCESS`/`FAILURE`） |
+| `stage` | `VARCHAR(32)` | NOT NULL | `'QUEUED'` | 当前阶段（`QUEUED`/`PARSING`/`CHUNKING`/`INDEXING`/`COMPLETED`/`FAILED`） |
+| `stage_label` | `VARCHAR(128)` | NULL | `NULL` | 阶段中文标签 |
+| `progress_current` | `INT` | NOT NULL | `0` | 当前进度（`0..100`） |
+| `message` | `VARCHAR(512)` | NULL | `NULL` | 状态摘要信息 |
+| `result_json` | `TEXT` | NULL | `NULL` | JSON 序列化执行结果 |
+| `error` | `TEXT` | NULL | `NULL` | 失败错误详情 |
+| `failed_stage` | `VARCHAR(32)` | NULL | `NULL` | 失败阶段键名 |
+| `created_at` | `DATETIME` | NOT NULL | `datetime.utcnow` | 创建时间 |
+| `updated_at` | `DATETIME` | NOT NULL | `datetime.utcnow` | 更新时间 |
+
+- **索引**：`uq_knowledge_task_records_task_id` (UNIQUE)、`ix_knowledge_task_records_status_created` (`status`, `created_at`)、`ix_knowledge_task_records_filename` (`filename`)。
 
 ---
 

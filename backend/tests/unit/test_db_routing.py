@@ -75,8 +75,8 @@ def test_no_silent_sqlite_fallback_when_mysql_unreachable(tmp_path: Path, monkey
         eng.dispose()
 
 
-def test_base_metadata_registers_all_eleven_tables():
-    """Verify all 11 ORM models (8 business + 3 LangGraph checkpointer) register cleanly onto Base.metadata."""
+def test_base_metadata_registers_all_fourteen_tables():
+    """Verify all 14 ORM models (8 business + 3 LangGraph checkpointer + 3 telemetry) register onto Base.metadata."""
     import backend.models  # noqa: F401
 
     expected_tables = {
@@ -91,9 +91,12 @@ def test_base_metadata_registers_all_eleven_tables():
         "lg_checkpoints",
         "lg_checkpoint_blobs",
         "lg_checkpoint_writes",
+        "telemetry_events",
+        "trace_records",
+        "knowledge_task_records",
     }
     assert expected_tables.issubset(set(Base.metadata.tables.keys()))
-    assert len(Base.metadata.tables) == 11
+    assert len(Base.metadata.tables) == 14
 
 
 def test_parse_sentinel_hosts():

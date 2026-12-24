@@ -1,10 +1,10 @@
 # Enterprise AI Digital Assistant - 前端现代化与 ChatGPT/Gemini 范式重构全景背书白皮书
 
 > **项目名称**：企业级 AI 数字员工平台 - 现代化终端体验重塑与 Copilot 架构升级  
-> **当前运行模式**：**PRODUCTION HARDENING MODE (Sprint F-01~F-09、R-01~R-07、P-01~P-03、Issue-0079~0085、Sprint U-03 / Issue-0086~0090、Sprint U-04 / Issue-0091、Sprint U-05 / Issue-0092~0094 及 Sprint U-06 / Issue-0095 ~ Issue-0096 已全部闭环)**  
+> **当前运行模式**：**PRODUCTION HARDENING MODE (Sprint F-01~F-09、R-01~R-07、P-01~P-03、Issue-0079~0085、Sprint U-03 / Issue-0086~0090、Sprint U-04 / Issue-0091、Sprint U-05 / Issue-0092~0094、Sprint U-06 / Issue-0095 ~ Issue-0097 及 Sprint U-07 / Issue-0098 已全部闭环)**  
 > **设计范式标准**：**ChatGPT / Gemini 极简沉浸式 Web 范式 + UI/UX Pro Max 企业级生产力标准**  
 > **基准规范**：[Summary.md](file:///g:/LLM_Learning/product/Summary.md) · [docs/PROJECT_PROGRESS.md](file:///g:/LLM_Learning/product/docs/PROJECT_PROGRESS.md) · [docs/SPEC.MD](file:///g:/LLM_Learning/product/docs/SPEC.MD) · [AGENTS.md](file:///g:/LLM_Learning/product/AGENTS.md) · `ui-ux-pro-max`  
-> **系统最后更新**：2026-12-19  
+> **系统最后更新**：2026-12-23  
 
 ---
 
@@ -33,6 +33,8 @@
 [PHASE 19: 按需AI润色整理与预览撤销] ████████████████████████████████ 100% (Sprint U-05: Issue-0094 闭环)
 [PHASE 20: Query编辑重发与流式重渲染] ████████████████████████████████ 100% (Sprint U-06: Issue-0095 闭环)
 [PHASE 21: 账号静音隔离与界面去重收敛] ████████████████████████████████ 100% (Sprint U-06: Issue-0096 闭环)
+[PHASE 22: Markdown排版与要点提示词] ████████████████████████████████ 100% (Sprint U-06: Issue-0097 闭环)
+[PHASE 23: 管理员界面去冗与持久化看板] ████████████████████████████████ 100% (Sprint U-07: Issue-0098 闭环)
 ====================================================================================================
 ```
 
@@ -738,7 +740,17 @@ npx shadcn@latest add @vue-bits/PromptBar @vue-bits/ThoughtLine @vue-bits/CallCh
 
 ---
 
-### 三、当前运行验证与健康度状态 (2026-12-19 实测基线 · Sprint U-06 / Issue-0095 ~ Issue-0096 闭环)
+### 三、当前运行验证与健康度状态 (2026-12-23 实测基线 · Sprint U-06 / Issue-0095 ~ Issue-0097 与 Sprint U-07 / Issue-0098 闭环)
+
+- **Issue-0098 管理员监控看板数据库持久化对齐与全量管理员界面极简去冗重构交付清单 (`3` 个修改管理员前端视图 + `13` 个后端/测试文件)**:
+  - `frontend/src/views/AdminMonitoringView.vue` (Pure JS Vue 3.4 `<script setup>`): 接入时间窗口 `RubberSegment` (`24h` / `7d` / `30d` / `全部`，默认 `all`) 联动 `?window=...`；对齐 `telemetry.persistence`（状态栏持久化存储徽标 `MySQL`/`SQLite`/`内存` 与回溯条数提示）、`tokens.cached_tokens`、`tokens.prefix_cache_hit_rate_percent`、`prompt_cache.cached_tokens`、`prompt_cache.prefix_cache_rate_percent`、`faithfulness.recent_alerts` 与 `business.sla.cancelled_tickets`（`已取消` 徽标）；显式区分 `实时` 进程指标（WebSocket/Celery）与 `累计` 持久化指标（Token/Cache/审批）、展示 `llm_engine.status="FALLBACK"`（`离线兜底`）、`tier_historical`（`历史回溯` `DB` 胶囊）与 `ticket.department_name || ticket.department`，强化浅色模式徽标对比度，全面清理冗长副标题、悬停说明脚标、多余仅管理员标签与长句空态提示。
+  - `frontend/src/views/AdminSettingsView.vue` & `frontend/src/views/AdminTasksView.vue` (Pure JS Vue 3.4 `<script setup>`): 全面去除页头副标题、多余 `仅管理员可见` 徽标、滑块与拖拽区长段科普提示、分类说明长句与冗余 Toast 文案，将 `cognitiveStrategies` 描述精简为 `<= 10` 字短标签；完整保留凭据脱敏、二次确认 `FuseButton`/`HoldButton` 防护、拖拽上传、任务轮询、知识库全量重建与 RBAC 鉴权，严守纯 JS Vue 3.4、双主题 WCAG（浅色 >= 7:1 / 深色 >= 4.5:1）、零系统 Emoji 与零开发黑话。
+
+- **Issue-0097 对话回复 Markdown 排版/字体引擎重构与排版去冲突交付清单 (`3` 个修改前端文件 + `1` 个新建 Node 单测 + `3` 个后端文件)**:
+  - `frontend/src/utils/markdown.js` (Pure JS)：彻底替换脆弱的全局正则管线为确定性、零依赖的**块优先 + 行内其次** Markdown 解析器，保持 `export function renderMarkdown(content)` 兼容接口；修复行内斜体正则跨行劫持 `* **...**` 列表标记导致缺圆点及中文误斜体缺陷，完整支持 `h1`–`h4`、多级嵌套 `<ul>`/`<ol>`、`<ol start="N">`、松散与紧凑列表、结尾 `注：`/`备注：`/`说明：` 段落平滑分离、EOF 无尾换行 GFM 表格（单元格内加粗/行内代码/链接与列对齐）、`---` 分隔线、多行引用块、`~~删除线~~`、安全协议白名单（仅允许 `http:`/`https:`/`mailto:` 及相对路径，拦截 `javascript:`/`vbscript:`/`data:`/`//`）、全文本节点 HTML 转义防 XSS、`data-code` 属性安全复制按钮（消除单引号逃逸），以及 64ms 流式输出中未闭合围栏/强调的平滑容错。
+  - `frontend/src/index.css` (`L312-648`)：在 `@media (prefers-reduced-motion: reduce)` 之前新增双主题统一的 `.markdown-body` 排版规范（基于现有语义令牌 `--text-main`、`--text-secondary`、`--border-subtle`、`--border-card`、`--bg-surface`、`--bg-card`）：段落/列表/引用统一 `0.875rem` (`14px`) 字号与 `1.72` CJK 行高、`h1`–`h4` 层级标尺（`h2` 细分隔线）、`list-outside` 悬挂缩进与嵌套 `circle`/`square`/`lower-alpha` 标记、首尾子元素外边距归零、非斜体干净引用块、`.md-table-wrap`（`tabular-nums` 等宽数字与悬停高亮）及 `.md-code-block`；同时兼容 `KnowledgeView.vue` 与 `MessageItem.vue`，保留 `.typing-cursor` 动画与暖白（`>= 7:1`）/ 曜黑（`>= 4.5:1`）WCAG 对比度。
+  - `frontend/src/components/chat/MessageItem.vue` (`L137`)：移除 `.markdown-body` 容器上与子元素外边距冲突的 `space-y-2` 与冗余 `leading-relaxed`，使 `.markdown-body` 统一接管块间距与垂直节奏，同时完整保留 `RENDER_INTERVAL_MS = 64` 节流、流式光标、内联编辑重发、反馈与工单确认卡片交互。
+  - `frontend/tests/markdown.test.mjs` (`[NEW]`, 262 行, Pure JS ESM)：使用 Node 内置 `node:test` + `node:assert/strict`（零新增 npm 依赖），共 10 组测试用例覆盖实测截图年假回归载荷（`* **...**`、嵌套 `  * `、`<5 年` 比较符号、零误斜体、段落不粘连）、有序/无序/混嵌/松散列表、EOF GFM 表格与行内格式、代码块单引号复制安全、XSS 与危险链接协议拦截、单换行块边界隔离及流式半截语法容错（`10 passed, 0 failed`）。
 
 - **Issue-0096 工单中心静音偏好按账号隔离与对话页顶部重复身份切换收敛交付清单 (`5` 个修改前端文件 + `1` 个新建 Node 单测 + `1` 个物理删除死组件)**:
   - `frontend/src/stores/preferencesStore.js` (Pure JS, `+88/-7` 行)：新增显式 `.js` 导入 `./authStore.js`（零循环依赖，兼容 Vite 与 Node ESM）；重构 `ticketNotifyPublic` 为按 `authStore.currentUsername` 索引的 `ticketNotifyByUser` 映射表持久化（保留 `PREFS_STORAGE_KEY = 'enterprise_ai_user_prefs_v1'` 与独立 `'theme'` 键）；新增 `INVALID_USER_KEYS`（`undefined`/`null`/`__proto__`/`constructor`/`prototype`）、`normalizeUsername`、`sanitizeTicketNotifyMap` 及 `Object.prototype.hasOwnProperty.call` 读取防原型污染；实现一次性零泄漏旧版 `ticketNotifyPublic` 迁移（仅迁移至启动已登录账号，且在已登录/未登录启动分支均立即 `persist()` 剥离顶层旧键）；暴露 `activeUsername`、`ticketNotifyByUser`、向后兼容 `ticketNotifyPublic`/`setTicketNotifyPublic`/`toggleTicketNotifyPublic`（未登录为空操作）及 `handleIdentityChange(username)`（显式登出置空时阻断回读残留 `authStore`）。
@@ -814,20 +826,19 @@ npx shadcn@latest add @vue-bits/PromptBar @vue-bits/ThoughtLine @vue-bits/CallCh
   - `frontend/src/components/chat/TicketDraftCard.vue` (对话内生成式 UI 确认卡片：单草稿行内编辑 + `<teleport>` 响应式核对弹窗，复合拆单接入 `@vue-bits/Stepper` 逐张核对/编辑/单条移除/批量提交；修改任意字段或移除条目包括删至 1 条均精确走 `action: "edit"`；校验非空/200 字上限与内联报错；提交后收敛为只读回执并隐藏 `draft_id`/`thread_ws_*` 等内部标识与冗长 SLA 明细，提供“查看工单进度”按钮直达 `/tickets`；100% 载荷驱动、零系统 Emoji)
   - `frontend/src/composables/useChatStream.js` & `frontend/src/stores/chatStore.js` (`nodeNaturalMapping.ticket_confirm` 自然语言进度映射、`ticket_draft_confirm` 终态解锁 `isStreaming=false` 并绑定载荷、`ticket_created` 跨会话隔离与按 `ticket_id` 幂等合并去重 + 单次 `ticketStore.fetchStats('auto')` 角标刷新、`submitTicketConfirmAction` 以及 `sessionTicketDrafts` 会话切换/历史消息恢复)
   - `frontend/src/components/chat/MessageItem.vue` & `frontend/src/components/ChatContainer.vue` (渲染 `<TicketDraftCard>`、透传 `ticketConfirmAction` 与 loading/error 状态、待确认空正文引导语及会话切换前 `syncSessionRuntimeMessages` 快照同步)
-- **单元测试与静态检查基线 (`Issue-0096` 实测)**:
-  - 前端 Store 自动化单测：`node --test frontend/tests/preferencesStore.test.mjs` -> `10 passed, 0 failed`（`193.89ms`, Node `v24.22.0`）
-  - 全仓 `backend/.venv/Scripts/python.exe -m pytest backend/tests/ -q --tb=line --no-header` -> `858 passed, 0 failed` (`EXIT=0`，`272.84s`，零回归)
-  - 代码静态质量：`backend/.venv/Scripts/python.exe -m ruff check backend/ benchmark/` -> `0` errors (`All checks passed!`)；`mypy` `0` `.py` 文件修改（`0` 回归）；Reviewer 11 维审查 `100/100 APPROVED`（`0` Critical、`0` Warning、`2` Info）；`Wave 5 Evaluator: NOT_REQUIRED`
-- **前端生产构建与去术语门禁 (`Issue-0096` 实测)**:
-  - `frontend/` `npm run build` (`vite build`) -> `8,004` modules transformed（删除 `RoleSwitcherPopover.vue` 后由 `8,005` 收敛至 `8,004`），`0` errors（`built in 8.32s`；主包 `dist/assets/index-Ci4OfxPq.js 588.07 kB / gzip 187.94 kB`）
-  - `@vue/compiler-sfc` 纯 JS SFC 编译校验（`App.vue`、`Header.vue`、`Sidebar.vue`、`MobileDrawer.vue`）-> `4/4` `SFC_OK`（`0` errors、`0` TS `lang`）；`node --check frontend/src/stores/preferencesStore.js` -> `EXIT=0`
-  - `scripts/verify_frontend_dejargon.py` -> 扫描 `63` 个前端源文件：`0` Developer Jargon violations、`0` Prohibited Emojis（`RoleSwitcherPopover` 全仓 `0` 引用）
+- **单元测试与静态检查基线 (`Issue-0098` 实测；`Issue-0097` 基线完整保留)**:
+  - 前端 Node ESM 自动化单测：`node --test frontend/tests/*.test.mjs` -> `20 passed, 0 failed`（`markdown.test.mjs` 10 + `preferencesStore.test.mjs` 10，`298.31ms`）
+  - 全仓 `backend/.venv/Scripts/python.exe -m pytest backend/tests/ -q --tb=line --no-header` -> `867 passed, 0 failed` (`EXIT=0`，`318.42s`，零回归)
+  - 代码静态质量：`backend/.venv/Scripts/python.exe -m ruff check backend/ benchmark/` -> `0` errors (`All checks passed!`)；`mypy` `Issue-0098` 修改/新增的 `13` 个 `.py` 文件 `0` errors（`Issue-0097` `3` 文件 `0` errors）；Reviewer 11 维审查 `95/100 APPROVED`（`0` Critical、`1` Warning）
+- **前端生产构建与去术语门禁 (`Issue-0098` 实测)**:
+  - `frontend/` `npm run build` (`vite build`) -> `8,004` modules transformed，`0` errors（`built in 9.15s`；主包 `dist/assets/index-u_peV56i.js 594.58 kB / gzip 190.84 kB`）
+  - `scripts/verify_frontend_dejargon.py` -> 扫描 `63` 个前端源文件：`0` Developer Jargon violations、`0` Prohibited Emojis
   - `Issue-0080` 跨代码页启停体系与 `Issue-0079` `vite.config.js` 代理同步、`frontend/Dockerfile` / `frontend/nginx.conf` 保持全量通过，零回归
-- **契约与向量库**：`docs/generated/openapi-spec.json` 保持 `47` 条 API 路径（`IN_SYNC=True`，`SHA-256 = 3c374e22d93ec1d44cfa4d9d5fbe74a798256f50cccaa6dacf283d2c3016a8aa`）；Qdrant `local_storage` 集合 `enterprise_knowledge` 状态 `healthy`、`points_count=82`、`vector_size=1024`（`siliconflow:BAAI/bge-m3`）
-- **健康探针**：`TestClient(app)` 3x `GET /api/v1/health` 探测均为 HTTP `[200, 200, 200]`
-- **当前工程态**：`PRODUCTION HARDENING & UX DEEPENING MODE`（`Sprint R-06 ~ R-07`、`Sprint P-01 ~ P-03`、`Issue-0079 ~ Issue-0080`、`Sprint U-01 ~ U-06 / Issue-0081 ~ Issue-0096` 已全部闭环，其中 `Sprint U-05 ~ U-06` `5/5 ALL DONE`）
+- **契约、数据库与向量库**：`docs/generated/openapi-spec.json` 保持 `47` 条 API 路径（`IN_SYNC=True`）；Alembic head `20261223_0004`（`14` ORM 表 + `alembic_version`）；实时 `/api/v1/health` 与 `/api/v1/admin/monitoring/overview` 实测 `qdrant: UP`（`82` indexed points，`1024`-d `siliconflow / BAAI/bge-m3`）
+- **健康探针**：实时 `3x GET http://127.0.0.1:8000/api/v1/health` 与 `TestClient(app)` 3x `GET /api/v1/health` 探测均为 HTTP `[200, 200, 200]`
+- **当前工程态**：`PRODUCTION HARDENING & UX DEEPENING MODE`（`Sprint R-06 ~ R-07`、`Sprint P-01 ~ P-03`、`Issue-0079 ~ Issue-0080`、`Sprint U-01 ~ U-06 / Issue-0081 ~ Issue-0097` 及 `Sprint U-07 / Issue-0098` 已全部闭环）
 
 ---
-*全景背书白皮书已于 2026-12-19 升级对齐，完成 Sprint U-06 / Issue-0095 ~ Issue-0096 实测基线与全量闭环归档。*
+*全景背书白皮书已于 2026-12-23 升级对齐，完成 Sprint U-06 / Issue-0095 ~ Issue-0097 与 Sprint U-07 / Issue-0098 实测基线与全量闭环归档。*
 
 

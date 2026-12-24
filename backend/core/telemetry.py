@@ -808,12 +808,38 @@ def _ensure_turn_record(
 
 def _commit_turn_record(record: Dict[str, Any]) -> Dict[str, Any]:
     global _TOTAL_TURN_TRACES
+    newly_committed = False
     with _TURN_TRACE_LOCK:
         if not record.get("_committed"):
             record["_committed"] = True
             _TOTAL_TURN_TRACES += 1
             _RECENT_TURN_TRACES.append(record)
-        return dict(record)
+            newly_committed = True
+        snapshot = dict(record)
+    if newly_committed:
+        try:
+            from backend.core.telemetry_store import enqueue_trace
+
+            enqueue_trace(
+                trace_id=str(snapshot.get("trace_id") or ""),
+                session_id=snapshot.get("session_id"),
+                thread_id=snapshot.get("thread_id"),
+                message_id=snapshot.get("message_id"),
+                intent=snapshot.get("intent"),
+                total_latency_ms=float(snapshot.get("total_latency_ms") or 0.0),
+                top_rerank_score=snapshot.get("top_rerank_score"),
+                input_tokens=int(snapshot.get("input_tokens") or 0),
+                output_tokens=int(snapshot.get("output_tokens") or 0),
+                cached_tokens=int(snapshot.get("cached_tokens") or 0),
+                cache_hit=bool(snapshot.get("cache_hit")),
+                node_count=int(snapshot.get("node_count") or len(snapshot.get("nodes") or [])),
+                faithfulness_score=snapshot.get("faithfulness_score"),
+                faithfulness_alert=bool(snapshot.get("faithfulness_alert")),
+                occurred_at=snapshot.get("timestamp"),
+            )
+        except Exception as exc:
+            logger.debug("[Telemetry] enqueue_trace skipped: %s", exc)
+    return snapshot
 
 
 def find_turn_trace(
@@ -860,6 +886,12 @@ def update_turn_trace_message_id(trace_id: Optional[str], message_id: Optional[s
                     break
         if rec is not None:
             rec["message_id"] = str(message_id)
+    try:
+        from backend.core.telemetry_store import enqueue_trace_message_id
+
+        enqueue_trace_message_id(trace_id, message_id)
+    except Exception as exc:
+        logger.debug("[Telemetry] enqueue_trace_message_id skipped: %s", exc)
 
 
 def _extract_doc_scores(docs: Sequence[Dict[str, Any]]) -> Tuple[Optional[float], Optional[float], List[float], List[Dict[str, Any]]]:
@@ -2031,6 +2063,12 @@ async def evaluate_reference_free_faithfulness(
             target["faithfulness_alert"] = alert_triggered
             if alert_tag and alert_tag not in target["alert_tags"]:
                 target["alert_tags"].append(alert_tag)
+    try:
+        from backend.core.telemetry_store import enqueue_trace_faithfulness
+
+        enqueue_trace_faithfulness(trace_id, score_val, alert_triggered)
+    except Exception as exc:
+        logger.debug("[Telemetry] enqueue_trace_faithfulness skipped: %s", exc)
 
     lf_client = get_langfuse_client()
     if lf_client is not None:

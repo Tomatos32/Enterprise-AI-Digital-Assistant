@@ -41,24 +41,38 @@ from backend.api.v1.feedback import router as feedback_router
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Warms up core singleton engines and gracefully closes shared async pools on shutdown."""
+    import logging
     from backend.core.context_window import aclose_background_summaries
     from backend.core.http_pool import aclose_all_http_clients
     from backend.core.llm import aclose_semantic_cache_tasks
     from backend.core.redis import aclose_redis_pool
+    from backend.core.telemetry_store import backfill_historical_telemetry, flush_telemetry_queue
+    from backend.db.session import SessionLocal, is_testing_mode
     from backend.graph.checkpointer import aclose_checkpointer_tasks
     from backend.rag import vector_store as vector_store_module
     from backend.rag.retriever import get_hybrid_retriever
 
+    def _startup_backfill() -> None:
+        if is_testing_mode():
+            return
+        try:
+            with SessionLocal() as db:
+                backfill_historical_telemetry(db)
+        except Exception as exc:
+            logging.getLogger(__name__).warning("[Lifespan] Telemetry historical backfill skipped: %s", exc)
+
     warmup_task = asyncio.create_task(asyncio.to_thread(get_hybrid_retriever))
+    backfill_task = asyncio.create_task(asyncio.to_thread(_startup_backfill))
     try:
         yield
     finally:
-        if not warmup_task.done():
-            warmup_task.cancel()
-            try:
-                await warmup_task
-            except BaseException:
-                pass
+        for bg_task in (warmup_task, backfill_task):
+            if not bg_task.done():
+                bg_task.cancel()
+                try:
+                    await bg_task
+                except BaseException:
+                    pass
         await aclose_faithfulness_tasks()
         await aclose_background_summaries()
         await aclose_semantic_cache_tasks()
@@ -68,6 +82,7 @@ async def lifespan(app: FastAPI):
         aclose_qdrant = getattr(vector_store_module, "aclose_qdrant_client", None)
         if callable(aclose_qdrant):
             await aclose_qdrant()
+        await asyncio.to_thread(flush_telemetry_queue, 1.5)
         await asyncio.to_thread(shutdown_telemetry)
 
 

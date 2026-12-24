@@ -9,19 +9,16 @@
           </div>
           <div>
             <div class="flex flex-wrap items-center gap-2">
-              <h1 class="text-base sm:text-lg font-semibold text-text-main tracking-tight">模型参数与节点配置</h1>
+              <h1 class="text-base sm:text-lg font-semibold text-text-main tracking-tight">模型与参数</h1>
               <span class="px-2 py-0.5 rounded-md text-[10px] font-medium bg-bg-surface text-text-secondary border border-border-subtle inline-flex items-center gap-1">
                 <ShieldCheck class="w-3 h-3" />
-                <span>管理员专属</span>
+                <span>管理员</span>
               </span>
               <StatusMark
                 :status="engineStatusLevel"
                 :label="activeEngineLabel"
               />
             </div>
-            <p class="text-xs text-text-muted mt-0.5">
-              配置推理引擎、采样参数、检索截断阈值与系统指令，保存后实时生效
-            </p>
           </div>
         </div>
 
@@ -35,14 +32,14 @@
           >
             <span class="inline-flex items-center gap-1.5">
               <Activity class="w-3.5 h-3.5 text-text-secondary" />
-              <span>{{ isProbing ? '探活检测中...' : '连通性探活' }}</span>
+              <span>{{ isProbing ? '探活中' : '连通性探活' }}</span>
             </span>
           </FuseButton>
 
           <HoldButton
-            label="长按恢复默认"
-            holding-label="继续按住以重置..."
-            hint="长按 0.85 秒恢复启动基线配置"
+            label="长按重置"
+            holding-label="继续按住..."
+            hint="长按 0.85s 恢复默认"
             variant="danger"
             size="md"
             :disabled="isLoading || isSaving"
@@ -62,7 +59,7 @@
           >
             <span class="inline-flex items-center gap-1.5">
               <Save class="w-3.5 h-3.5" />
-              <span>{{ isSaving ? '正在下发...' : '保存并生效' }}</span>
+              <span>{{ isSaving ? '保存中' : '保存' }}</span>
             </span>
           </FuseButton>
 
@@ -122,8 +119,7 @@
                   <Cpu class="w-4 h-4" />
                 </div>
                 <div>
-                  <h2 class="text-sm font-semibold text-text-main">推理引擎与思考模式</h2>
-                  <p class="text-[11px] text-text-muted">配置驱动引擎、接口端点与推理开关</p>
+                  <h2 class="text-sm font-semibold text-text-main">模型引擎</h2>
                 </div>
               </div>
 
@@ -150,17 +146,15 @@
                 </div>
                 <div class="min-w-0">
                   <div class="flex items-center gap-1.5">
-                    <span class="text-xs font-semibold text-text-main">极速模式</span>
+                    <span class="text-xs font-semibold text-text-main">低延迟直出</span>
                     <span
                       v-if="!form.llm_thinking"
                       class="px-1.5 py-0.5 rounded text-[9px] font-medium bg-action-primary text-action-primary-fg"
                     >
-                      当前启用
+                      启用
                     </span>
                   </div>
-                  <p class="text-[11px] text-text-muted mt-1 leading-relaxed">
-                    关闭思考流输出，降低首字延迟，适合日常高效问答。
-                  </p>
+                  <p class="text-[11px] text-text-muted mt-0.5">无思维链输出</p>
                 </div>
               </button>
 
@@ -179,17 +173,15 @@
                 </div>
                 <div class="min-w-0">
                   <div class="flex items-center gap-1.5">
-                    <span class="text-xs font-semibold text-text-main">深度思考 (CoT)</span>
+                    <span class="text-xs font-semibold text-text-main">展示思维链</span>
                     <span
                       v-if="form.llm_thinking"
                       class="px-1.5 py-0.5 rounded text-[9px] font-medium bg-action-primary text-action-primary-fg"
                     >
-                      当前启用
+                      启用
                     </span>
                   </div>
-                  <p class="text-[11px] text-text-muted mt-1 leading-relaxed">
-                    启用思维链推理并同步折叠展示推理过程，适合复杂核查。
-                  </p>
+                  <p class="text-[11px] text-text-muted mt-0.5">折叠展示推理过程</p>
                 </div>
               </button>
             </div>
@@ -197,13 +189,13 @@
             <!-- Provider Selector Grid -->
             <div class="space-y-2">
               <div class="flex items-center justify-between">
-                <label class="text-xs font-semibold text-text-main">模型驱动引擎 (LLM_PROVIDER)</label>
+                <label class="text-xs font-semibold text-text-main">模型引擎</label>
                 <button
                   type="button"
                   @click="applySelectedProviderPreset"
                   class="text-[11px] text-text-secondary hover:text-text-main underline underline-offset-2 font-medium cursor-pointer transition-colors duration-150"
                 >
-                  应用推荐模型与端点
+                  填充默认
                 </button>
               </div>
               <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
@@ -235,26 +227,26 @@
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               <div class="space-y-1.5">
                 <label for="admin-llm-model" class="block text-xs font-semibold text-text-main">
-                  模型标识符 (LLM_MODEL)
+                  模型标识
                 </label>
                 <input
                   id="admin-llm-model"
                   v-model.trim="form.llm_model"
                   type="text"
-                  placeholder="例如：qwen3.5:2b 或 deepseek-chat"
+                  placeholder="qwen3.5:2b / deepseek-chat"
                   class="w-full px-3 py-2 rounded-lg bg-bg-input border border-border-card text-xs text-text-main placeholder:text-text-muted focus:outline-none focus:border-border-focus transition-colors duration-150"
                 />
               </div>
 
               <div class="space-y-1.5">
                 <label for="admin-llm-base" class="block text-xs font-semibold text-text-main">
-                  服务接口地址 (LLM_API_BASE)
+                  接口地址
                 </label>
                 <input
                   id="admin-llm-base"
                   v-model.trim="form.llm_api_base"
                   type="url"
-                  placeholder="留空使用引擎默认端点或离线模式"
+                  placeholder="留空使用默认端点"
                   class="w-full px-3 py-2 rounded-lg bg-bg-input border border-border-card text-xs text-text-main placeholder:text-text-muted focus:outline-none focus:border-border-focus transition-colors duration-150 font-mono"
                 />
               </div>
@@ -265,11 +257,11 @@
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <div class="flex items-center gap-2">
                   <KeyRound class="w-4 h-4 text-text-secondary shrink-0" />
-                  <span class="text-xs font-semibold text-text-main">凭据掩码状态（绝不回显明文）</span>
+                  <span class="text-xs font-semibold text-text-main">API 凭据</span>
                 </div>
                 <span class="inline-flex items-center gap-1.5 text-[10px] px-2 py-0.5 rounded-md bg-bg-card text-text-secondary border border-border-subtle font-medium">
                   <span class="w-1.5 h-1.5 rounded-full bg-status-success"></span>
-                  <span>掩码保护已启用</span>
+                  <span>已脱敏</span>
                 </span>
               </div>
 
@@ -285,7 +277,7 @@
                 </div>
 
                 <div class="p-2.5 rounded-lg bg-bg-card border border-border-subtle flex items-center justify-between gap-2">
-                  <span class="text-text-secondary">JWT 签名密钥</span>
+                  <span class="text-text-secondary">JWT 密钥</span>
                   <span class="font-mono font-semibold text-text-secondary truncate">
                     {{ metaInfo.jwt_secret_masked }}
                   </span>
@@ -298,7 +290,7 @@
                   type="password"
                   autocomplete="new-password"
                   :disabled="clearApiKey"
-                  placeholder="输入新 API Key 以覆盖（留空保持不变）"
+                  placeholder="新 API Key（留空保留）"
                   class="flex-1 px-3 py-2 rounded-lg bg-bg-input border border-border-card text-xs text-text-main placeholder:text-text-muted focus:outline-none focus:border-border-focus disabled:opacity-50 font-mono transition-colors duration-150"
                 />
                 <label
@@ -310,7 +302,7 @@
                     type="checkbox"
                     class="rounded border-border-card accent-zinc-900 dark:accent-zinc-100"
                   />
-                  <span>清空外部密钥</span>
+                  <span>清空密钥</span>
                 </label>
               </div>
             </div>
@@ -323,8 +315,7 @@
                 <Gauge class="w-4 h-4" />
               </div>
               <div>
-                <h2 class="text-sm font-semibold text-text-main">采样与 Token 预算</h2>
-                <p class="text-[11px] text-text-muted">平衡回答确定性与最大输出长度</p>
+                <h2 class="text-sm font-semibold text-text-main">采样参数</h2>
               </div>
             </div>
 
@@ -332,7 +323,7 @@
             <div class="space-y-2">
               <div class="flex items-center justify-between gap-2">
                 <label for="slider-temperature" class="text-xs font-semibold text-text-main">
-                  采样温度 (Temperature)
+                  Temperature
                 </label>
                 <div class="flex items-center gap-1.5">
                   <button
@@ -364,9 +355,9 @@
                 class="w-full accent-zinc-900 dark:accent-zinc-100 cursor-pointer"
               />
               <div class="flex justify-between text-[10px] text-text-muted">
-                <span>0.0 严谨确定</span>
+                <span>0.0 严谨</span>
                 <span>1.0 均衡</span>
-                <span>2.0 高发散</span>
+                <span>2.0 发散</span>
               </div>
             </div>
 
@@ -374,7 +365,7 @@
             <div class="space-y-2 pt-3 border-t border-border-subtle">
               <div class="flex items-center justify-between gap-2">
                 <label for="slider-max-tokens" class="text-xs font-semibold text-text-main">
-                  最大生成长度 (Max Tokens)
+                  Max Tokens
                 </label>
                 <div class="flex items-center gap-1.5">
                   <button
@@ -405,10 +396,10 @@
                 step="128"
                 class="w-full accent-zinc-900 dark:accent-zinc-100 cursor-pointer"
               />
-              <div class="flex justify-between text-[10px] text-text-muted">
-                <span>128 精简</span>
-                <span>4096 推荐基准</span>
-                <span>16384 超长</span>
+              <div class="flex justify-between text-[10px] text-text-muted tabular-nums">
+                <span>128</span>
+                <span>4096</span>
+                <span>16384</span>
               </div>
             </div>
           </section>
@@ -421,13 +412,9 @@
                   <GitBranch class="w-4 h-4" />
                 </div>
                 <div>
-                  <h2 class="text-sm font-semibold text-text-main">认知路由、改写与 HyDE 策略</h2>
-                  <p class="text-[11px] text-text-muted">独立控制内部非思考链路开关与超时回退阈值 (0.2s ~ 15.0s)</p>
+                  <h2 class="text-sm font-semibold text-text-main">认知策略</h2>
                 </div>
               </div>
-              <span class="px-2 py-0.5 rounded-md bg-bg-surface border border-border-subtle text-[10px] font-medium text-text-secondary shrink-0">
-                仅管理员可见
-              </span>
             </div>
 
             <div class="space-y-4">
@@ -456,7 +443,7 @@
                   >
                     <Check v-if="form[item.enabledKey]" class="w-3 h-3" />
                     <span>
-                      {{ form[item.enabledKey] ? (item.enabledLabel || '已启用 LLM') : (item.disabledLabel || '仅规则回退') }}
+                      {{ form[item.enabledKey] ? (item.enabledLabel || '已启用') : (item.disabledLabel || '规则回退') }}
                     </span>
                   </button>
                 </div>
@@ -464,7 +451,7 @@
                 <div class="space-y-1.5">
                   <div class="flex items-center justify-between gap-2">
                     <label :for="`slider-${item.key}-timeout`" class="text-[11px] font-medium text-text-secondary">
-                      超时降级阈值
+                      超时阈值
                     </label>
                     <div class="flex items-center gap-1.5">
                       <button
@@ -498,9 +485,9 @@
                     class="w-full accent-zinc-900 dark:accent-zinc-100 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                   />
                   <div class="flex justify-between text-[10px] text-text-muted tabular-nums">
-                    <span>0.2s 极速回退</span>
-                    <span>5.0s 默认基准</span>
-                    <span>15.0s 宽松等待</span>
+                    <span>0.2s</span>
+                    <span>5.0s</span>
+                    <span>15.0s</span>
                   </div>
                 </div>
               </div>
@@ -509,16 +496,16 @@
                 <div class="flex items-start justify-between gap-3">
                   <div class="space-y-0.5 min-w-0">
                     <div class="flex flex-wrap items-center gap-1.5">
-                      <span class="text-xs font-semibold text-text-main">查询改写与假设文档单次融合推理</span>
+                      <span class="text-xs font-semibold text-text-main">单次融合推理</span>
                       <span
                         v-if="!form.query_rewriter_llm_enabled || !form.hyde_enabled"
                         class="px-1.5 py-0.5 rounded-md bg-bg-surface border border-border-subtle text-[10px] text-text-muted"
                       >
-                        需同时开启改写与 HyDE
+                        需开改写+HyDE
                       </span>
                     </div>
-                    <p class="text-[11px] text-text-muted leading-relaxed">
-                      通过单次非思考本地模型调用同步完成查询改写与假设制度片段生成，减少串行等待耗时；停用或超时自动无缝回退至确定性规则与离线模板兜底。
+                    <p class="text-[11px] text-text-muted">
+                      单次调用合并改写与 HyDE
                     </p>
                   </div>
                   <button
@@ -535,7 +522,7 @@
                   >
                     <Check v-if="form.unified_cognitive_pass_enabled" class="w-3 h-3" />
                     <span>
-                      {{ form.unified_cognitive_pass_enabled ? '已启用单次融合' : '已停用融合' }}
+                      {{ form.unified_cognitive_pass_enabled ? '已启用' : '已停用' }}
                     </span>
                   </button>
                 </div>
@@ -553,8 +540,7 @@
                 <Database class="w-4 h-4" />
               </div>
               <div>
-                <h2 class="text-sm font-semibold text-text-main">LangGraph 节点与 RAG 检索策略</h2>
-                <p class="text-[11px] text-text-muted">调节召回条数、重排阈值与行为指令</p>
+                <h2 class="text-sm font-semibold text-text-main">检索策略</h2>
               </div>
             </div>
 
@@ -562,10 +548,10 @@
             <div class="space-y-2">
               <div class="flex items-center justify-between">
                 <label for="slider-top-k" class="text-xs font-semibold text-text-main">
-                  混合检索召回片段数 (Top-K)
+                  Top-K
                 </label>
                 <span class="px-2 py-0.5 rounded-md bg-bg-surface border border-border-subtle text-xs font-mono tabular-nums font-semibold text-text-main">
-                  {{ form.rag_top_k }} 条
+                  {{ form.rag_top_k }}
                 </span>
               </div>
               <input
@@ -577,16 +563,13 @@
                 step="1"
                 class="w-full accent-zinc-900 dark:accent-zinc-100 cursor-pointer"
               />
-              <p class="text-[11px] text-text-muted">
-                单次注入生成节点的制度片段数量，推荐 3~6 条。
-              </p>
             </div>
 
             <!-- RAG Min Score -->
             <div class="space-y-2 pt-3 border-t border-border-subtle">
               <div class="flex items-center justify-between">
                 <label for="slider-min-score" class="text-xs font-semibold text-text-main">
-                  Rerank 置信度截断阈值 (min_score)
+                  min_score
                 </label>
                 <span class="px-2 py-0.5 rounded-md bg-bg-surface border border-border-subtle text-xs font-mono tabular-nums font-semibold text-text-main">
                   {{ Number(form.rag_min_score).toFixed(2) }}
@@ -601,16 +584,13 @@
                 step="0.02"
                 class="w-full accent-zinc-900 dark:accent-zinc-100 cursor-pointer"
               />
-              <p class="text-[11px] text-text-muted">
-                低于该分数的切片自动过滤；全部未命中时触发防幻觉提示。
-              </p>
             </div>
 
             <!-- System Behavioral Instruction -->
             <div class="space-y-2 pt-3 border-t border-border-subtle">
               <div class="flex items-center justify-between">
                 <label for="admin-system-instruction" class="text-xs font-semibold text-text-main">
-                  附加行为规范指令
+                  附加指令
                 </label>
                 <span class="text-[10px] font-mono tabular-nums text-text-muted">
                   {{ form.system_prompt_instruction.length }} / 2000
@@ -622,7 +602,7 @@
                 v-model="form.system_prompt_instruction"
                 rows="4"
                 maxlength="2000"
-                placeholder="例如：涉及财务报销与采购金额时，优先使用表格列出审批层级与单据清单。"
+                placeholder="可选：补充回答格式与语气要求"
                 class="w-full p-3 rounded-lg bg-bg-input border border-border-card text-xs text-text-main placeholder:text-text-muted focus:outline-none focus:border-border-focus transition-colors duration-150 resize-y leading-relaxed"
               ></textarea>
 
@@ -645,7 +625,7 @@
             <div class="flex items-center justify-between">
               <div class="flex items-center gap-2">
                 <Activity class="w-4 h-4 text-text-secondary" />
-                <h2 class="text-sm font-semibold text-text-main">端点连通性探活</h2>
+                <h2 class="text-sm font-semibold text-text-main">连通性探活</h2>
               </div>
               <button
                 type="button"
@@ -653,7 +633,7 @@
                 @click="runProbe"
                 class="text-[11px] font-medium text-text-secondary hover:text-text-main underline underline-offset-2 cursor-pointer disabled:opacity-50 transition-colors duration-150"
               >
-                {{ isProbing ? '探测中...' : '立即探测' }}
+                {{ isProbing ? '探测中' : '立即探测' }}
               </button>
             </div>
 
@@ -688,7 +668,7 @@
               </div>
 
               <div v-if="probeResult.available_models && probeResult.available_models.length > 0" class="space-y-1.5">
-                <div class="text-[10px] text-text-secondary font-medium">在线模型（点击填入）：</div>
+                <div class="text-[10px] text-text-secondary font-medium">在线模型</div>
                 <div class="flex flex-wrap gap-1.5">
                   <button
                     v-for="m in probeResult.available_models"
@@ -705,9 +685,9 @@
 
             <div
               v-else
-              class="p-4 rounded-lg bg-bg-surface border border-border-subtle text-xs text-text-muted leading-relaxed"
+              class="p-4 rounded-lg bg-bg-surface border border-border-subtle text-xs text-text-muted"
             >
-              点击「连通性探活」可验证当前端点与本地向量索引状态。
+              未执行探活
             </div>
 
             <!-- Last Audit Metadata -->
@@ -794,33 +774,33 @@ const cognitiveTimeoutPresets = [2.5, 4.0, 5.0, 6.0];
 const cognitiveStrategies = [
   {
     key: 'router',
-    title: '认知意图路由',
-    description: '多轮语境意图识别与复合流程判定，超时自动回退本地规则路由。',
+    title: '意图路由',
+    description: '超时回退本地规则路由',
     enabledKey: 'router_llm_enabled',
     timeoutKey: 'router_llm_timeout',
   },
   {
     key: 'rewriter',
-    title: '语境查询改写',
-    description: '多轮指代消解与跨领域检索子查询改写，超时自动降级至确定性规则。',
+    title: '查询改写',
+    description: '超时降级确定性规则',
     enabledKey: 'query_rewriter_llm_enabled',
     timeoutKey: 'query_rewriter_llm_timeout',
   },
   {
     key: 'slots',
-    title: '语义槽位提取',
-    description: '业务工具与审批参数混合抽取，缺失必填参数时通过自然语言澄清。',
+    title: '槽位提取',
+    description: '缺失参数时追问澄清',
     enabledKey: 'slot_extractor_llm_enabled',
     timeoutKey: 'slot_extractor_llm_timeout',
   },
   {
     key: 'hyde',
-    title: '假设文档增强 (HyDE)',
-    description: '检索前生成领域对齐的假设制度片段用于向量融合与重排，不注入生成上下文，超时自动回退确定性模板。',
+    title: 'HyDE 增强',
+    description: '仅用于检索，不入生成',
     enabledKey: 'hyde_enabled',
     timeoutKey: 'hyde_llm_timeout',
-    enabledLabel: '已启用 HyDE',
-    disabledLabel: '已停用',
+    enabledLabel: '启用',
+    disabledLabel: '停用',
   },
 ];
 
@@ -834,15 +814,15 @@ const metaInfo = reactive({
   api_key_configured: false,
   api_key_masked: '未配置',
   jwt_secret_configured: true,
-  jwt_secret_masked: '****** (HS256 已启用保护)',
+  jwt_secret_masked: '******',
   active_engine: 'LocalEnterpriseChatModel',
   updated_at: null,
   updated_by: null,
 });
 
 const thinkingOptions = [
-  { value: 'fast', label: '极速模式', icon: Zap },
-  { value: 'deep', label: '深度思考', icon: Layers },
+  { value: 'fast', label: '低延迟直出', icon: Zap },
+  { value: 'deep', label: '展示思维链', icon: Layers },
 ];
 
 const thinkingSegmentValue = computed({
@@ -853,22 +833,22 @@ const thinkingSegmentValue = computed({
 });
 
 const tempPresets = [
-  { label: '0.1 严谨', value: 0.1 },
-  { label: '0.2 默认', value: 0.2 },
-  { label: '0.7 灵活', value: 0.7 },
+  { label: '0.1', value: 0.1 },
+  { label: '0.2', value: 0.2 },
+  { label: '0.7', value: 0.7 },
 ];
 
 const instructionPresets = [
   {
-    label: '严谨合规与结构化表格',
+    label: '合规表格',
     text: '回答财务报销与采购审批问题时，优先列出金额区间、审批人层级与必备单据清单，确保术语严谨准确。',
   },
   {
-    label: '简洁重点提炼',
+    label: '简洁结论',
     text: '回答应先给出明确结论，再用编号条列核心依据与操作路径，避免冗余寒暄。',
   },
   {
-    label: '清空指令',
+    label: '清空',
     text: '',
   },
 ];
@@ -879,12 +859,12 @@ const engineStatusLevel = computed(() => {
 });
 
 const activeEngineLabel = computed(() => {
-  const modeLabel = form.llm_thinking ? '深度思考 CoT' : '极速模式';
+  const modeLabel = form.llm_thinking ? '思维链' : '直出';
   return `${metaInfo.active_engine} · ${modeLabel}`;
 });
 
 const formattedUpdatedAt = computed(() => {
-  if (!metaInfo.updated_at) return '启动基线默认';
+  if (!metaInfo.updated_at) return '默认基线';
   try {
     return new Date(metaInfo.updated_at).toLocaleString('zh-CN');
   } catch {
@@ -943,7 +923,7 @@ const handleAuthFailure = (status, message) => {
     return true;
   }
   if (status === 403) {
-    authStore.setPermissionNotice(message || '权限不足：模型与节点配置中心仅限系统管理员访问。');
+    authStore.setPermissionNotice(message || '仅限系统管理员访问');
     router.replace('/');
     return true;
   }
@@ -959,12 +939,12 @@ const loadConfig = async () => {
     const json = await resp.json().catch(() => ({}));
     if (!resp.ok) {
       if (handleAuthFailure(resp.status, json.message)) return;
-      showFeedback('error', json.message || '加载管理员配置失败');
+      showFeedback('error', json.message || '配置加载失败');
       return;
     }
     applyServerPayload(json.data);
   } catch (err) {
-    showFeedback('error', err.message || '无法连接后端配置接口，请确认服务正常运行');
+    showFeedback('error', err.message || '配置接口连接失败');
   } finally {
     isLoading.value = false;
   }
@@ -995,12 +975,12 @@ const applySelectedProviderPreset = () => {
   if (!match.supports_thinking) {
     form.llm_thinking = false;
   }
-  showFeedback('success', `已填充「${match.label}」推荐模型与默认端口，请核对后点击「保存并生效」`);
+  showFeedback('success', `已填充「${match.label}」默认参数`);
 };
 
 const handleSave = async () => {
   if (!form.llm_model || !form.llm_model.trim()) {
-    showFeedback('error', '模型标识符 (LLM_MODEL) 不能为空');
+    showFeedback('error', '模型标识不能为空');
     return;
   }
   isSaving.value = true;
@@ -1043,14 +1023,14 @@ const handleSave = async () => {
       const detailMsg = Array.isArray(json.detail)
         ? json.detail.map((d) => d.msg).join('；')
         : json.message;
-      showFeedback('error', detailMsg || '配置保存失败，请检查输入参数格式');
+      showFeedback('error', detailMsg || '保存失败');
       return;
     }
 
     applyServerPayload(json.data);
-    showFeedback('success', '配置已保存并在后端 LLM 工厂与 LangGraph 节点中实时热生效');
+    showFeedback('success', '已保存并实时生效');
   } catch (err) {
-    showFeedback('error', err.message || '保存请求异常');
+    showFeedback('error', err.message || '保存失败');
   } finally {
     isSaving.value = false;
   }
@@ -1067,14 +1047,14 @@ const handleReset = async () => {
     const json = await resp.json().catch(() => ({}));
     if (!resp.ok) {
       if (handleAuthFailure(resp.status, json.message)) return;
-      showFeedback('error', json.message || '恢复默认配置失败');
+      showFeedback('error', json.message || '重置失败');
       return;
     }
     applyServerPayload(json.data);
     probeResult.value = null;
-    showFeedback('success', '已恢复为系统启动基线默认配置');
+    showFeedback('success', '已恢复默认配置');
   } catch (err) {
-    showFeedback('error', err.message || '重置请求异常');
+    showFeedback('error', err.message || '重置失败');
   } finally {
     isSaving.value = false;
   }
@@ -1096,12 +1076,12 @@ const runProbe = async () => {
     const json = await resp.json().catch(() => ({}));
     if (!resp.ok) {
       if (handleAuthFailure(resp.status, json.message)) return;
-      showFeedback('error', json.message || '连通性探测失败');
+      showFeedback('error', json.message || '探活失败');
       return;
     }
     probeResult.value = json.data;
   } catch (err) {
-    showFeedback('error', err.message || '连通性探活请求异常');
+    showFeedback('error', err.message || '探活失败');
   } finally {
     isProbing.value = false;
   }

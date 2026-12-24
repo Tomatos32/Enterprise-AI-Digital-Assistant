@@ -9,19 +9,16 @@
           </div>
           <div>
             <div class="flex flex-wrap items-center gap-2">
-              <h1 class="text-base sm:text-lg font-semibold text-text-main tracking-tight">知识库运维与异步任务</h1>
+              <h1 class="text-base sm:text-lg font-semibold text-text-main tracking-tight">知识库运维</h1>
               <span class="px-2 py-0.5 rounded-md text-[10px] font-medium bg-bg-surface text-text-secondary border border-border-subtle inline-flex items-center gap-1">
                 <ShieldCheck class="w-3 h-3" />
-                <span>管理员专属</span>
+                <span>管理员</span>
               </span>
               <StatusMark
                 :status="qdrantHealthStatus"
                 :label="qdrantHealthLabel"
               />
             </div>
-            <p class="text-xs text-text-muted mt-0.5">
-              管理多格式制度入库解析、异步任务进度与全库向量索引同步
-            </p>
           </div>
         </div>
 
@@ -35,7 +32,7 @@
           >
             <span class="inline-flex items-center gap-1.5">
               <RefreshCw class="w-3.5 h-3.5 text-text-secondary" :class="{ 'animate-spin': isRefreshing }" />
-              <span>{{ isRefreshing ? '刷新中...' : '刷新状态' }}</span>
+              <span>{{ isRefreshing ? '刷新中' : '刷新' }}</span>
             </span>
           </FuseButton>
 
@@ -44,7 +41,7 @@
             class="btn-secondary px-3 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
           >
             <BookOpen class="w-3.5 h-3.5 text-text-secondary" />
-            <span>制度阅读库</span>
+            <span>制度库</span>
           </router-link>
 
           <router-link
@@ -90,19 +87,19 @@
         <!-- Card A: Qdrant Mode -->
         <div class="rounded-xl bg-bg-card border border-border-card p-4 sm:p-5 space-y-2">
           <div class="flex items-center justify-between">
-            <span class="text-[11px] font-medium text-text-muted">Qdrant 运行底座</span>
+            <span class="text-[11px] font-medium text-text-muted">向量底座</span>
             <Database class="w-4 h-4 text-text-muted" />
           </div>
           <div class="text-sm font-semibold text-text-main truncate">{{ qdrantModeText }}</div>
           <div class="text-[11px] text-text-secondary truncate font-mono" :title="kbStatus.storage_location">
-            {{ kbStatus.collection_name || 'enterprise_knowledge' }} · {{ kbStatus.storage_location || '本地持久化' }}
+            {{ kbStatus.collection_name || 'enterprise_knowledge' }} · {{ kbStatus.storage_location || '本地' }}
           </div>
         </div>
 
         <!-- Card B: Vector Points -->
         <div class="rounded-xl bg-bg-card border border-border-card p-4 sm:p-5 space-y-2">
           <div class="flex items-center justify-between">
-            <span class="text-[11px] font-medium text-text-muted">向量切片点位</span>
+            <span class="text-[11px] font-medium text-text-muted">切片数</span>
             <Layers class="w-4 h-4 text-text-muted" />
           </div>
           <div class="flex items-baseline gap-2">
@@ -114,35 +111,34 @@
             </span>
           </div>
           <div class="text-[11px] text-text-muted">
-            稠密向量 + BM25 混合检索
+            Dense + BM25
           </div>
         </div>
 
         <!-- Card C: Embedding Engine & Dimension -->
         <div class="rounded-xl bg-bg-card border border-border-card p-4 sm:p-5 space-y-2">
           <div class="flex items-center justify-between">
-            <span class="text-[11px] font-medium text-text-muted">向量维度与引擎</span>
+            <span class="text-[11px] font-medium text-text-muted">维度 / 引擎</span>
             <Cpu class="w-4 h-4 text-text-muted" />
           </div>
           <div class="text-sm font-semibold text-text-main font-mono tabular-nums">
-            {{ kbStatus.vector_size || 1024 }} 维 · {{ embeddingEngineName }}
+            {{ kbStatus.vector_size || 1024 }}D · {{ embeddingEngineName }}
           </div>
-          <div class="text-[11px] text-text-secondary truncate" :title="embeddingModelName">
-            模型: <span class="font-mono">{{ embeddingModelName }}</span>
+          <div class="text-[11px] text-text-secondary truncate font-mono" :title="embeddingModelName">
+            {{ embeddingModelName }}
           </div>
         </div>
 
         <!-- Card D: Documents Count -->
         <div class="rounded-xl bg-bg-card border border-border-card p-4 sm:p-5 space-y-2">
           <div class="flex items-center justify-between">
-            <span class="text-[11px] font-medium text-text-muted">已收录文档</span>
+            <span class="text-[11px] font-medium text-text-muted">文档数</span>
             <FolderOpen class="w-4 h-4 text-text-muted" />
           </div>
           <div class="flex items-baseline gap-2">
             <span class="text-xl font-semibold text-text-main font-mono tabular-nums">
               {{ kbStatus.total_documents_count || docsInventory.total_count || 0 }}
             </span>
-            <span class="text-[11px] text-text-secondary">篇制度</span>
           </div>
           <div class="text-[11px] text-text-muted tabular-nums">
             内置 {{ kbStatus.sample_kb_file_count || 0 }} · 上传 {{ kbStatus.uploaded_file_count || 0 }}
@@ -160,8 +156,8 @@
                 <Upload class="w-4 h-4" />
               </div>
               <div>
-                <h2 class="text-sm font-semibold text-text-main">多格式知识文档上传</h2>
-                <p class="text-[11px] text-text-muted">.md / .pdf / .docx / .xlsx / .xls / .txt · 单文件上限 20 MB</p>
+                <h2 class="text-sm font-semibold text-text-main">文档上传</h2>
+                <p class="text-[11px] text-text-muted">.md .pdf .docx .xlsx .txt · ≤20MB</p>
               </div>
             </div>
 
@@ -171,7 +167,7 @@
                 :options="uploadModeOptions"
               />
               <WarmTooltip
-                :content="uploadMode === 'async' ? '优先投递 Celery 队列，Broker 离线时自动降级后台执行' : '立即解析切分并同步刷新索引'"
+                :content="uploadMode === 'async' ? '优先 Celery，离线降级后台执行' : '即时解析并刷新索引'"
                 position="top"
               >
                 <span class="w-6 h-6 rounded-md inline-flex items-center justify-center text-text-muted hover:text-text-main cursor-help">
@@ -215,10 +211,7 @@
               </div>
               <div class="space-y-1">
                 <p class="text-xs sm:text-sm font-medium text-text-main">
-                  拖拽制度文档到此处，或 <span class="underline underline-offset-2">点击浏览本地文件</span>
-                </p>
-                <p class="text-[11px] text-text-muted">
-                  支持 Markdown、PDF、Word (.docx)、Excel 及纯文本；后端强制执行路径与后缀校验
+                  拖拽或点击上传文件
                 </p>
               </div>
             </div>
@@ -227,8 +220,7 @@
           <!-- Category Selector -->
           <div class="space-y-2">
             <div class="flex items-center justify-between">
-              <label class="text-xs font-semibold text-text-main">业务领域分类</label>
-              <span class="text-[11px] text-text-muted">用于领域检索过滤</span>
+              <label class="text-xs font-semibold text-text-main">分类</label>
             </div>
             <div class="flex flex-wrap gap-1.5">
               <button
@@ -251,13 +243,13 @@
           <!-- Queued Files Preview -->
           <div v-if="queuedFiles.length > 0" class="space-y-2">
             <div class="flex items-center justify-between text-xs">
-              <span class="font-semibold text-text-main">待提交队列 ({{ queuedFiles.length }})</span>
+              <span class="font-semibold text-text-main">待上传 ({{ queuedFiles.length }})</span>
               <button
                 type="button"
                 @click="queuedFiles = []"
                 class="text-[11px] text-text-muted hover:text-status-danger cursor-pointer transition-colors duration-150"
               >
-                清空队列
+                清空
               </button>
             </div>
             <div class="space-y-1.5 max-h-40 overflow-y-auto pr-1">
@@ -289,11 +281,7 @@
               <Zap v-if="uploadMode === 'sync'" class="w-3.5 h-3.5 text-text-secondary shrink-0" />
               <Clock v-else class="w-3.5 h-3.5 text-text-secondary shrink-0" />
               <span>
-                {{
-                  uploadMode === 'sync'
-                    ? '同步模式：即时切片入库并刷新混合检索'
-                    : '异步模式：Celery 或本地后台队列非阻塞执行'
-                }}
+                {{ uploadMode === 'sync' ? '同步入库' : '后台异步队列' }}
               </span>
             </div>
 
@@ -309,10 +297,10 @@
                 <span>
                   {{
                     isUploading
-                      ? '正在提交...'
+                      ? '提交中'
                       : uploadMode === 'async'
-                        ? '提交异步解析'
-                        : '上传并立即入库'
+                        ? '提交异步'
+                        : '上传入库'
                   }}
                 </span>
               </span>
@@ -328,17 +316,16 @@
                 <RefreshCw class="w-4 h-4" />
               </div>
               <div>
-                <h2 class="text-sm font-semibold text-text-main">索引同步与重建</h2>
-                <p class="text-[11px] text-text-muted">联动内置与上传文档刷新 Qdrant 及 BM25</p>
+                <h2 class="text-sm font-semibold text-text-main">索引同步</h2>
               </div>
             </div>
 
             <!-- Incremental Sync Block -->
             <div class="p-4 rounded-lg bg-bg-surface border border-border-subtle space-y-3">
               <div>
-                <h3 class="text-xs font-semibold text-text-main">增量校验同步 (Sync)</h3>
-                <p class="text-[11px] text-text-muted mt-0.5 leading-relaxed">
-                  基于内容指纹执行幂等向量写入，补齐新增切片并刷新检索，不影响在线服务。
+                <h3 class="text-xs font-semibold text-text-main">增量同步</h3>
+                <p class="text-[11px] text-text-muted mt-0.5">
+                  幂等写入新增切片
                 </p>
               </div>
 
@@ -353,7 +340,7 @@
                 >
                   <span class="inline-flex items-center gap-1.5">
                     <RefreshCw class="w-3.5 h-3.5 text-text-secondary" />
-                    <span>执行增量同步 (Sync)</span>
+                    <span>执行同步</span>
                   </span>
                 </FuseButton>
               </div>
@@ -363,7 +350,7 @@
                 class="p-2.5 rounded-lg bg-bg-card border border-border-strong flex items-center justify-between gap-2"
               >
                 <span class="text-[11px] font-medium text-text-main">
-                  确认扫描全部制度并同步？
+                  确认执行增量同步？
                 </span>
                 <div class="flex items-center gap-1.5 shrink-0">
                   <button
@@ -390,17 +377,17 @@
               <div>
                 <h3 class="text-xs font-semibold text-status-danger flex items-center gap-1.5">
                   <RotateCcw class="w-3.5 h-3.5" />
-                  <span>全量清空重建索引 (Recreate)</span>
+                  <span>全量重建</span>
                 </h3>
-                <p class="text-[11px] text-text-muted mt-0.5 leading-relaxed">
-                  删除并重建 Qdrant 向量集合，全量重新向量化全部文档，清除过期碎片。
+                <p class="text-[11px] text-text-muted mt-0.5">
+                  清空集合并全量重建
                 </p>
               </div>
 
               <HoldButton
-                label="长按全量重建索引"
-                holding-label="继续按住以重建集合..."
-                hint="高危操作：长按 0.85 秒触发全量重建"
+                label="长按重建"
+                holding-label="继续按住..."
+                hint="长按 0.85s 全量重建"
                 variant="danger"
                 size="md"
                 :loading="isSyncing && activeSyncRecreate === true"
@@ -421,13 +408,13 @@
             class="p-3.5 rounded-lg bg-bg-surface border border-border-card space-y-1.5 text-[11px]"
           >
             <div class="flex items-center justify-between font-semibold text-status-success">
-              <span>最近一次同步结果</span>
+              <span>最近同步</span>
               <span class="font-mono tabular-nums">{{ lastSyncReport.elapsed_seconds ?? 0 }}s</span>
             </div>
             <div class="text-text-secondary tabular-nums">
-              内置切片: <span class="font-mono font-semibold text-text-main">{{ lastSyncReport.chunks_indexed ?? 0 }}</span> ·
-              上传重索引: <span class="font-mono font-semibold text-text-main">{{ lastSyncReport.uploaded_reindexed_files ?? 0 }} 篇</span> ·
-              总点位: <span class="font-mono font-semibold text-text-main">{{ lastSyncReport.qdrant_info?.points_count ?? 0 }}</span>
+              切片 <span class="font-mono font-semibold text-text-main">{{ lastSyncReport.chunks_indexed ?? 0 }}</span> ·
+              重建 <span class="font-mono font-semibold text-text-main">{{ lastSyncReport.uploaded_reindexed_files ?? 0 }}</span> ·
+              点位 <span class="font-mono font-semibold text-text-main">{{ lastSyncReport.qdrant_info?.points_count ?? 0 }}</span>
             </div>
           </div>
         </section>
@@ -440,23 +427,18 @@
             <div class="w-8 h-8 rounded-lg bg-bg-surface border border-border-subtle text-text-main flex items-center justify-center shrink-0">
               <Clock class="w-4 h-4" />
             </div>
-            <div>
-              <div class="flex items-center gap-2">
-                <h2 class="text-sm font-semibold text-text-main">入库与异步任务进度</h2>
-                <StatusMark
-                  v-if="activeTaskCount > 0"
-                  status="running"
-                  :label="`轮询中 (${activeTaskCount})`"
-                />
-                <StatusMark
-                  v-else
-                  status="idle"
-                  label="无排队任务"
-                />
-              </div>
-              <p class="text-[11px] text-text-muted">
-                实时追踪排队、解析、切片与向量入库状态
-              </p>
+            <div class="flex items-center gap-2">
+              <h2 class="text-sm font-semibold text-text-main">入库任务</h2>
+              <StatusMark
+                v-if="activeTaskCount > 0"
+                status="running"
+                :label="`轮询中 (${activeTaskCount})`"
+              />
+              <StatusMark
+                v-else
+                status="idle"
+                label="空闲"
+              />
             </div>
           </div>
 
@@ -479,7 +461,7 @@
         </div>
 
         <div v-if="filteredTasks.length === 0" class="py-10 text-center text-xs text-text-muted border border-dashed border-border-subtle rounded-xl">
-          暂无匹配的任务记录
+          暂无任务
         </div>
 
         <div v-else class="space-y-3">
@@ -510,7 +492,7 @@
               </div>
 
               <div class="flex items-center gap-3 text-[11px] text-text-muted shrink-0">
-                <span>操作人: <strong class="text-text-secondary">{{ task.uploader || 'admin' }}</strong></span>
+                <strong class="text-text-secondary font-medium">{{ task.uploader || 'admin' }}</strong>
                 <span class="font-mono tabular-nums">{{ formatTime(task.updated_at || task.created_at) }}</span>
               </div>
             </div>
@@ -518,7 +500,7 @@
             <!-- Progress Bar & Message -->
             <div class="space-y-1.5">
               <div class="flex items-center justify-between text-[11px]">
-                <span class="text-text-secondary font-medium">{{ task.message || task.stage_label || '处理中...' }}</span>
+                <span class="text-text-secondary font-medium">{{ task.message || task.stage_label || '处理中' }}</span>
                 <span class="font-mono tabular-nums font-semibold text-text-main">{{ task.progress?.current ?? 0 }}%</span>
               </div>
               <div class="w-full h-1.5 rounded-full bg-bg-card border border-border-subtle overflow-hidden">
@@ -539,7 +521,7 @@
                 v-if="task.error"
                 class="text-[11px] text-status-danger font-medium"
               >
-                异常详情: {{ task.error }}
+                异常: {{ task.error }}
               </p>
             </div>
 
@@ -564,13 +546,13 @@
                 v-if="task.result.chunks_indexed !== undefined"
                 class="px-2 py-0.5 rounded-md bg-bg-card text-status-success border border-border-subtle font-mono tabular-nums"
               >
-                入库切片: {{ task.result.chunks_indexed }} 条
+                切片 {{ task.result.chunks_indexed }}
               </span>
               <span
                 v-if="task.size_bytes || task.result.size_bytes"
                 class="px-2 py-0.5 rounded-md bg-bg-card border border-border-subtle font-mono tabular-nums"
               >
-                体积: {{ formatBytes(task.size_bytes || task.result.size_bytes) }}
+                {{ formatBytes(task.size_bytes || task.result.size_bytes) }}
               </span>
             </div>
           </div>
@@ -585,8 +567,7 @@
               <FileText class="w-4 h-4" />
             </div>
             <div>
-              <h2 class="text-sm font-semibold text-text-main">已索引知识文档台账</h2>
-              <p class="text-[11px] text-text-muted">内置标准制度库与管理员上传文档</p>
+              <h2 class="text-sm font-semibold text-text-main">文档台账</h2>
             </div>
           </div>
 
@@ -596,7 +577,7 @@
               <input
                 v-model.trim="docSearchQuery"
                 type="text"
-                placeholder="筛选文件名或分类..."
+                placeholder="搜索文件名或分类..."
                 class="pl-8 pr-3 py-1.5 rounded-lg bg-bg-input border border-border-card text-xs text-text-main placeholder:text-text-muted focus:outline-none focus:border-border-focus w-48 sm:w-56 transition-colors duration-150"
               />
             </div>
@@ -624,19 +605,19 @@
           <table class="w-full text-left border-collapse text-xs">
             <thead>
               <tr class="bg-bg-surface text-[11px] text-text-secondary border-b border-border-subtle">
-                <th class="py-2.5 px-3.5 font-semibold">文档名称</th>
-                <th class="py-2.5 px-3 font-semibold">来源类型</th>
-                <th class="py-2.5 px-3 font-semibold">业务分类</th>
+                <th class="py-2.5 px-3.5 font-semibold">文档</th>
+                <th class="py-2.5 px-3 font-semibold">来源</th>
+                <th class="py-2.5 px-3 font-semibold">分类</th>
                 <th class="py-2.5 px-3 font-semibold">格式 / 体积</th>
                 <th class="py-2.5 px-3 font-semibold">切片 / 方式</th>
-                <th class="py-2.5 px-3 font-semibold">索引状态</th>
-                <th class="py-2.5 px-3 font-semibold">最近更新</th>
+                <th class="py-2.5 px-3 font-semibold">状态</th>
+                <th class="py-2.5 px-3 font-semibold">更新</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-border-subtle">
               <tr v-if="filteredDocuments.length === 0">
                 <td colspan="7" class="py-8 text-center text-text-muted">
-                  暂无匹配的已索引文档
+                  暂无文档
                 </td>
               </tr>
               <tr
@@ -659,7 +640,7 @@
                 </td>
                 <td class="py-2.5 px-3 whitespace-nowrap">
                   <span class="px-2 py-0.5 rounded-md text-[10px] font-medium bg-bg-surface border border-border-subtle text-text-secondary">
-                    {{ doc.source_type === 'uploaded' ? '管理员上传' : '内置标准库' }}
+                    {{ doc.source_type === 'uploaded' ? '上传' : '内置' }}
                   </span>
                 </td>
                 <td class="py-2.5 px-3 whitespace-nowrap">
@@ -674,7 +655,7 @@
                   <span v-if="doc.chunks_indexed !== null && doc.chunks_indexed !== undefined" class="font-mono font-semibold text-text-main">
                     {{ doc.chunks_indexed }} 片
                   </span>
-                  <span v-else class="text-text-muted">基线切片</span>
+                  <span v-else class="text-text-muted">基线</span>
                   <span class="text-text-muted"> · {{ formatExecutionMode(doc.execution_mode) }}</span>
                 </td>
                 <td class="py-2.5 px-3 whitespace-nowrap">
@@ -781,25 +762,25 @@ const feedback = reactive({
 let pollTimer = null;
 
 const uploadModeOptions = [
-  { value: 'sync', label: '同步快速入库', icon: Zap },
-  { value: 'async', label: 'Celery 异步入库', icon: Clock },
+  { value: 'sync', label: '同步', icon: Zap },
+  { value: 'async', label: '异步', icon: Clock },
 ];
 
 const categoryOptions = [
-  { value: 'AUTO', label: '自动识别' },
-  { value: 'HR', label: '行政人事 (HR)' },
-  { value: 'PROCUREMENT', label: '采购审批 (PROC)' },
-  { value: 'FINANCE', label: '财务报销 (FIN)' },
-  { value: 'IT', label: 'IT 运维 (IT)' },
-  { value: 'SECURITY', label: '安全合规 (SEC)' },
-  { value: 'CS', label: '客户服务 (CS)' },
-  { value: 'GENERAL', label: '通用制度' },
+  { value: 'AUTO', label: '自动' },
+  { value: 'HR', label: 'HR' },
+  { value: 'PROCUREMENT', label: '采购' },
+  { value: 'FINANCE', label: '财务' },
+  { value: 'IT', label: 'IT' },
+  { value: 'SECURITY', label: '安全' },
+  { value: 'CS', label: '客服' },
+  { value: 'GENERAL', label: '通用' },
 ];
 
 const docSourceTabs = [
-  { value: 'ALL', label: '全部文档' },
-  { value: 'uploaded', label: '管理员上传' },
-  { value: 'builtin', label: '内置标准库' },
+  { value: 'ALL', label: '全部' },
+  { value: 'uploaded', label: '上传' },
+  { value: 'builtin', label: '内置' },
 ];
 
 const qdrantHealthStatus = computed(() => {
@@ -815,10 +796,10 @@ const qdrantHealthLabel = computed(() => {
 
 const qdrantModeText = computed(() => {
   const mode = kbStatus.client_mode;
-  if (mode === 'remote_server') return '远程 Qdrant 集群';
-  if (mode === 'local_storage') return '本地持久化 Qdrant';
-  if (mode === 'in_memory') return '内存隔离模式';
-  return mode || '本地向量底座';
+  if (mode === 'remote_server') return '远程 Qdrant';
+  if (mode === 'local_storage') return '本地 Qdrant';
+  if (mode === 'in_memory') return '内存模式';
+  return mode || '本地底座';
 });
 
 const embeddingEngineName = computed(() => {
@@ -894,7 +875,7 @@ const handleAuthFailure = (status, message) => {
     return true;
   }
   if (status === 403) {
-    authStore.setPermissionNotice(message || '权限不足：知识库运维与任务中心仅限系统管理员访问。');
+    authStore.setPermissionNotice(message || '仅限系统管理员访问');
     router.replace('/');
     return true;
   }
@@ -908,7 +889,7 @@ const fetchKnowledgeStatus = async () => {
   const json = await resp.json().catch(() => ({}));
   if (!resp.ok) {
     if (handleAuthFailure(resp.status, json.message)) return;
-    throw new Error(json.message || '读取知识库向量状态失败');
+    throw new Error(json.message || '读取状态失败');
   }
   if (json.data) {
     Object.assign(kbStatus, json.data);
@@ -922,7 +903,7 @@ const fetchDocumentsInventory = async () => {
   const json = await resp.json().catch(() => ({}));
   if (!resp.ok) {
     if (handleAuthFailure(resp.status, json.message)) return;
-    throw new Error(json.message || '读取知识库文档清单失败');
+    throw new Error(json.message || '读取文档清单失败');
   }
   if (json.data) {
     docsInventory.documents = json.data.documents || [];
@@ -940,7 +921,7 @@ const fetchTaskList = async () => {
   const json = await resp.json().catch(() => ({}));
   if (!resp.ok) {
     if (handleAuthFailure(resp.status, json.message)) return;
-    throw new Error(json.message || '读取异步任务台账失败');
+    throw new Error(json.message || '读取任务列表失败');
   }
   if (json.data && Array.isArray(json.data.tasks)) {
     taskList.value = json.data.tasks;
@@ -953,7 +934,7 @@ const refreshAllData = async () => {
   try {
     await Promise.all([fetchKnowledgeStatus(), fetchDocumentsInventory(), fetchTaskList()]);
   } catch (err) {
-    showFeedback('error', err.message || '加载知识库运行态信息失败');
+    showFeedback('error', err.message || '加载失败');
   } finally {
     isRefreshing.value = false;
   }
@@ -968,15 +949,15 @@ const validateAndQueueFiles = (fileList) => {
     const dotIdx = file.name.lastIndexOf('.');
     const ext = dotIdx >= 0 ? file.name.slice(dotIdx).toLowerCase() : '';
     if (!ALLOWED_EXTENSIONS.includes(ext)) {
-      rejected.push(`${file.name}（不支持格式 ${ext || '未知'}）`);
+      rejected.push(`${file.name}（不支持 ${ext || '未知'}）`);
       continue;
     }
     if (file.size <= 0) {
-      rejected.push(`${file.name}（文件内容为空）`);
+      rejected.push(`${file.name}（空文件）`);
       continue;
     }
     if (file.size > MAX_UPLOAD_BYTES) {
-      rejected.push(`${file.name}（超过 20 MB 限制）`);
+      rejected.push(`${file.name}（>20MB）`);
       continue;
     }
     const key = `${file.name}-${file.size}-${file.lastModified}`;
@@ -991,7 +972,7 @@ const validateAndQueueFiles = (fileList) => {
   }
 
   if (rejected.length > 0) {
-    showFeedback('error', `已拦截以下不合规文档：${rejected.join('；')}`);
+    showFeedback('error', `已拦截: ${rejected.join('；')}`);
   }
 };
 
@@ -1130,21 +1111,21 @@ const submitUploadQueue = async () => {
     ensurePollingLoop();
 
     if (failures.length > 0 && successCount === 0) {
-      showFeedback('error', `文档上传失败：${failures.join('；')}`);
+      showFeedback('error', `上传失败: ${failures.join('；')}`);
     } else if (failures.length > 0) {
-      showFeedback('warning', `成功提交 ${successCount} 篇，部分失败：${failures.join('；')}`);
+      showFeedback('warning', `成功 ${successCount} 篇，失败: ${failures.join('；')}`);
     } else if (isAsync) {
       showFeedback(
         fallbackUsed ? 'warning' : 'success',
         fallbackUsed
-          ? `已提交 ${successCount} 篇异步解析任务（检测到本地未启动 Celery Worker，已自动切换后台队列无阻塞执行）`
-          : `已成功将 ${successCount} 篇文档投递至 Celery 异步解析队列，下方正在实时追踪进度`
+          ? `已提交 ${successCount} 篇（本地后台执行）`
+          : `已提交 ${successCount} 篇至 Celery 队列`
       );
     } else {
-      showFeedback('success', `已完成 ${successCount} 篇文档的同步解析切片与 Qdrant / BM25 实时索引刷新`);
+      showFeedback('success', `已完成 ${successCount} 篇同步入库`);
     }
   } catch (err) {
-    showFeedback('error', err.message || '文档上传请求异常');
+    showFeedback('error', err.message || '上传失败');
   } finally {
     isUploading.value = false;
   }
@@ -1164,7 +1145,7 @@ const executeKnowledgeSync = async (recreate) => {
     const json = await resp.json().catch(() => ({}));
     if (!resp.ok) {
       if (handleAuthFailure(resp.status, json.message)) return;
-      showFeedback('error', json.message || '知识库同步操作失败');
+      showFeedback('error', json.message || '同步失败');
       return;
     }
 
@@ -1174,11 +1155,11 @@ const executeKnowledgeSync = async (recreate) => {
     showFeedback(
       'success',
       recreate
-        ? `全量重建索引已完成，当前 Qdrant 集合共 ${pts} 条有效切片，HybridRetriever 已刷新`
-        : `增量校验同步已完成，当前 Qdrant 集合共 ${pts} 条有效切片，HybridRetriever 已刷新`
+        ? `重建完成，共 ${pts} 条切片`
+        : `同步完成，共 ${pts} 条切片`
     );
   } catch (err) {
-    showFeedback('error', err.message || '知识库同步请求异常');
+    showFeedback('error', err.message || '同步失败');
   } finally {
     isSyncing.value = false;
   }
@@ -1216,19 +1197,19 @@ const formatTime = (isoStr) => {
 const formatExecutionMode = (mode) => {
   switch (mode) {
     case 'sync':
-      return '同步快传';
+      return '同步';
     case 'sync_rebuild':
       return '全量重建';
     case 'celery_worker':
-      return 'Celery Worker';
+      return 'Celery';
     case 'celery_eager':
-      return 'Celery Eager';
+      return 'Eager';
     case 'async_fallback':
-      return '后台异步队列';
+      return '后台队列';
     case 'builtin_kb':
-      return '内置制度库';
+      return '内置';
     default:
-      return mode || '标准入库';
+      return mode || '标准';
   }
 };
 
